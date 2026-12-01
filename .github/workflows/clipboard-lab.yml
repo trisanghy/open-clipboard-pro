@@ -1,0 +1,103 @@
+name: Open Clipboard Pro - macOS DMG Preview
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clipboard-lab/**'
+      - '.github/workflows/clipboard-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: clipboard-lab-preview
+  cancel-in-progress: false
+jobs:
+  macos:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Universal app and sign ad hoc
+        working-directory: clipboard-lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist/stage/'Open Clipboard Pro.app'/Contents/{MacOS,Resources} ../dist/icon.iconset
+          app='../dist/stage/Open Clipboard Pro.app'
+          cp Info.plist "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :OpenClipboardCommit ${GITHUB_SHA:0:7}" "$app/Contents/Info.plist"
+          for n in 16 32 128 256 512; do
+            sips -z "$n" "$n" AppIcon.png --out "../dist/icon.iconset/icon_${n}x${n}.png" >/dev/null
+            sips -z "$((n*2))" "$((n*2))" AppIcon.png --out "../dist/icon.iconset/icon_${n}x${n}@2x.png" >/dev/null
+          done
+          iconutil -c icns ../dist/icon.iconset -o "$app/Contents/Resources/AppIcon.icns"
+          for arch in arm64 x86_64; do
+            xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" main.swift -o "../dist/clipboard-$arch" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
+          done
+          lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
+          lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+      - name: Launch smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/dist/stage/Open Clipboard Pro.app"
+          "$app/Contents/MacOS/OpenClipboardPro" --temporary >dist/launch.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 10
+          kill -0 "$pid" || { cat dist/launch.log; exit 1; }
+          screencapture -x dist/screenshot.png || true
+          echo "Native app survived launch for 10 seconds."
+      - name: Build and verify disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          ln -s /Applications dist/stage/Applications
+          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -ov dist/OpenClipboardPro-universal.dmg
+          hdiutil verify dist/OpenClipboardPro-universal.dmg
+          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipboard-lab-macos
+          path: |
+            dist/OpenClipboardPro-universal.dmg
+            dist/OpenClipboardPro-universal.dmg.sha256
+            dist/launch.log
+            dist/screenshot.png
+      - name: Publish tested DMG to preview branch before release
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=preview-builds
+          root="$PWD"
+          tmp="$(mktemp -d)"
+          rmdir "$tmp"
+          trap 'git worktree remove --force "$tmp" 2>/dev/null || true' EXIT
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch origin "refs/heads/$branch"
+            git worktree add --detach "$tmp" FETCH_HEAD
+          else
+            git worktree add --detach "$tmp" HEAD
+            git -C "$tmp" switch --orphan "$branch"
+          fi
+          mkdir -p "$tmp/macos"
+          cp dist/OpenClipboardPro-universal.dmg "$tmp/macos/"
+          cp dist/OpenClipboardPro-universal.dmg.sha256 "$tmp/macos/"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'dist/stage/Open Clipboard Pro.app/Contents/Info.plist')"
+          digest="$(awk '{print $1}' dist/OpenClipboardPro-universal.dmg.sha256)"
+          python3 - "$tmp/macos/latest.json" "$version" "$digest" <<'PY'
+          import os,json,sys
+          path,version,digest=sys.argv[1:]
+          with open(path,"w") as f:
+              json.dump(dict(version=version,sha256=digest,source_sha=os.environ["GITHUB_SHA"],run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),build=int(os.environ["GITHUB_RUN_NUMBER"])),f)
+          PY
+          git -C "$tmp" config user.name 'github-actions[bot]'
+          git -C "$tmp" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$tmp" add macos
+          git -C "$tmp" commit -m "Clipboard macOS preview $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          git -C "$tmp" push origin "HEAD:refs/heads/$branch"

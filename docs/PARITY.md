@@ -1,0 +1,20 @@
+# Cross-platform feature parity / Đồng bộ Mac – Windows
+
+Rule: implement changes on both platforms, or document a temporary exception. No stable release while any required feature is missing or unverified.
+
+| Feature | macOS | Windows |
+|---|---|---|
+| Text/image/file/rich clipboard capture | Implemented | Implemented |
+| Search and favorites | Implemented | Implemented |
+| Single click copy / double click paste | Implemented | Partial |
+| Hover pin to top, persist pin | Implemented | Pending |
+| Edit text clipboard item | Implemented | Pending |
+| Floating editable notes with colors | Implemented | Pending |
+| Custom shortcut picker and recording, 23 bindings | Implemented | Pending |
+| Serial queue | Implemented | Pending |
+| Themes, language, display options | Implemented | Partial |
+| Backup/restore, folder sync | Implemented | Pending |
+| Privacy exclusions, history limits, startup | Implemented | Partial |
+| Native interactive smoke verification | Pending | Pending |
+
+Implemented means source present, not all behavior tested. Update this matrix with evidence for each release.

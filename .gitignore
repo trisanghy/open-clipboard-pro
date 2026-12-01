@@ -1,0 +1,6 @@
+dist/
+.DS_Store
+*.app/
+*.dmg
+*.exe
+*.log
