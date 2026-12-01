@@ -1,3 +1,6 @@
+# Windows parity follow-up: floating notes
+- Native independent note windows, editable text/title, PNG/DIB display, six colors, topmost, hide/reopen and delete, position/visibility persistence, DPAPI-protected notes.dat; extended serialization self-test. Actual visual/interactive verification pending.
+
 # Windows parity follow-up
 - Add 23 individually configurable global shortcuts, manual modifier/key picker, direct keyboard recording, disable and reset, registry persistence, conflict handling. Queue add/next/clear actions and hotkeys. Tests pending.
 

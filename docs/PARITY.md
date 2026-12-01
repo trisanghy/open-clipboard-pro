@@ -9,7 +9,7 @@ Rule: implement changes on both platforms, or document a temporary exception. No
 | Single click copy / double click paste | Implemented | Implemented; test pending |
 | Hover pin to top, persist pin | Implemented | Implemented; test pending |
 | Edit text clipboard item | Implemented | Implemented; text only, test pending |
-| Floating editable notes with colors | Implemented | Partial: editable text window, copy/topmost; persistence/colors pending |
+| Floating editable notes with colors | Implemented | Implemented: DPAPI persistence, restore, colors, PNG/DIB preview, note manager; test pending |
 | Custom shortcut picker and recording, 23 bindings | Implemented | Implemented; test pending |
 | Serial queue | Implemented | Partial: queue actions, snapshot items; queue view pending |
 | Themes, language, display options | Implemented | Partial |

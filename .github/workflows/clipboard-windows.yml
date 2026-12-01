@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for arch in i686 x86_64; do
-            "$arch-w64-mingw32-g++-posix" -std=c++17 -DOCP_BUILD="L\"$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:7}\"" -finput-charset=UTF-8 -Os -municode -mwindows -static -static-libgcc -static-libstdc++ -Wl,--subsystem,windows:6.01 clipboard-lab/windows/main.cpp -o "dist/OpenClipboardPro-$arch.exe" -lcomctl32 -lcrypt32 -lshell32 -ladvapi32 -lole32 -lgdi32 -luser32
+            "$arch-w64-mingw32-g++-posix" -std=c++17 -DOCP_BUILD="L\"$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:7}\"" -finput-charset=UTF-8 -Os -municode -mwindows -static -static-libgcc -static-libstdc++ -Wl,--subsystem,windows:6.01 clipboard-lab/windows/main.cpp -o "dist/OpenClipboardPro-$arch.exe" -lcomctl32 -lcrypt32 -lshell32 -ladvapi32 -lole32 -lgdi32 -luser32 -lgdiplus
             "$arch-w64-mingw32-objdump" -p "dist/OpenClipboardPro-$arch.exe" > "dist/imports-$arch.txt"
           done
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
