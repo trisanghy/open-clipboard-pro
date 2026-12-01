@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'clipboard-lab/**'
+      - 'tools/ci/**'
+      - '.github/workflows/clipboard-windows.yml'
       - '.github/workflows/clipboard-lab.yml'
   workflow_dispatch:
 permissions:
@@ -50,7 +52,34 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           sleep 10
           kill -0 "$pid" || { cat dist/launch.log; exit 1; }
-          screencapture -x dist/screenshot.png || true
+          printf 'OCP CI clipboard fixture — tiếng Việt' | pbcopy
+          sleep 4
+          python3 - <<'PY'
+          import json,base64,pathlib
+          p=pathlib.Path.home()/'Library/Application Support/Open Clipboard Pro/history.json'
+          d=json.loads(p.read_text())
+          assert any('OCP CI clipboard fixture' in base64.b64decode(v).decode('utf-8',errors='ignore') for c in d['clips'] for item in c['items'] for v in item['formats'].values()), 'Clipboard fixture not captured'
+          PY
+          cat > /tmp/ocp-window.swift <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+          for w in windows {
+            if (w[kCGWindowOwnerPID as String] as? Int) == pid,
+               let b = w[kCGWindowBounds as String] as? [String:Any],
+               (b["Width"] as? Double ?? 0) >= 300,
+               (b["Height"] as? Double ?? 0) >= 300,
+               let number = w[kCGWindowNumber as String] as? Int { print(number); break }
+          }
+          SWIFT
+          wid=$(swift /tmp/ocp-window.swift "$pid" || true)
+          if [[ "$wid" =~ ^[0-9]+$ ]] && screencapture -x -l "$wid" dist/screenshot.png && test -s dist/screenshot.png; then
+            echo 'Real window capture; visual review required.'
+          else
+            rm -f dist/screenshot.png
+            echo '::warning::No actual macOS window screenshot available.'
+          fi
           echo "Native app survived launch for 10 seconds."
       - name: Build and verify disk image
         shell: bash

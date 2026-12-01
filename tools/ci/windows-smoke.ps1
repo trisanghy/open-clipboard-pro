@@ -1,0 +1,103 @@
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This smoke test is intended only for an isolated CI runner.' }
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class OCPTest {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,StringBuilder l);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+}
+'@
+function Wait-For([scriptblock]$Condition,[string]$What) {
+  for ($i=0;$i -lt 50;$i++) {
+    if (& $Condition) { return }
+    Start-Sleep -Milliseconds 200
+  }
+  throw "Timed out: $What"
+}
+function Cmd([IntPtr]$h,[int]$id) {
+  if (![OCPTest]::PostMessage($h,0x111,[IntPtr]$id,[IntPtr]::Zero)) { throw "Post command $id failed" }
+}
+function Count-Items([IntPtr]$h) { [OCPTest]::SendMessage([OCPTest]::GetDlgItem($h,101),0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() }
+function Editor-Window { [OCPTest]::FindWindow('OpenClipboardProEditor',$null) }
+function Capture-Window([IntPtr]$h,[string]$name) {
+  try {
+    $r=New-Object OCPTest+RECT
+    if (![OCPTest]::GetWindowRect($h,[ref]$r)) { throw 'No window bounds' }
+    $w=$r.Right-$r.Left; $height=$r.Bottom-$r.Top
+    if ($w -lt 200 -or $height -lt 150 -or $w -gt 4096 -or $height -gt 4096) { throw 'Invalid bounds' }
+    $bmp=[System.Drawing.Bitmap]::new($w,$height)
+    $g=[System.Drawing.Graphics]::FromImage($bmp)
+    try {
+      $dc=$g.GetHdc()
+      try { $printed=[OCPTest]::PrintWindow($h,$dc,0) } finally { $g.ReleaseHdc($dc) }
+      if (!$printed) { throw 'PrintWindow unavailable' }
+      $colors=[System.Collections.Generic.HashSet[int]]::new()
+      for($x=10;$x -lt $w;$x+=13) { for($y=10;$y -lt $height;$y+=13) { [void]$colors.Add($bmp.GetPixel($x,$y).ToArgb()) } }
+      if($colors.Count -lt 5) { throw 'Blank window capture' }
+      $bmp.Save((Join-Path $PWD "dist/$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+    } finally { $g.Dispose();$bmp.Dispose() }
+  } catch { Write-Warning "Screenshot $name unavailable: $_" }
+}
+foreach ($arch in @('i686','x86_64')) {
+  $exe=(Resolve-Path "dist/OpenClipboardPro-$arch.exe").Path
+  $test=Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
+  if ($test.ExitCode -ne 0) { throw "Serialization/DPAPI test failed for $arch : $($test.ExitCode)" }
+  $p=$null
+  try {
+    $p=Start-Process -FilePath $exe -PassThru
+    Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',$null) -ne [IntPtr]::Zero } "launch $arch"
+    $h=[OCPTest]::FindWindow('OpenClipboardProWin32',$null)
+    $initial=Count-Items $h
+    $token=[Guid]::NewGuid().ToString('N')
+    $a="OCP $arch pinned $token — tiếng Việt"
+    $b="OCP $arch recent $token"
+    $edited="OCP $arch edited $token — ghi chú"
+    Set-Clipboard -Value $a
+    Wait-For { (Count-Items $h) -gt $initial } "clipboard capture $arch"
+    Cmd $h 111
+    Start-Sleep -Milliseconds 700
+    $n=Count-Items $h
+    Set-Clipboard -Value $b
+    Wait-For { (Count-Items $h) -gt $n } "second clipboard capture $arch"
+    Cmd $h 103
+    Wait-For { (Get-Clipboard -Raw) -eq $a } "pinned item remains first $arch"
+    Cmd $h 112
+    Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "editor $arch"
+    $editor=Editor-Window
+    [void][OCPTest]::SendMessage([OCPTest]::GetDlgItem($editor,1),0xC,[IntPtr]::Zero,$edited)
+    Cmd $editor 2
+    Wait-For { (Editor-Window) -eq [IntPtr]::Zero } "save edited item $arch"
+    Cmd $h 103
+    Wait-For { (Get-Clipboard -Raw) -eq $edited } "edited clipboard payload $arch"
+    Capture-Window $h "windows-$arch"
+    Cmd $h 113
+    Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "floating note $arch"
+    $editor=Editor-Window
+    Capture-Window $editor "windows-note-$arch"
+    Cmd $h 500
+    Wait-For { $p.HasExited } "clean shutdown $arch"
+    $p=Start-Process -FilePath $exe -PassThru
+    Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "floating note restoration $arch"
+    $editor=Editor-Window
+    $text=[System.Text.StringBuilder]::new(2048)
+    [void][OCPTest]::SendMessage([OCPTest]::GetDlgItem($editor,1),0xD,[IntPtr]2048,$text)
+    if($text.ToString() -ne $edited) { throw "Restored note content mismatch $arch" }
+    [void][OCPTest]::PostMessage($editor,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    $h=[OCPTest]::FindWindow('OpenClipboardProWin32',$null)
+    Cmd $h 500
+    Wait-For { $p.HasExited } "second clean shutdown $arch"
+    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore"
+  } finally {
+    if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
+  }
+}

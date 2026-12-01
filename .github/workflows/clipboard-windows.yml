@@ -2,7 +2,7 @@ name: Open Clipboard Pro - Windows portable preview
 on:
   push:
     branches: [main]
-    paths: ['clipboard-lab/windows/**', '.github/workflows/clipboard-windows.yml']
+    paths: ['clipboard-lab/**', 'tools/ci/**', '.github/workflows/clipboard-windows.yml', '.github/workflows/clipboard-lab.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,25 +36,16 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: clipboard-windows-build
           path: dist
-      - name: Verify both architectures and DPAPI persistence
+      - name: Verify both architectures and real clipboard interaction
         shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          foreach ($arch in @('i686','x86_64')) {
-            $exe=(Resolve-Path "dist/OpenClipboardPro-$arch.exe").Path
-            $test=Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
-            if ($test.ExitCode -ne 0) { throw "Self-test failed for $arch : $($test.ExitCode)" }
-            $p=Start-Process -FilePath $exe -PassThru
-            try {
-              Start-Sleep -Seconds 5
-              $p.Refresh()
-              if ($p.HasExited) { throw "App exited unexpectedly for $arch" }
-              if ($p.MainWindowHandle -eq 0) { throw "No visible main window for $arch" }
-            } finally {
-              if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
-            }
-          }
+        run: ./tools/ci/windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipboard-windows-tested
+          path: dist/

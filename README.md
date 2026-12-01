@@ -30,7 +30,7 @@ Xem [ma trận đồng bộ Mac/Windows](docs/PARITY.md). Các tính năng Mac g
 
 ## Ảnh chụp / Screenshots
 
-Chỉ dùng ảnh chụp ứng dụng thật từ CI hoặc máy kiểm thử. Chưa có ảnh đã xác minh từ repo độc lập. Không dùng ảnh dựng AI.
+Chỉ dùng ảnh chụp cửa sổ ứng dụng thật. CI lưu ảnh macOS và Windows trong artifacts nếu môi trường cho phép. [Xem các lần chạy CI](https://github.com/trisanghy/open-clipboard-pro/actions). Ảnh chưa được duyệt không được đưa vào README.
 
 ## Build từ mã nguồn
 
