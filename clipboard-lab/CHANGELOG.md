@@ -1,3 +1,7 @@
+# 0.2.6 Windows parity pass
+- Add native hover pin-to-top, backward-compatible history schema, protect pins from pruning and clear, single click copy and double click paste, text edit dialog and separate floating editable text window.
+- Extend DPAPI self-test to check pin metadata. Remaining parity and real UI verification required. No release yet.
+
 # 0.2.6 macOS Preview
 - Separate pin-to-top from floating notes. Hover over any clipboard row to show its pin button; pinned items retain purple pin indicator and are ordered most recently pinned first in history/favorites, independent of sort. Queue retains serial order. Pins persist in history and are protected from automatic pruning and bulk clear. Optional pinnedAt preserves backward decoding.
 - Context menu Edit content opens a text editor for text/RTF/HTML/URL items, saves changed contents as plain text, preserves ID, favorite, pin and creation date, rejects duplicate payloads. No image/file editing.

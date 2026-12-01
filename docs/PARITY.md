@@ -6,10 +6,10 @@ Rule: implement changes on both platforms, or document a temporary exception. No
 |---|---|---|
 | Text/image/file/rich clipboard capture | Implemented | Implemented |
 | Search and favorites | Implemented | Implemented |
-| Single click copy / double click paste | Implemented | Partial |
-| Hover pin to top, persist pin | Implemented | Pending |
-| Edit text clipboard item | Implemented | Pending |
-| Floating editable notes with colors | Implemented | Pending |
+| Single click copy / double click paste | Implemented | Implemented; test pending |
+| Hover pin to top, persist pin | Implemented | Implemented; test pending |
+| Edit text clipboard item | Implemented | Implemented; text only, test pending |
+| Floating editable notes with colors | Implemented | Partial: editable text window, copy/topmost; persistence/colors pending |
 | Custom shortcut picker and recording, 23 bindings | Implemented | Pending |
 | Serial queue | Implemented | Pending |
 | Themes, language, display options | Implemented | Partial |
