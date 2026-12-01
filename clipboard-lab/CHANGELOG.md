@@ -1,3 +1,6 @@
+# Windows parity follow-up
+- Add 23 individually configurable global shortcuts, manual modifier/key picker, direct keyboard recording, disable and reset, registry persistence, conflict handling. Queue add/next/clear actions and hotkeys. Tests pending.
+
 # 0.2.6 Windows parity pass
 - Add native hover pin-to-top, backward-compatible history schema, protect pins from pruning and clear, single click copy and double click paste, text edit dialog and separate floating editable text window.
 - Extend DPAPI self-test to check pin metadata. Remaining parity and real UI verification required. No release yet.

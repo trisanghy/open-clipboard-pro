@@ -10,8 +10,8 @@ Rule: implement changes on both platforms, or document a temporary exception. No
 | Hover pin to top, persist pin | Implemented | Implemented; test pending |
 | Edit text clipboard item | Implemented | Implemented; text only, test pending |
 | Floating editable notes with colors | Implemented | Partial: editable text window, copy/topmost; persistence/colors pending |
-| Custom shortcut picker and recording, 23 bindings | Implemented | Pending |
-| Serial queue | Implemented | Pending |
+| Custom shortcut picker and recording, 23 bindings | Implemented | Implemented; test pending |
+| Serial queue | Implemented | Partial: queue actions, snapshot items; queue view pending |
 | Themes, language, display options | Implemented | Partial |
 | Backup/restore, folder sync | Implemented | Pending |
 | Privacy exclusions, history limits, startup | Implemented | Partial |
