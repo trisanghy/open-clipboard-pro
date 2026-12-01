@@ -28,7 +28,7 @@ function Cmd([IntPtr]$h,[int]$id) {
   if (![OCPTest]::PostMessage($h,0x111,[IntPtr]$id,[IntPtr]::Zero)) { throw "Post command $id failed" }
 }
 function Count-Items([IntPtr]$h) { [OCPTest]::SendMessage([OCPTest]::GetDlgItem($h,101),0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() }
-function Editor-Window { [OCPTest]::FindWindow('OpenClipboardProEditor',$null) }
+function Editor-Window { [OCPTest]::FindWindow('OpenClipboardProEditor',[NullString]::Value) }
 function Capture-Window([IntPtr]$h,[string]$name) {
   try {
     $r=New-Object OCPTest+RECT
@@ -55,8 +55,8 @@ foreach ($arch in @('i686','x86_64')) {
   $p=$null
   try {
     $p=Start-Process -FilePath $exe -PassThru
-    Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',$null) -ne [IntPtr]::Zero } "launch $arch"
-    $h=[OCPTest]::FindWindow('OpenClipboardProWin32',$null)
+    Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value) -ne [IntPtr]::Zero } "launch $arch"
+    $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
     $initial=Count-Items $h
     $token=[Guid]::NewGuid().ToString('N')
     $a="OCP $arch pinned $token — tiếng Việt"
@@ -93,7 +93,7 @@ foreach ($arch in @('i686','x86_64')) {
     [void][OCPTest]::SendMessage([OCPTest]::GetDlgItem($editor,1),0xD,[IntPtr]2048,$text)
     if($text.ToString() -ne $edited) { throw "Restored note content mismatch $arch" }
     [void][OCPTest]::PostMessage($editor,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-    $h=[OCPTest]::FindWindow('OpenClipboardProWin32',$null)
+    $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
     Cmd $h 500
     Wait-For { $p.HasExited } "second clean shutdown $arch"
     Write-Host "PASS $arch : serialization, capture, pin, edit, note restore"

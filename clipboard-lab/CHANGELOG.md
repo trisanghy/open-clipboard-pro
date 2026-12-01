@@ -1,3 +1,8 @@
+# Documentation and CI audit
+- Rename Windows shortcut dialog control IDs to avoid SDK symbol collisions (SC_ACTION, SC_CLOSE).
+- Add separate localized READMEs; make platform parity, preview provenance and release limitations explicit.
+- Publish Windows EXE/portable ZIP/checksums to a dedicated preview branch only after smoke tests. No stable release.
+
 # Windows parity follow-up: floating notes
 - Native independent note windows, editable text/title, PNG/DIB display, six colors, topmost, hide/reopen and delete, position/visibility persistence, DPAPI-protected notes.dat; extended serialization self-test. Actual visual/interactive verification pending.
 

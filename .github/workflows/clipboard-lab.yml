@@ -117,6 +117,7 @@ jobs:
           mkdir -p "$tmp/macos"
           cp dist/OpenClipboardPro-universal.dmg "$tmp/macos/"
           cp dist/OpenClipboardPro-universal.dmg.sha256 "$tmp/macos/"
+          if [[ -s dist/screenshot.png ]]; then cp dist/screenshot.png "$tmp/macos/screenshot.png"; else rm -f "$tmp/macos/screenshot.png"; fi
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'dist/stage/Open Clipboard Pro.app/Contents/Info.plist')"
           digest="$(awk '{print $1}' dist/OpenClipboardPro-universal.dmg.sha256)"
           python3 - "$tmp/macos/latest.json" "$version" "$digest" <<'PY'

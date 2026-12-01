@@ -34,7 +34,7 @@ jobs:
   smoke:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -49,3 +49,53 @@ jobs:
         with:
           name: clipboard-windows-tested
           path: dist/
+
+  preview:
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: clipboard-windows-tested
+          path: dist
+      - name: Package and publish tested Windows previews (not a release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          for arch in i686 x86_64; do
+            zip -j "OpenClipboardPro-$arch-portable.zip" "OpenClipboardPro-$arch.exe"
+          done
+          sha256sum *.exe *.zip > SHA256SUMS.txt
+          cd ..
+          branch=windows-preview-builds
+          tmp="$(mktemp -d)"
+          rmdir "$tmp"
+          trap 'git worktree remove --force "$tmp" 2>/dev/null || true' EXIT
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch origin "refs/heads/$branch"
+            git worktree add --detach "$tmp" FETCH_HEAD
+          else
+            git worktree add --detach "$tmp" HEAD
+            git -C "$tmp" switch --orphan "$branch"
+          fi
+          mkdir -p "$tmp/windows"
+          cp dist/*.exe dist/*.zip dist/SHA256SUMS.txt "$tmp/windows/"
+          rm -f "$tmp/windows/"*.png
+          for img in dist/windows-*.png; do
+            [[ ! -f "$img" ]] || cp "$img" "$tmp/windows/"
+          done
+          python3 - "$tmp/windows/latest.json" <<'PY'
+          import json,os,sys
+          with open(sys.argv[1],"w") as f:
+              json.dump(dict(source_sha=os.environ["GITHUB_SHA"],run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"])),f)
+          PY
+          git -C "$tmp" config user.name 'github-actions[bot]'
+          git -C "$tmp" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$tmp" add windows
+          git -C "$tmp" commit -m "Windows tested preview $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          git -C "$tmp" push origin "HEAD:refs/heads/$branch"
