@@ -1,0 +1,74 @@
+<p align="center"><img src="clipboard-lab/AppIcon.png" width="108" alt="Open Clipboard Pro icon"></p>
+
+# Open Clipboard Pro
+
+**Trình quản lý clipboard native gọn nhẹ cho macOS và Windows.**
+
+[English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
+
+[![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
+
+Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định dạng để sử dụng lại nhanh chóng. macOS dùng Swift/AppKit/SwiftUI, Windows dùng C++/Win32; không cần Electron hay .NET.
+
+> Bản thử nghiệm — chưa có Stable. Windows còn thiếu tính năng và chưa hoàn tất kiểm thử tương tác. README đa ngôn ngữ không đồng nghĩa giao diện ứng dụng đã hỗ trợ các ngôn ngữ đó (hiện Việt/Anh).
+
+## Tải xuống
+
+Chỉ tải bản thử đã kiểm tra hoặc Release chính thức khi có. DMG dưới đây là bản CI trước đó được cố định theo commit c5b7d2b (v0.2.6), không phải mã nguồn mới nhất. Windows tải từ artifact CI, có thể cần đăng nhập. Bản Windows đạt CI gần nhất chưa gồm phím tắt và lưu ghi chú mới.
+
+| Platform | Download |
+|---|---|
+| macOS 13+ | [DMG macOS Universal (bản trước đã đạt CI)](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg) · [Mã kiểm tra SHA-256](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg.sha256) |
+| Windows | [Windows x64 / x86 portable — CI đã đạt gần nhất](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46717433177) |
+| Source | [ZIP](https://github.com/trisanghy/open-clipboard-pro/archive/refs/heads/main.zip) |
+| Release | [Release chính thức (hiện chưa có)](https://github.com/trisanghy/open-clipboard-pro/releases) |
+
+[Trạng thái CI và bản thử mới nhất — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
+
+## Cài đặt và cập nhật
+
+macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản thử ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
+
+Windows: tải EXE đúng kiến trúc từ artifact CI thành công, giải nén nếu cần rồi chạy với quyền người dùng thường. Không cần cài đặt, Electron hoặc .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE chưa ký Authenticode.
+
+Mở bản macOS mới nhất đã build thành công, không cài vào máy (không cần Git, Xcode hay admin):
+
+```bash
+curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/launchers/Mo_Open_Clipboard_Pro.command' -o "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && chmod +x "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && /bin/bash "$HOME/Desktop/Mo_Open_Clipboard_Pro.command"
+```
+
+## Tính năng và cách sử dụng
+
+- Lịch sử clipboard: tìm kiếm, yêu thích, lưu văn bản, ảnh, tệp và nội dung định dạng.
+- Bấm một lần để copy; bấm đúp để dán trực tiếp khi đủ quyền và cửa sổ đích được kích hoạt.
+- Rê chuột lên dòng để hiện icon ghim; bấm ghim đưa lên đầu, bấm lại để bỏ. Mục ghim được giữ khi tự dọn hoặc xóa hàng loạt.
+- Chuột phải để sửa văn bản hoặc mở ghi chú nổi riêng. Khi sửa văn bản định dạng, bản lưu chuyển thành văn bản thuần; không sửa ảnh/tệp như văn bản.
+- Ghi chú nổi: tiêu đề, nội dung, màu sắc, luôn nổi, ẩn/mở lại, lưu cục bộ. Windows vẫn cần kiểm thử.
+- Tùy chỉnh 23 phím tắt bằng cách chọn phím hoặc gõ trực tiếp; tránh tổ hợp bị hệ điều hành giữ chỗ. Windows vẫn cần kiểm thử.
+- Hàng đợi, theme nâng cao, sao lưu/khôi phục và đồng bộ thư mục: macOS có nhiều chức năng hơn; xem ma trận đối chiếu.
+
+[macOS / Windows — Feature parity](docs/PARITY.md)
+
+## Ảnh chụp và kết quả kiểm thử
+
+Chỉ sử dụng ảnh chụp cửa sổ thật. Ảnh bản hiện tại chưa được duyệt trực quan; xem artifact CI và danh sách kiểm thử. Không dùng ảnh cũ giả làm ảnh bản mới.
+
+[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md)
+
+## Dữ liệu và quyền riêng tư
+
+macOS: ~/Library/Application Support/Open Clipboard Pro/ (lịch sử và ghi chú chưa mã hóa). Windows: %LOCALAPPDATA%\OpenClipboardPro\ (history.dat, notes.dat được DPAPI bảo vệ theo tài khoản). Bộ lọc nhạy cảm không tuyệt đối; tránh lưu mật khẩu và dữ liệu riêng tư. Đồng bộ thư mục Mac là tùy chọn, chưa mã hóa đầu cuối.
+
+## Build từ mã nguồn
+
+macOS: cài Xcode Command Line Tools, chạy `bash clipboard-lab/build.sh`. Windows: dùng MinGW-w64 theo lệnh trong workflow Windows. CI build cả hai kiến trúc. Release cần đồng bộ và kiểm thử.
+
+[macOS workflow](.github/workflows/clipboard-lab.yml) · [Windows workflow](.github/workflows/clipboard-windows.yml)
+
+## Phát triển và hỗ trợ
+
+Mọi thay đổi cần đối chiếu cả hai hệ điều hành; bảo toàn dữ liệu, tag và lịch sử mã nguồn. Báo lỗi kèm hệ điều hành, kiến trúc, phiên bản và build. Xem tài liệu bên dưới.
+
+[Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
+
+Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).

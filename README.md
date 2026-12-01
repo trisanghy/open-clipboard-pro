@@ -1,49 +1,74 @@
+<p align="center"><img src="clipboard-lab/AppIcon.png" width="108" alt="Open Clipboard Pro icon"></p>
+
 # Open Clipboard Pro
 
-![Build macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)
-![Build Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)
+**A lightweight native clipboard manager for macOS and Windows.**
 
-Native clipboard manager for macOS & Windows · MIT · Vietnamese / English.
+[English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
-Open Clipboard Pro là trình quản lý clipboard gọn nhẹ, không Electron, lưu lịch sử trên máy. Dự án được tách từ Keep Screen Awake; repository cũ không bị thay đổi.
+[![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
 
-> **Development preview:** chưa phát hành Stable. Windows đang được đồng bộ với macOS. Release chỉ sau khi hoàn thành đối chiếu tính năng và kiểm thử hai nền tảng.
+Keep reusable text, images, file references and rich clipboard content at your fingertips. Native Swift/AppKit/SwiftUI on macOS and C++/Win32 on Windows; no Electron or .NET runtime.
 
-## Tải / Downloads
+> Development preview — no Stable release yet. Windows feature parity and real interaction tests remain incomplete. README translations do not imply matching application UI languages (currently Vietnamese and English).
 
-- [Releases](https://github.com/trisanghy/open-clipboard-pro/releases): bộ tải chính thức khi đủ điều kiện phát hành.
-- [macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml): DMG universal Intel/Apple Silicon.
-- [Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml): EXE portable x64 và x86.
-- [Bản build thử macOS](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos): cập nhật sau CI thành công.
+## Downloads
 
-## Cài đặt / Install
+Download only a verified preview or a future official release. The Mac link below is a pinned earlier CI build (v0.2.6, commit c5b7d2b), not necessarily the latest source. Windows links lead to CI artifacts; sign-in may be required. The last passing Windows build predates the new shortcut and persistent note changes.
 
-**macOS 13+:** tải DMG, mở và kéo ứng dụng vào Applications. Bản thử ký ad-hoc, chưa notarize; dùng Open Anyway trong Privacy & Security nếu tin cậy nguồn tải. Cấp Accessibility khi muốn dán trực tiếp. Không cần chạy ứng dụng bằng root.
+| Platform | Download |
+|---|---|
+| macOS 13+ | [macOS Universal DMG (verified earlier build)](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg) · [SHA-256 checksum](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg.sha256) |
+| Windows | [Windows x64 / x86 portable — last passing CI](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46717433177) |
+| Source | [ZIP](https://github.com/trisanghy/open-clipboard-pro/archive/refs/heads/main.zip) |
+| Release | [Official releases (none at audit)](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
-**Windows:** tải EXE phù hợp kiến trúc hệ điều hành, mở trực tiếp hoặc đặt trong thư mục riêng. Không cần .NET, Electron hoặc quyền admin thông thường. Mục tiêu API Windows 7 SP1; chưa xác nhận hoạt động trên hệ điều hành cũ thực tế.
+[Latest CI and preview status — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
 
-**Mở bản mới nhất trên Mac:** chạy file `launchers/Mo_Open_Clipboard_Pro.command`. Launcher xác minh SHA256, chữ ký ad-hoc và chạy bản CI đã có. Không cần Xcode để chạy bản đóng gói.
+## Install and update
 
-## Tính năng / Features
+macOS 13+: open the DMG, drag Open Clipboard Pro to Applications and launch. Intel and Apple Silicon share one universal file. The preview is ad-hoc signed, not notarized; if blocked, use Privacy & Security → Open Anyway only after verifying the source. Grant Accessibility only for direct paste. Do not run as root.
 
-Xem [ma trận đồng bộ Mac/Windows](docs/PARITY.md). Các tính năng Mac gồm lịch sử đa định dạng, tìm kiếm, yêu thích, ghim đầu danh sách, sửa nội dung, ghi chú nổi, phím tắt tùy chỉnh, hàng đợi, theme, sao lưu và đồng bộ thư mục tùy chọn. Windows đang được nâng cấp; chưa tuyên bố ngang bằng.
+Windows: download the EXE for your OS architecture from the successful CI artifact, extract if necessary and run as a normal user. No installer, Electron or .NET required. Windows 7 SP1 is an API target, not a verified compatibility claim. Executables are not Authenticode signed.
 
-## Ảnh chụp / Screenshots
+Run the newest successful macOS preview without installing (no Git/Xcode/admin required):
 
-Chỉ dùng ảnh chụp cửa sổ ứng dụng thật. CI lưu ảnh macOS và Windows trong artifacts nếu môi trường cho phép. [Xem các lần chạy CI](https://github.com/trisanghy/open-clipboard-pro/actions). Ảnh chưa được duyệt không được đưa vào README.
+```bash
+curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/launchers/Mo_Open_Clipboard_Pro.command' -o "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && chmod +x "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && /bin/bash "$HOME/Desktop/Mo_Open_Clipboard_Pro.command"
+```
 
-## Build từ mã nguồn
+## Features and usage
 
-- macOS: Xcode Command Line Tools, `bash clipboard-lab/build.sh`.
-- Windows: MinGW-w64, xem lệnh build trong `.github/workflows/clipboard-windows.yml`.
-- CI: [Actions](https://github.com/trisanghy/open-clipboard-pro/actions).
+- Clipboard history: search, favorites, text, image, file and rich-format capture.
+- Click once to copy; double-click to paste directly when permissions and destination focus allow.
+- Hover over a row and click its pin to keep it at the top; click again to unpin. Pinned items are protected from automatic pruning and bulk clear.
+- Right-click to edit text or open an independent floating note. Editing formatted text saves plain text; images/files cannot be edited as text.
+- Floating notes: title, text, colors, always-on-top, hide, reopen and local persistence. Windows implementation is still being tested.
+- Customize 23 shortcuts using a key picker or direct recording; avoid OS-reserved combinations. Windows implementation is still being tested.
+- Queue, theme options, backup/restore and folder sync: macOS has more capabilities; see the parity matrix for Windows gaps.
 
-## Dữ liệu & bảo mật
+[macOS / Windows — Feature parity](docs/PARITY.md)
 
-Mac lưu lịch sử và ghi chú tại `~/Library/Application Support/Open Clipboard Pro/`; chưa mã hóa. Windows lưu lịch sử DPAPI tại `%LOCALAPPDATA%\OpenClipboardPro\history.dat`. Bộ lọc nội dung nhạy cảm không tuyệt đối. Không cấp quyền admin chỉ để chạy ứng dụng. Xem [SECURITY](SECURITY.md).
+## Screenshots and test evidence
 
-## Phát triển
+Only real window captures are accepted. Current screenshots have not been visually verified; see CI artifacts and the test checklist. Previous screenshots are not presented as current.
 
-[Changelog](clipboard-lab/CHANGELOG.md) · [Kiểm thử](docs/TESTING.md) · [Quy tắc đóng góp](CONTRIBUTING.md) · [MIT License](LICENSE)
+[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md)
 
-Imported source snapshot: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6). Original history retained in the old repository.
+## Data and privacy
+
+macOS: ~/Library/Application Support/Open Clipboard Pro/ (history and notes, unencrypted). Windows: %LOCALAPPDATA%\OpenClipboardPro\ (history.dat and notes.dat, current-user DPAPI encryption). Clipboard exclusions are best-effort; avoid storing passwords or sensitive material. Folder sync on Mac is optional and not end-to-end encrypted.
+
+## Build from source
+
+macOS: install Xcode Command Line Tools and run `bash clipboard-lab/build.sh`. Windows: use MinGW-w64 with the compiler commands in the Windows workflow. Both architectures are built in CI. Release requires parity and verification.
+
+[macOS workflow](.github/workflows/clipboard-lab.yml) · [Windows workflow](.github/workflows/clipboard-windows.yml)
+
+## Development and support
+
+Changes must address both platforms; preserve data, tags and source history. Report reproducible bugs with OS, architecture, version and build. See the project documents below.
+
+[Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
+
+Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
