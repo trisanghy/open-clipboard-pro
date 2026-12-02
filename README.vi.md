@@ -50,7 +50,7 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 |---|---|
 | Lịch sử thông minh | Tìm không dấu, gần đúng, lỗi đảo ký tự; ưu tiên kết quả chính xác. Lưu và tìm lại văn bản, ảnh, đường dẫn tệp. |
 | Sao chép và dán nhanh | Bấm một lần sao chép, bấm đúp dán trực tiếp khi đủ quyền; có tùy chọn bấm một lần để dán. |
-| Dán gộp | Cmd/Ctrl và Shift chọn nhiều văn bản/ảnh, tối đa 100 mục và 16 MiB dữ liệu đầu vào; dán một lần vào trình soạn thảo hỗ trợ ảnh. |
+| Dán gộp | Cmd/Ctrl và Shift chọn nhiều văn bản/ảnh, tối đa 1.000 mục và 128 MiB dữ liệu đầu vào (Windows 32-bit: 64 MiB); dán một lần vào trình soạn thảo hỗ trợ ảnh. Nhóm chỉ có tệp giữ tham chiếu tệp; nhóm hỗn hợp hỏi xác nhận trước khi chèn đường dẫn. |
 | Quản lý nội dung | Ghim lên đầu, yêu thích, hàng đợi, đổi tên, sửa văn bản, chọn nhiều mục xóa. Xóa lịch sử không xóa tệp gốc. |
 | Ghi chú nổi | Cửa sổ riêng có thể chỉnh sửa, đổi màu, luôn nổi và lưu lại cục bộ. |
 | Cá nhân hóa | Màu nhấn tự do, ảnh nền cá nhân, giao diện sáng/tối, ẩn icon menu/tray; 50 chủ đề âm thanh (250 hiệu ứng) có nút nghe thử. Mac có thanh chỉnh hiển thị và âm giao diện hệ thống. |

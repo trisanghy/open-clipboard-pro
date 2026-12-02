@@ -1,3 +1,6 @@
+# Batch paste: larger groups and native file references
+- Raise batch limits to 1,000 items and 128 MiB normalized input (64 MiB on 32-bit Windows). File-only groups use native file references; mixed file/text/image batches explicitly confirm path insertion rather than file contents. Report unreadable item index or size limit. Preserve HTML when RTFD serialization fails. Add regression tests for 53 items exceeding the old 16 MiB limit; native testing pending.
+
 # Expanded sound library — 50 themes, 250 cues
 - Add 30 original offline synthesized sound themes covering sci-fi, arcade, mechanical, ASMR, nature, instruments and playful effects. Each new theme has independent wave shaping and event-specific articulation for all five cues. Preserve old theme indices and saved choices. Vietnamese labels and English names on both platforms. Extend native self-tests to all 250 unique waveforms; listening and platform CI still required.
 
