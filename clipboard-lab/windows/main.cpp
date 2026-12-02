@@ -363,6 +363,18 @@ static LRESULT borderHit(HWND h,LPARAM l,int titleHeight){POINT p{(short)LOWORD(
  if(top&&left)return HTTOPLEFT;if(top&&right)return HTTOPRIGHT;if(bottom&&left)return HTBOTTOMLEFT;if(bottom&&right)return HTBOTTOMRIGHT;if(left)return HTLEFT;if(right)return HTRIGHT;if(top)return HTTOP;if(bottom)return HTBOTTOM;
  ScreenToClient(h,&p);HWND child=ChildWindowFromPointEx(h,p,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED);if(p.y<titleHeight&&(child==h||!child))return HTCAPTION;return HTCLIENT;
 }
+static void migrateLanguageDefault(){
+ HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,nullptr,0,KEY_QUERY_VALUE|KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return;
+ DWORD marker=0,n=4,type=0;
+ if(RegQueryValueExW(k,L"VietnameseDefaultV1",nullptr,&type,(BYTE*)&marker,&n)!=ERROR_SUCCESS||type!=REG_DWORD||marker!=1){
+  DWORD lang=0,legacy=1;n=4;type=0;
+  bool valid=RegQueryValueExW(k,L"UILanguage",nullptr,&type,(BYTE*)&lang,&n)==ERROR_SUCCESS&&type==REG_DWORD&&lang<=7;
+  if(!valid){n=4;type=0;if(RegQueryValueExW(k,L"Language",nullptr,&type,(BYTE*)&legacy,&n)==ERROR_SUCCESS&&type==REG_DWORD)lang=legacy?0:1;else lang=0;}
+  if(lang==1){DWORD vi=0,yes=1;if(RegSetValueExW(k,L"UILanguage",0,REG_DWORD,(BYTE*)&vi,4)!=ERROR_SUCCESS||RegSetValueExW(k,L"Language",0,REG_DWORD,(BYTE*)&yes,4)!=ERROR_SUCCESS){RegCloseKey(k);return;}}
+  marker=1;RegSetValueExW(k,L"VietnameseDefaultV1",0,REG_DWORD,(BYTE*)&marker,4);
+ }
+ RegCloseKey(k);
+}
 static void migratePasteSoundDefaults(){
  HKEY k; if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,nullptr,0,KEY_QUERY_VALUE|KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return;
  DWORD marker=0,n=sizeof(marker),type=0;
@@ -1053,7 +1065,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(taskbarCreated&
 case WM_NCCALCSIZE:if(w)return 0;return DefWindowProcW(h,m,w,l);
 case WM_NCHITTEST:return borderHit(h,l,33);
 case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);mainHeader(dc,r);EndPaint(h,&ps);return 0;}
-case WM_CREATE:window=h;makeFonts();migratePasteSoundDefaults();readPrefs();searchBox=ctrl(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,SEARCH);SetWindowSubclass(searchBox,searchPaint,10,0);
+case WM_CREATE:window=h;makeFonts();migrateLanguageDefault();migratePasteSoundDefaults();readPrefs();searchBox=ctrl(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,SEARCH);SetWindowSubclass(searchBox,searchPaint,10,0);
 {int buttons[]={COPY,PASTE,UI_PREVIEW,FAV,QUEUE_ADD,PIN,FLOAT_NOTE,PAUSE,NOTES_MENU,UI_MENU,UI_ALL,UI_FAVORITES,UI_QUEUE,UI_CLOSE,UI_MINIMIZE,SHORTCUT_SETTINGS};for(int id:buttons)flatButton(id);}
 listbox=ctrl(L"LISTBOX",L"",LBS_NOTIFY|LBS_EXTENDEDSEL|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|WS_VSCROLL|LBS_NOINTEGRALHEIGHT|WS_TABSTOP,LIST);SetWindowSubclass(listbox,listProc,1,0);SendMessageW(listbox,LB_SETITEMHEIGHT,0,66);preview=ctrl(L"EDIT",L"",ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL,PREVIEW);status=ctrl(L"STATIC",L"",SS_ENDELLIPSIS,0);SendMessageW(status,WM_SETFONT,(WPARAM)smallFont,TRUE);storageStatus=ctrl(L"STATIC",L"",SS_RIGHT,0);SendMessageW(storageStatus,WM_SETFONT,(WPARAM)smallFont,TRUE);load();loadNotes();loadWallpaper();applyPrefs();startLive();tray.cbSize=sizeof(tray);tray.hWnd=h;tray.uID=1;tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=WM_APP+1;tray.hIcon=LoadIconW(nullptr,IDI_APPLICATION);lstrcpynW(tray.szTip,L"Open Clipboard Pro",ARRAYSIZE(tray.szTip));taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");applyTrayVisibility();sequence=GetClipboardSequenceNumber();AddClipboardFormatListener(h);SetTimer(h,1,350,nullptr);SetTimer(h,3,3000,nullptr);scheduleStorage();updateStorageFooter();loadShortcuts();registerShortcuts();configurePasteHook();refresh();return 0;
 case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;RECT r=d->rcItem;

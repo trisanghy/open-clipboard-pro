@@ -1,3 +1,6 @@
+# Default language migration
+- Reset previously saved English to Vietnamese once on macOS and Windows; other languages remain unchanged. Later explicit language choices are retained. Clipboard data and sync settings are untouched.
+
 # Vietnamese default and paste sound hotfix
 - Keep Vietnamese as the fresh-install language on both platforms and preserve a valid saved choice; macOS also falls back to Vietnamese for unsupported language codes.
 - Enable manual paste sounds by default, with a one-time migration of the old paste-only setting (the master sound switch is unchanged). Later manual mute choices remain saved.

@@ -536,6 +536,11 @@ final class Store: ObservableObject {
         "Open Clipboard Pro 0.2.0 • Native macOS • All features unlocked": "Open Clipboard Pro 0.2.0 • Native macOS • Mở toàn bộ tính năng"
     ]
     static let localeNames=[("vi","Tiếng Việt"),("en","English"),("zh-CN","简体中文"),("ja","日本語"),("ko","한국어"),("ru","Русский"),("es","Español"),("fr","Français")]
+    static func migrateLanguageDefault(_ prefs: UserDefaults) {
+        guard !prefs.bool(forKey:"vietnameseDefaultV1") else { return }
+        if prefs.string(forKey:"language") == "en" { prefs.set("vi",forKey:"language") }
+        prefs.set(true,forKey:"vietnameseDefaultV1")
+    }
     static func initialLanguage(_ saved: String?) -> String { localeNames.contains { $0.0 == saved } ? (saved ?? "vi") : "vi" }
     private static let extraLanguages=["zh-CN","ja","ko","ru","es","fr"]
     private static let localizedCore:[String:[String]]=[
@@ -2007,6 +2012,12 @@ func runStorageSelfTest() throws {
     let prefsName = "ocp-test-prefs-" + UUID().uuidString
     guard let prefs = UserDefaults(suiteName:prefsName) else { throw CocoaError(.fileReadCorruptFile) }
     defer { prefs.removePersistentDomain(forName:prefsName) }
+    prefs.set("en",forKey:"language")
+    Store.migrateLanguageDefault(prefs)
+    try verify(prefs.string(forKey:"language") == "vi", "migrate legacy English")
+    prefs.set("en",forKey:"language")
+    Store.migrateLanguageDefault(prefs)
+    try verify(prefs.string(forKey:"language") == "en", "preserve later language choice")
     prefs.set(false,forKey:"soundPaste")
     Store.migratePasteSoundDefaults(prefs)
     try verify(prefs.bool(forKey:"soundPaste"), "paste sound migration")
@@ -2054,6 +2065,7 @@ if CommandLine.arguments.contains("--self-test") {
     catch { fputs("FAIL macOS self-test: \(error)\n", stderr); exit(1) }
 }
 Store.migratePasteSoundDefaults(UserDefaults.standard)
+Store.migrateLanguageDefault(UserDefaults.standard)
 let application = NSApplication.shared
 let controller = Controller()
 application.delegate = controller
