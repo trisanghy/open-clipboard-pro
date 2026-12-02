@@ -1,3 +1,55 @@
-LAN pairing v1 (experimental)
+# Cross-platform clipboard sync / Đồng bộ clipboard đa nền tảng
 
-Two computers on the same private IPv4 network. Open Data / LAN pairing on both; host enables pairing, client scans or enters IP, selects the host, then enters the six-digit code shown after the handshake. Host must approve. Both exchange snapshots of favorite plain text only; the session closes. No persistent trust or automatic sync yet. UDP 43871 and TCP 43872 only while pairing; do not port-forward. Host timeout 120 seconds, 3 admitted connections per manually started window; client 3 submissions. New handshake changes the SAS. Commitment-before-reveal limits adaptive key selection. P256 ECDH + transcript-bound domain-separated SHA256 derivation + directional AES-GCM; code authenticates the transcript, not the encryption key. This is a new protocol, not independently reviewed, do not treat as production secure or protection against LAN denial of service. Windows raw secret requires a supported modern Windows version. Broadcast may be blocked by router isolation or firewall; use local IP. Verify real cross-platform operation, wrong PIN, expiry, replay, cancellation, no-data-before-approval and firewall handling before stable release.
+Open Clipboard Pro uses a direct, encrypted, two-way connection between two trusted computers on the same private IPv4 Wi-Fi or wired LAN. The current implementation is experimental, not a production security guarantee.
+
+![Connection overview](assets/clipboard-sync.svg)
+
+## Quick start / Hướng dẫn nhanh
+
+| Step | macOS | Windows |
+|---|---|---|
+| Open settings | Settings → Data / Cài đặt → Dữ liệu | Gear or tray menu → Pair Wi-Fi / LAN |
+| Host | Allow pairing / Cho phép ghép đôi | Allow pairing |
+| Other device | Scan devices or private IP | Scan devices or private IP |
+| Confirm | Enter the displayed six-digit code and approve on host | Same |
+| Normal use | Copy new content; check Sync | Copy new content; check Sync |
+
+Either OS can initiate pairing. The host must explicitly approve. Pairing is limited to 120 seconds and a bounded number of attempts (three in the initial pairing window). Do not accept unexpected requests. The link reconnects automatically when both apps are running on the same reachable private network. The settings panel does not need to remain open.
+
+**Tiếng Việt:** Mở app hai máy trong cùng LAN, một máy cho phép ghép đôi, máy kia quét hoặc nhập IP nội bộ rồi nhập mã 6 số và xác nhận máy chủ. Khi kết nối, copy văn bản/ảnh/tệp nhỏ trên máy này và dán trên máy kia. Ngưỡng tự gửi mặc định 5 MB, nhập 1–20 MB và bấm Lưu. Không cần mở Cài đặt liên tục. Chọn Quên thiết bị ở cả hai máy nếu muốn hủy ghép đôi.
+
+## What is transferred
+
+| Type | Current implementation |
+|---|---|
+| Plain text | UTF-8/UTF-16 compatible text exchange, 1 MiB encoded packet maximum |
+| Formatted text | Plain-text representation in live sync, not original rich formatting |
+| Images | PNG wire representation; compatible bitmaps converted; bounded dimensions (8192 each, 16M pixels) |
+| Regular files | Contents transferred, saved in unique local LAN Received directories; up to 32 files per packet and total configured size |
+| Size limit | Default 5 MiB, integer 1–20 MiB; sender's setting |
+| Large files / directories | Not auto-transferred; deferred/on-demand transfer not implemented |
+| Existing history | Initial pairing may exchange favorite plain text (up to the initial protocol limit); new items sync thereafter, not full-history mirroring |
+| Offline | In-memory queue, max 16 items and 64 MiB per direction; not durable across exit |
+| Devices | One paired peer; no multi-device or Internet relay |
+
+Receiving content is designed to update local history and clipboard without echo. If newer local copying races a receive, local clipboard takes precedence and incoming content is retained in history when possible. Pause capture also pauses transfers and clears pending network queues; it does not delete the existing local history. Received files consume local disk space, reflected in the storage footer.
+
+## Security and privacy
+
+- Pairing: ephemeral P-256 ECDH, transcript-bound derivation and six-digit confirmation, explicit host approval, AES-GCM; code is not the persistent encryption key.
+- Reconnection: separate 256-bit trust secret, authenticated discovery, fresh session nonces, mutual encrypted proof, directional keys and sequence checking.
+- Trust at rest: private 0600 file on Mac; current-user DPAPI protection on Windows. Mac local clipboard history is not encrypted by the app.
+- Manual encrypted-file exchange UI has been removed; automatic link encryption remains.
+- Avoid passwords, tokens and sensitive clipboard contents. Pause recording/sharing before copying sensitive data. Only pair computers you control and trust.
+- Forget on **both** devices to remove local trust records. Do not expose ports through Internet port forwarding.
+- New protocol has not been independently audited; denial of service, hostile LAN, restart persistence and end-to-end two-device behavior still need verification.
+
+## Troubleshooting / Khắc phục sự cố
+
+If scanning fails, check that both systems are on the same trusted private network, local-network permission on macOS, firewall policy on Windows, and access-point client isolation. For the initial pairing only, enter the host's private IPv4 address manually. Persistent reconnect uses authenticated broadcast discovery; some networks block it. Pairing uses UDP 43871 / TCP 43872; live sync uses UDP 43873 / TCP 43874. Allow only on trusted private networks where necessary, not on public networks.
+
+If no data arrives, verify Sync connection, capture is not paused, content type and size are supported, and both apps are running. If a file exceeds the limit, use a normal file transfer workflow; it is not available on-demand yet. If text/PNG cannot be pasted, inspect clipboard history and target application support.
+
+## Evidence and roadmap
+
+Native crypto, framing, encrypted TCP loopback and bounded-queue self-tests are in CI; these are not substitutes for two physical computers. See [parity](PARITY.md) and [testing](TESTING.md). Planned: multiple trusted peers, deferred large-file requests, comprehensive cross-platform transfer tests, localization and performance audit. No latency or Internet-sync promise.

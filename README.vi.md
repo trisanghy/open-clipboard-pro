@@ -2,7 +2,7 @@
 
 # Open Clipboard Pro
 
-**Trình quản lý clipboard native gọn nhẹ cho macOS và Windows.**
+**Sao chép trên Mac. Dán ngay trên Windows. Và ngược lại.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
@@ -10,7 +10,55 @@
 
 Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định dạng để sử dụng lại nhanh chóng. macOS dùng Swift/AppKit/SwiftUI, Windows dùng C++/Win32; không cần Electron hay .NET.
 
+
+## Một clipboard chung cho macOS và Windows
+
+Open Clipboard Pro kết hợp lịch sử clipboard thông minh với đồng bộ qua mạng nội bộ trong một ứng dụng native mã nguồn mở. Copy đường dẫn trên Mac rồi dán trên PC; chụp ảnh màn hình Windows và lấy lại trên Mac; chuyển tệp nhỏ mà không cần gửi qua Zalo, email hay dịch vụ lưu trữ đám mây.
+
+<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+
 > Bản ứng viên v0.2.7 đang phát triển. Có 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. Stable cần hoàn tất kiểm thử hai nền tảng.
+
+## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
+
+Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết nối lại khi mở ứng dụng trong cùng mạng Wi-Fi/LAN. Dữ liệu mới được chuyển hai chiều, không cần mở cửa sổ Cài đặt.
+
+| Nội dung | Cách đồng bộ |
+|---|---|
+| Văn bản, liên kết, mã lệnh | Văn bản thuần, tối đa 1 MiB sau mã hóa định dạng gói dữ liệu |
+| Hình ảnh | PNG, có chuyển đổi ảnh bitmap tương thích |
+| Tệp nhỏ | Truyền nội dung tệp thực, không chỉ gửi đường dẫn |
+| Tệp lớn | Không tự gửi nếu vượt ngưỡng; tải theo nhu cầu khi dán đang phát triển |
+| Lịch sử cũ | Không tự chuyển toàn bộ; lần ghép đôi có thể trao đổi văn bản yêu thích |
+
+**Ngưỡng tự đồng bộ:** mặc định 5 MB, người dùng nhập tay từ 1–20 MB (nội bộ tính MiB). Áp dụng cho tổng kích thước nhóm tệp hoặc ảnh. Tệp nhận được lưu cục bộ trên máy đích, không phụ thuộc đường dẫn máy gửi.
+
+### Kết nối trong 4 bước
+
+1. Kết nối hai máy vào cùng mạng Wi-Fi hoặc LAN riêng tin cậy, mở Open Clipboard Pro trên cả hai.
+2. Mac: Cài đặt → Dữ liệu → Cho phép ghép đôi. Windows: menu bánh răng → Ghép đôi Wi-Fi / LAN. Máy nào cũng có thể làm máy cho phép ghép đôi.
+3. Máy còn lại chọn Quét thiết bị (hoặc nhập IP nội bộ của máy kia), chọn máy, nhập mã 6 số và xác nhận trên máy chủ.
+4. Khi Sync báo kết nối, sao chép nội dung mới ở máy A và dán trên máy B. Tạm dừng ghi nhận sẽ tạm dừng chia sẻ; chọn Quên thiết bị ở cả hai máy để hủy ghép đôi.
+
+**Riêng tư:** truyền trực tiếp giữa hai máy, không cần tài khoản hay máy chủ trung gian; mã ghép đôi hết hạn sau 2 phút, giới hạn lượt nhập sai; lưu khóa tin cậy 256-bit, xác thực lại và mã hóa AES-GCM theo phiên. Giao thức thử nghiệm chưa được đánh giá bảo mật độc lập; không mở cổng LAN ra Internet.
+
+**Phạm vi hiện tại:** một cặp thiết bị, tự kết nối lại trong LAN IPv4, hàng đợi RAM có giới hạn. Chưa đồng bộ qua Internet, chưa kết nối nhiều máy và chưa tải tệp lớn khi dán. Thiết kế hướng tới độ trễ thấp, chưa đo thực tế giữa hai máy.
+
+### Không chỉ là lịch sử clipboard
+
+| Tính năng | Trải nghiệm |
+|---|---|
+| Lịch sử thông minh | Tìm không dấu, gần đúng, lỗi đảo ký tự; ưu tiên kết quả chính xác. Lưu và tìm lại văn bản, ảnh, đường dẫn tệp. |
+| Sao chép và dán nhanh | Bấm một lần sao chép, bấm đúp dán trực tiếp khi đủ quyền; có tùy chọn bấm một lần để dán. |
+| Dán gộp | Cmd/Ctrl và Shift chọn nhiều văn bản/ảnh, tối đa 100 mục và 16 MiB dữ liệu đầu vào; dán một lần vào trình soạn thảo hỗ trợ ảnh. |
+| Quản lý nội dung | Ghim lên đầu, yêu thích, hàng đợi, đổi tên, sửa văn bản, chọn nhiều mục xóa. Xóa lịch sử không xóa tệp gốc. |
+| Ghi chú nổi | Cửa sổ riêng có thể chỉnh sửa, đổi màu, luôn nổi và lưu lại cục bộ. |
+| Cá nhân hóa | Màu nhấn tự do, ảnh nền cá nhân, giao diện sáng/tối, ẩn icon menu/tray; 20 chủ đề âm thanh (60 hiệu ứng) có nút nghe thử. Mac có thanh chỉnh hiển thị và âm giao diện hệ thống. |
+| Kiểm soát | Phím tắt tùy chỉnh, tạm dừng ghi nhận, sao lưu/khôi phục, hiển thị dung lượng cạnh Sync. Một số khả năng khác nhau giữa hai OS. |
+| Native | Swift/AppKit/SwiftUI trên Mac, C++/Win32 trên Windows, không cần Electron hoặc .NET. |
+| Đa ngôn ngữ | 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo còn tiếng Anh. |
+
+[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Tải xuống
 
@@ -46,13 +94,13 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 - Lịch sử clipboard: tìm kiếm, yêu thích, lưu văn bản, ảnh, tệp và nội dung định dạng.
 - Bấm một lần để copy; bấm đúp để dán trực tiếp khi đủ quyền và cửa sổ đích được kích hoạt.
-- Rê chuột lên dòng để hiện icon ghim; bấm ghim đưa lên đầu, bấm lại để bỏ. Mục ghim được giữ khi tự dọn hoặc xóa hàng loạt.
+- Rê chuột lên dòng để hiện icon ghim; bấm ghim đưa lên đầu, bấm lại để bỏ. Mục ghim được giữ khi tự dọn hoặc xóa lịch sử thường; nếu chọn rõ ràng để xóa thì vẫn bị xóa.
 - Chuột phải để sửa văn bản hoặc mở ghi chú nổi riêng. Khi sửa văn bản định dạng, bản lưu chuyển thành văn bản thuần; không sửa ảnh/tệp như văn bản.
 - Ghi chú nổi: tiêu đề, nội dung, màu sắc, luôn nổi, ẩn/mở lại, lưu cục bộ. Windows vẫn cần kiểm thử.
 - Tùy chỉnh 23 phím tắt bằng cách chọn phím hoặc gõ trực tiếp; tránh tổ hợp bị hệ điều hành giữ chỗ. Windows vẫn cần kiểm thử.
 - Hàng đợi, theme nâng cao, sao lưu/khôi phục và đồng bộ thư mục: macOS có nhiều chức năng hơn; xem ma trận đối chiếu.
 
-- Mới: chọn nhiều mục bằng Ctrl/Cmd và Shift, dán gộp văn bản/ảnh, xóa nhiều mục, tìm không dấu và gần đúng, 20 chủ đề âm (60 hiệu ứng), màu/ảnh nền tùy chọn, chỉ số dung lượng và LAN mã hóa tự kết nối một cặp máy, đồng bộ ảnh/tệp nhỏ (mặc định 5 MB, nhập 1–20 MB). Chưa hỗ trợ tải tệp lớn khi dán hoặc nhiều máy.
+
 
 [macOS / Windows — Feature parity](docs/PARITY.md)
 

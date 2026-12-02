@@ -2,7 +2,7 @@
 
 # Open Clipboard Pro
 
-**适用于 macOS 和 Windows 的轻量级原生剪贴板管理器。**
+**Mac 上复制，Windows 上粘贴，反向亦然。**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
@@ -10,7 +10,45 @@
 
 保存并快速复用文本、图片、文件引用和富文本。macOS 使用 Swift/AppKit/SwiftUI，Windows 使用 C++/Win32，无需 Electron 或 .NET。
 
+
+## 一个剪贴板，连接 macOS 与 Windows
+
+Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复制链接、Windows 上使用；Windows 上复制截图或小文件、Mac 上接收，无需云盘或给自己发送消息。
+
+<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+
 > v0.2.7 候选版开发中。核心界面提供八种语言，部分对话框和动态消息仍使用英语。稳定版须完成双平台验证。
+
+## 跨平台剪贴板同步
+
+同一可信 Wi-Fi / LAN 内，两台电脑使用六位数字代码配对一次，重启应用后自动重连，双向同步新剪贴板内容，无需保持设置窗口打开。
+
+| 内容 | 同步方式 |
+|---|---|
+| 文本、链接、代码 | 纯文本，编码后最多 1 MiB |
+| 图片 | PNG（兼容位图可转换） |
+| 小文件 | 传输实际普通文件，接收端本地保存 |
+| 大文件 | 超过阈值不自动发送，按需传输待开发 |
+| 旧历史 | 不整体同步，初次配对可交换收藏纯文本 |
+
+**自动传输上限：**默认 5 MB，可手动输入 1–20 MB（内部以 MiB 计），按图片或文件组总大小计算。
+
+### 四步连接
+
+1. 两台电脑连接同一可信私有 LAN，打开应用。
+2. Mac：设置 → 数据 → 允许配对；Windows：菜单 → Wi-Fi / LAN 配对。
+3. 另一台电脑扫描设备或输入私有 IP，输入六位代码，主机确认。
+4. Sync 显示已连接后，复制新内容并在另一台粘贴；暂停记录同时暂停同步，在两端忘记设备可解除配对。
+
+**隐私：**点对点，无账号或中继；配对有效期两分钟，限制错误尝试，256 位信任密钥及 AES-GCM 会话加密。协议尚未独立安全审计，请勿向互联网开放端口。
+
+**当前范围：**一对设备、私有 IPv4 LAN、有限内存队列；尚不支持互联网、多设备或大文件按需传输。实际双机延迟未测量。
+
+### 本地剪贴板与个性化
+
+智能模糊搜索、多选批量粘贴（兼容编辑器可接收文本和图片）、置顶、收藏、队列、浮动便签、快捷键、批量删除、20 种声音主题、壁纸、自定义颜色、托盘图标及存储用量。八种核心 UI 语言，部分信息仍为英语。
+
+[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## 下载
 
@@ -52,7 +90,7 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 个可自定义快捷键，支持手动选择或键盘录入。避开系统保留组合键。Windows 待验证。
 - 队列、主题、备份恢复和文件夹同步：Mac 功能更多，Windows 差异见对照表。
 
-- 新功能：Ctrl/Cmd、Shift 多选、文本与图片合并粘贴、批量删除、模糊搜索、20 种声音主题（60 个音效）、自定义颜色和壁纸、存储用量、加密 LAN 单设备配对与重连，小文件和图片自动同步（默认 5 MB，可设 1–20 MB）。多设备及大文件按需传输尚未完成。
+
 
 [macOS / Windows — Feature parity](docs/PARITY.md)
 

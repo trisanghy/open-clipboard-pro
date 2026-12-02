@@ -2,7 +2,7 @@
 
 # Open Clipboard Pro
 
-**Gestor nativo y ligero del portapapeles para macOS y Windows.**
+**Copia en Mac. Pega en Windows. Y al revés.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
@@ -10,7 +10,45 @@
 
 Guarda y reutiliza texto, imágenes, referencias a archivos y contenido enriquecido. Swift/AppKit/SwiftUI en Mac y C++/Win32 en Windows, sin Electron ni .NET.
 
+
+## Un portapapeles para macOS y Windows
+
+Historial nativo y sincronización local en una sola aplicación. Copia enlaces en Mac y úsalos en el PC; recibe capturas o archivos pequeños de Windows en Mac, sin subirlos a la nube ni enviarte mensajes.
+
+<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+
 > Candidato v0.2.7 en desarrollo. Interfaz principal en ocho idiomas; algunos diálogos y mensajes dinámicos siguen en inglés. La versión estable requiere validar ambos sistemas.
+
+## Sincronización multiplataforma
+
+Empareja dos equipos una vez con un código de seis dígitos en una red Wi-Fi/LAN de confianza. Reconexión automática al reiniciar la aplicación y transferencia bidireccional de nuevo contenido.
+
+| Contenido | Transferencia |
+|---|---|
+| Texto, enlaces, código | Texto simple hasta 1 MiB codificado |
+| Imágenes | PNG, conversión de mapas de bits compatibles |
+| Archivos pequeños | Archivos reales guardados localmente al recibir |
+| Archivos grandes | No se envían por encima del límite; envío bajo demanda previsto |
+| Historial anterior | No se replica todo; favoritos de texto en el emparejamiento inicial |
+
+**Límite automático:** 5 MB por defecto, configurable manualmente de 1 a 20 MB (MiB internamente), para el tamaño total de archivos o imagen.
+
+### Conexión en cuatro pasos
+
+1. Conecta ambos equipos a la misma LAN privada y abre la aplicación.
+2. Mac: Ajustes → Datos → Permitir emparejar; Windows: menú → Wi-Fi / LAN.
+3. Busca el dispositivo o introduce su IP privada, introduce el código y confirma en el anfitrión.
+4. Con Sync conectado, copia y pega. Pausar la captura pausa la transferencia; olvida el dispositivo en ambos extremos para revocar.
+
+**Privacidad:** conexión directa sin cuenta ni intermediario, código válido dos minutos, intentos limitados, secreto de confianza de 256 bits y sesiones AES-GCM. Protocolo experimental sin auditoría independiente; no expongas los puertos a Internet.
+
+**Alcance actual:** una pareja, LAN IPv4 privada, cola RAM limitada. Sin Internet, múltiples dispositivos ni envío de archivos grandes bajo demanda. Latencia real aún no medida.
+
+### Historial y personalización
+
+Búsqueda aproximada, selección múltiple y pegado de texto/imágenes, fijados, favoritos, cola, notas flotantes, atajos, borrado múltiple, 20 temas sonoros, fondo, colores, icono y almacenamiento. Ocho idiomas de interfaz principal, con algunos mensajes en inglés.
+
+[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Descargas
 
@@ -52,7 +90,7 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 atajos configurables por selección o teclado; evita combinaciones reservadas por el sistema. Windows sigue en pruebas.
 - Cola, temas, copia/restauración y sincronización de carpetas: Mac tiene más funciones; consulta la matriz de paridad.
 
-- Nuevo: selección múltiple Ctrl/Cmd y Shift, pegado conjunto de texto e imágenes, eliminación múltiple, búsqueda aproximada, 20 temas sonoros (60 efectos), colores y fondo, uso de almacenamiento y LAN cifrada entre dos equipos con reconexión y sincronización de archivos pequeños e imágenes (5 MB por defecto, 1–20 MB). Varios dispositivos y transferencia bajo demanda de archivos grandes pendientes.
+
 
 [macOS / Windows — Feature parity](docs/PARITY.md)
 

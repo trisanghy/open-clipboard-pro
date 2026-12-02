@@ -2,7 +2,7 @@
 
 # Open Clipboard Pro
 
-**Gestionnaire de presse-papiers natif et léger pour macOS et Windows.**
+**Copiez sur Mac. Collez sur Windows. Et inversement.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
@@ -10,7 +10,45 @@
 
 Conservez et réutilisez textes, images, références de fichiers et contenus enrichis. Swift/AppKit/SwiftUI sur Mac, C++/Win32 sur Windows, sans Electron ni .NET.
 
+
+## Un presse-papiers pour macOS et Windows
+
+Historique natif et synchronisation locale dans une seule application. Copiez un lien sur Mac et utilisez-le sur PC, récupérez des captures ou de petits fichiers Windows sur Mac, sans cloud ni message à vous-même.
+
+<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+
 > Version candidate v0.2.7 en développement. Interface principale en huit langues ; certains dialogues et messages dynamiques restent en anglais. La version stable exige la validation des deux systèmes.
+
+## Synchronisation multiplateforme
+
+Associez deux ordinateurs une seule fois par code à six chiffres sur un Wi-Fi/LAN de confiance. Reconnexion automatique au redémarrage et transfert bidirectionnel du nouveau contenu.
+
+| Contenu | Transfert |
+|---|---|
+| Texte, liens, code | Texte brut, jusqu’à 1 Mio encodé |
+| Images | PNG, conversion des bitmaps compatibles |
+| Petits fichiers | Fichiers réels enregistrés localement à la réception |
+| Gros fichiers | Pas d’envoi automatique au-delà du seuil ; transfert à la demande prévu |
+| Ancien historique | Pas de réplication intégrale ; texte favori échangeable à l’association |
+
+**Seuil automatique :** 5 Mo par défaut, saisie manuelle de 1 à 20 Mo (Mio en interne), pour la taille totale des fichiers ou de l’image.
+
+### Connexion en quatre étapes
+
+1. Connectez les deux ordinateurs au même LAN privé de confiance et ouvrez l’application.
+2. Mac : Paramètres → Données → Autoriser l’association ; Windows : menu → Wi-Fi / LAN.
+3. Recherchez l’appareil ou saisissez son IP privée, entrez le code et confirmez sur l’hôte.
+4. Lorsque Sync est connecté, copiez et collez. La pause de capture suspend le transfert ; oubliez l’appareil aux deux extrémités pour révoquer.
+
+**Confidentialité :** liaison directe sans compte ni relais, association limitée à deux minutes et essais limités, secret de confiance 256 bits et sessions AES-GCM. Protocole expérimental non audité indépendamment ; n’exposez pas les ports sur Internet.
+
+**Périmètre actuel :** une paire, LAN IPv4 privé, file RAM limitée. Internet, plusieurs appareils et gros fichiers à la demande non implémentés. Latence réelle non mesurée.
+
+### Historique et personnalisation
+
+Recherche approximative, sélection et collage groupé texte/images, épingles, favoris, file, notes flottantes, raccourcis, suppression groupée, 20 thèmes sonores, fond, couleurs, icône et stockage. Huit langues principales, quelques messages restent en anglais.
+
+[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Téléchargements
 
@@ -52,7 +90,7 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 raccourcis personnalisables par sélection ou saisie directe ; évitez les combinaisons réservées au système. Windows est encore en test.
 - File d'attente, thèmes, sauvegarde/restauration et synchronisation de dossiers : Mac est plus avancé ; consultez la matrice de parité.
 
-- Nouveau : sélection multiple Ctrl/Cmd et Maj, collage groupé texte/images, suppression multiple, recherche approximative, 20 thèmes sonores (60 effets), couleur et fond personnalisés, stockage, LAN chiffré entre deux appareils avec reconnexion et synchronisation des petites images/fichiers (5 Mo par défaut, 1–20 Mo). Plusieurs appareils et transfert à la demande des gros fichiers restent à développer.
+
 
 [macOS / Windows — Feature parity](docs/PARITY.md)
 

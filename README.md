@@ -2,7 +2,7 @@
 
 # Open Clipboard Pro
 
-**A lightweight native clipboard manager for macOS and Windows.**
+**Copy on Mac. Paste on Windows. And back again.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
@@ -10,7 +10,55 @@
 
 Keep reusable text, images, file references and rich clipboard content at your fingertips. Native Swift/AppKit/SwiftUI on macOS and C++/Win32 on Windows; no Electron or .NET runtime.
 
+
+## One clipboard across macOS and Windows
+
+Open Clipboard Pro brings clipboard history and local-network synchronization into one lightweight, open-source native app. Copy a link on your Mac, paste it on your PC; take a screenshot on Windows, retrieve it on your Mac. No need to send yourself a message or upload a small file to a cloud service.
+
+<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+
 > v0.2.7 release candidate in development. Eight selectable core UI languages; remaining dialogs and dynamic messages may fall back to English. Stable is gated by full cross-platform verification.
+
+## Cross-platform clipboard synchronization
+
+Pair once using a six-digit code. The two trusted computers automatically reconnect when the app restarts on the same private Wi-Fi/LAN. New clipboard content can be sent in either direction, without keeping Settings open.
+
+| Content | Live transfer |
+|---|---|
+| Text, links, code | Plain-text representation, up to 1 MiB encoded |
+| Images | PNG, including converted compatible bitmap images |
+| Small files | Regular file contents, not just the original path |
+| Large files | Above the configured threshold: not sent automatically; on-demand transfer is planned |
+| Existing history | Not mirrored in full; initial pairing can exchange favorite plain text |
+
+**Automatic media limit:** 5 MB by default, manually editable from 1–20 MB (MiB internally). Applies to the total file selection or image. Received files are saved locally so their paths work on the receiving computer.
+
+### Get connected in four steps
+
+1. Connect the Mac and Windows PC to the same trusted private Wi-Fi or wired LAN and open the app on both.
+2. On Mac, open Settings → Data → Allow pairing; on Windows, use the gear/menu → Pair Wi-Fi / LAN. Either machine can host.
+3. On the other computer, choose Scan devices (or enter the host's private IP), select it, enter the six-digit code and approve the pairing on the host.
+4. Copy new content on one computer and paste on the other when Sync indicates a connection. Pause capture to pause transfers; use Forget device on both ends to revoke the pair.
+
+**Privacy by design:** local peer-to-peer transport, no account or relay required; pairing expires after two minutes and limits failed attempts; persistent 256-bit trust secret and fresh authenticated AES-GCM sessions. The experimental protocol has not undergone independent security review. Do not expose its LAN ports to the Internet.
+
+**Current scope:** one paired peer at a time, automatic reconnection over private IPv4 LAN, bounded in-memory queues. No Internet/cloud relay, multi-peer mesh or deferred large-file transfer yet. Sync is designed for low latency; two-device performance is not yet measured.
+
+### More than a clipboard history
+
+| Capability | What you can do |
+|---|---|
+| Smart history | Search without Vietnamese accents; approximate spelling and transpositions, prioritize exact results. Filter and reuse text, images and file references. |
+| Fast paste | Click to copy; double-click to paste into the previous app when permissions permit. Configure single-click direct paste. |
+| Batch paste | Ctrl/Cmd or Shift select up to 100 text/image items (16 MiB input); combine into one rich payload with plain-text fallback. Target editor must support embedded images. |
+| Organize | Pin to top, favorites, queue, rename, edit text and delete selected items. Bulk deletion is explicit and never removes original files. |
+| Floating notes | Independent editable notes, colors and always-on-top, local persistence. |
+| Personalize | Custom accent, wallpaper, themes; hide menu/tray icon; 20 synthesized sound themes with 60 cues, independent toggles and preview. Mac has appearance sliders and interface sound controls. |
+| Control | Configurable shortcuts, pause capture, backup/restore and local storage size beside Sync. Platform-specific differences remain. |
+| Native apps | Swift/AppKit/SwiftUI on Mac, C++/Win32 on Windows; no Electron or .NET runtime. |
+| Languages | Eight selectable core UI languages; some dialogs and messages remain English. |
+
+[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Downloads
 
@@ -46,13 +94,13 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 - Clipboard history: search, favorites, text, image, file and rich-format capture.
 - Click once to copy; double-click to paste directly when permissions and destination focus allow.
-- Hover over a row and click its pin to keep it at the top; click again to unpin. Pinned items are protected from automatic pruning and bulk clear.
+- Hover over a row and click its pin to keep it at the top; click again to unpin. Pinned items are protected from automatic pruning and non-favorite clear, but can be explicitly selected for deletion.
 - Right-click to edit text or open an independent floating note. Editing formatted text saves plain text; images/files cannot be edited as text.
 - Floating notes: title, text, colors, always-on-top, hide, reopen and local persistence. Windows implementation is still being tested.
 - Customize 23 shortcuts using a key picker or direct recording; avoid OS-reserved combinations. Windows implementation is still being tested.
 - Queue, theme options, backup/restore and folder sync: macOS has more capabilities; see the parity matrix for Windows gaps.
 
-- New: Ctrl/Cmd and Shift selection, batch text/image clipboard, bulk deletion, Vietnamese accent-insensitive fuzzy search, 20 sound themes (60 cues), custom accent and wallpaper, storage indicator, and encrypted one-peer LAN reconnect with small image/file sync (default 5 MB, editable 1–20 MB). Large-file on-demand transfer and multiple peers are not yet implemented.
+
 
 [macOS / Windows — Feature parity](docs/PARITY.md)
 

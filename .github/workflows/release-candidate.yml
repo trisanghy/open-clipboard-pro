@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0
       - name: Verify matching successful CI and publish prerelease only
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,7 +35,9 @@ jobs:
           git show "$win:windows/latest.json" > /tmp/win.json
           sha=$(jq -r .source_sha /tmp/mac.json)
           if [[ "$sha" != "$(jq -r .source_sha /tmp/win.json)" || "$(jq -r .version /tmp/mac.json)" != 0.2.7 ]]; then echo 'Matching 0.2.7 packages not yet available.'; exit 0; fi
-          if [[ "$sha" != "$(git rev-parse origin/main)" ]]; then echo 'Source is not current main; skip stale candidate.'; exit 0; fi
+          # Allow documentation-only follow-ups without rebuilding identical app binaries.
+          if ! git merge-base --is-ancestor "$sha" origin/main; then echo 'Build is not an ancestor of main.'; exit 0; fi
+          if git diff --name-only "$sha" origin/main | grep -vE '^(README[^/]*\.md|docs/|\.github/workflows/release-candidate\.yml$)' | grep -q .; then echo 'App/build changes after verified source; skip stale candidate.'; exit 0; fi
           for info in /tmp/mac.json /tmp/win.json; do
             id=$(jq -r .run_id "$info")
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" | jq -e --arg sha "$sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null
@@ -54,9 +57,10 @@ jobs:
           PY
           cp docs/RELEASE-0.2.7.md /tmp/release.md
           printf '\nBuild source: %s\n' "$sha" >> /tmp/release.md
+          printf '\n## Screenshots\n\n| macOS | Windows x64 |\n|---|---|\n| ![Mac](https://github.com/trisanghy/open-clipboard-pro/raw/%s/macos/screenshot.png) | ![Windows](https://github.com/trisanghy/open-clipboard-pro/raw/%s/windows/windows-x86_64.png) |\n' "$mac" "$win" >> /tmp/release.md
           gh release create "$tag" release/* --target "$sha" --prerelease --title "Open Clipboard Pro v0.2.7 RC 1" --notes-file /tmp/release.md
           # Refresh all README screenshot references with immutable commits from this candidate.
-          if [[ "$(git rev-parse HEAD)" == "$sha" ]]; then
+          if [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]]; then
             python3 - "$mac" "$win" "$sha" <<'PY'
           import pathlib,sys
           mac,win,sha=sys.argv[1:]
