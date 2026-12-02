@@ -1,3 +1,6 @@
+# macOS — quiet login startup
+- Detect login launch via the launch Apple event, with a fallback for eventless SMAppService launches. Do not open the main window or restore floating notes at login; keep clipboard capture, menu icon, hotkeys, sync and storage monitoring running. Manual opening and temporary preview launch still reveal the window. Add startup-policy regression assertions. Real macOS login/reboot verification pending.
+
 # LAN threshold, documentation and regression fix
 - Remove the 1–20 MiB user-input restriction. Store free decimal text on both platforms; migrate old saved value, default 5 MiB, 0 removes the user threshold. Authenticated v3 live handshake negotiates RAM/architecture-derived packet capacity (up to 1 GiB x64 / 64 MiB x86), with bounded queues and longer progress-aware transfer timeout. Requires both apps updated; no unlimited disk streaming or deferred transfer. Keep text and image safety limits. Correct macOS batch-error assertion case and Windows image selection for sync. Update all eight language READMEs, LAN docs, parity, test checklist and verified screenshot provenance. Current CI/two-device tests pending.
 
