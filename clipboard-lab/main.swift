@@ -122,6 +122,42 @@ enum BatchClipboard {
     static func escapeHTML(_ s:String)->String {
         s.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
     }
+    // Standard RTF with inline PNG pictures: Word does not reliably import RTFD
+    // packages or HTML data URLs, especially for large mixed batches.
+    static func rtfText(_ value:String)->Data {
+        var out=Data()
+        for u in value.utf16 {
+            switch u {
+            case 10: out.append(contentsOf:"\\par\n".utf8)
+            case 13: continue
+            case 9: out.append(contentsOf:"\\tab ".utf8)
+            case 92,123,125: out.append(92);out.append(UInt8(u))
+            case 32...126: out.append(UInt8(u))
+            default: out.append(contentsOf:"\\u\(Int16(bitPattern:u))?".utf8)
+            }
+        }
+        return out
+    }
+    static func appendPNG(_ bytes:Data, image:NSImage, to rtf:inout Data)->Bool {
+        guard let rep=NSBitmapImageRep(data:bytes),rep.pixelsWide>0,rep.pixelsHigh>0 else{return false}
+        let w=rep.pixelsWide,h=rep.pixelsHigh
+        let pointW=max(1,image.size.width),pointH=max(1,image.size.height)
+        guard pointW.isFinite,pointH.isFinite else{return false}
+        let scale=min(1,min(432/pointW,600/pointH))
+        let goalW=max(1,Int((pointW*scale*20).rounded())),goalH=max(1,Int((pointH*scale*20).rounded()))
+        let header="{\\pict\\pngblip\\picw\(w)\\pich\(h)\\picwgoal\(goalW)\\pichgoal\(goalH)\n"
+        guard rtf.count<=maxRichBytes-header.utf8.count-2,
+              bytes.count<=(maxRichBytes-rtf.count-header.utf8.count-2)/2 else{return false}
+        rtf.append(contentsOf:header.utf8)
+        let hex=Array("0123456789abcdef".utf8)
+        var chunk=[UInt8]();chunk.reserveCapacity(65536)
+        for b in bytes {
+            chunk.append(hex[Int(b>>4)]);chunk.append(hex[Int(b&15)])
+            if chunk.count>=65536 {rtf.append(contentsOf:chunk);chunk.removeAll(keepingCapacity:true)}
+        }
+        rtf.append(contentsOf:chunk);rtf.append(contentsOf:"}\n".utf8)
+        return true
+    }
     static let maxItems=1000
     static let maxBytes=1024*1024*1024
     static let maxRichBytes=2*1024*1024*1024
@@ -131,15 +167,17 @@ enum BatchClipboard {
         let rich=NSMutableAttributedString(string:"")
         let hasImage=clips.contains { $0.files.isEmpty && $0.kind=="Image" }
         var html="<html><body>",texts:[String]=[],size=0
+        var rtf=Data("{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0{\\fonttbl{\\f0 Helvetica;}}\\f0\\fs22\n".utf8)
         for (index,c) in clips.enumerated(){
             func tooLarge()->Payload? { fail("Vượt 1.024 MiB tại mục \(index+1). Hãy chia nhóm nhỏ hơn.","Batch exceeds 1,024 MiB at item \(index+1). Split the batch.") }
-            if hasImage && index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>"}
+            if hasImage && index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>";rtf.append(contentsOf:"\\par\n".utf8)}
             if c.files.isEmpty && c.kind=="Image" {
                 var png=c.first(.png)
                 if png==nil,let tiff=c.image?.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff){png=rep.representation(using:.png,properties:[:])}
                 guard let bytes=png,!bytes.isEmpty,let image=NSImage(data:bytes) else{return fail("Ảnh ở mục \(index+1) không đọc được.","Image at item \(index+1) cannot be decoded.")}
                 guard bytes.count<=maxBytes-size else{return tooLarge()}
                 size+=bytes.count
+                guard appendPNG(bytes,image:image,to:&rtf) else{return fail("Không thể nhúng ảnh mục \(index+1) vào RTF; hãy chia nhóm nhỏ hơn.","Could not embed image at item \(index+1) in RTF; split the batch.")}
                 let wrapper=FileWrapper(regularFileWithContents:bytes);wrapper.preferredFilename="image-\(index+1).png"
                 let attachment=NSTextAttachment(fileWrapper:wrapper)
                 attachment.bounds=CGRect(origin:.zero,size:image.size)
@@ -150,12 +188,20 @@ enum BatchClipboard {
                 guard !value.isEmpty else{return fail("Mục \(index+1) không đọc được. Hãy bỏ chọn riêng mục đó.","Item \(index+1) is unreadable. Deselect it.")}
                 guard value.utf8.count<=maxBytes-size else{return tooLarge()}
                 size+=value.utf8.count;texts.append(value)
-                if hasImage {rich.append(NSAttributedString(string:value));html+="<div style=\"white-space:pre-wrap\">"+escapeHTML(value)+"</div>"}
+                if hasImage {
+                    let encoded=rtfText(value)
+                    guard encoded.count<=maxRichBytes-rtf.count-1 else{return tooLarge()}
+                    rtf.append(encoded)
+                    rich.append(NSAttributedString(string:value));html+="<div style=\"white-space:pre-wrap\">"+escapeHTML(value)+"</div>"
+                }
             }
         }
         var formats:[String:Data]=[:]
         if !texts.isEmpty {formats[NSPasteboard.PasteboardType.string.rawValue]=Data(texts.joined(separator:"\n").utf8)}
         if hasImage {
+            guard rtf.count<maxRichBytes else{return fail("RTF gộp vượt 2 GiB.","Combined RTF exceeds 2 GiB.")}
+            rtf.append(125)
+            formats[NSPasteboard.PasteboardType.rtf.rawValue]=rtf
             if let rtfd=try? rich.data(from:NSRange(location:0,length:rich.length),documentAttributes:[.documentType:NSAttributedString.DocumentType.rtfd]),rtfd.count<=maxRichBytes {formats[NSPasteboard.PasteboardType.rtfd.rawValue]=rtfd}
             guard html.utf8.count<=maxRichBytes-14 else{return fail("HTML gộp vượt 2 GiB. Hãy chia nhóm nhỏ hơn.","Combined HTML exceeds 2 GiB. Split the batch.")}
             formats[NSPasteboard.PasteboardType.html.rawValue]=Data((html+"</body></html>").utf8)
@@ -966,7 +1012,13 @@ final class Store: ObservableObject {
         }
         guard let payload=BatchClipboard.compose(items,failure:{vi,en in self.error=self.local(vi,en)}) else{return false}
         let item=NSPasteboardItem()
-        for (type,bytes) in payload.formats {guard item.setData(bytes,forType:NSPasteboard.PasteboardType(type)) else{return false}}
+        let rtfType=NSPasteboard.PasteboardType.rtf.rawValue
+        let wordTarget=direct && controller?.pasteDestination()?.bundleIdentifier?.lowercased()=="com.microsoft.word"
+        // Word receives standard RTF only for mixed batches, preventing selection
+        // of a plain-text fallback or unsupported HTML data URL representation.
+        let types=wordTarget && payload.formats[rtfType] != nil ? [rtfType] :
+            [rtfType,NSPasteboard.PasteboardType.rtfd.rawValue,NSPasteboard.PasteboardType.html.rawValue,NSPasteboard.PasteboardType.string.rawValue].filter{payload.formats[$0] != nil}
+        for type in types {guard let bytes=payload.formats[type],item.setData(bytes,forType:NSPasteboard.PasteboardType(type)) else{error=local("Không ghi được dữ liệu dán.","Could not write paste data.");return false}}
         let pb=NSPasteboard.general;pb.clearContents()
         let ok=pb.writeObjects([item]);lastChange=pb.changeCount
         status=ok ? (language=="vi" ? "Đã gộp \(items.count) mục":"Combined \(items.count) items") : "Copy failed"
@@ -1329,6 +1381,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) { configurePasteMonitor() }
+    func pasteDestination()->NSRunningApplication? {
+        let front=NSWorkspace.shared.frontmostApplication
+        return front?.processIdentifier==ProcessInfo.processInfo.processIdentifier ? previous : front
+    }
     func directPaste() {
         guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); return }
         let front = NSWorkspace.shared.frontmostApplication; let own = ProcessInfo.processInfo.processIdentifier; let target = front?.processIdentifier == own ? previous : front
@@ -2232,6 +2288,17 @@ func runStorageSelfTest() throws {
     var batchError=""
     try verify(BatchClipboard.compose([a,Clip(items:[],app:"CI",bundle:"test")],failure:{_,en in batchError=en})==nil && batchError.lowercased().contains("item 2"),"batch identifies unreadable item")
     if let fixture=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF2sAAAAASUVORK5CYII=") { let image=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:fixture])],app:"CI",bundle:"test");let mixed=BatchClipboard.compose([a,image]);try verify(mixed?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && mixed?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil,"batch mixed formats") }
+    // Regression: Select All with 64 mixed items must retain every embedded picture.
+    let batchImage=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:2,pixelsHigh:2,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+    for x in 0..<2 {for y in 0..<2 {batchImage.setColor(.red,atX:x,y:y)}}
+    let batchPNG=batchImage.representation(using:.png,properties:[:])!
+    let batchPhoto=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:batchPNG])],app:"CI",bundle:"test")
+    let mixed64=(0..<64).map { i in i%2==0 ? a : batchPhoto }
+    let mixedPayload=BatchClipboard.compose(mixed64)
+    let wordRTF=String(data:mixedPayload?.formats[NSPasteboard.PasteboardType.rtf.rawValue] ?? Data(),encoding:.ascii) ?? ""
+    try verify(wordRTF.components(separatedBy:"\\pngblip").count==33,"64 mixed items retain 32 inline RTF images")
+    try verify(wordRTF.components(separatedBy:"hello ti").count==33 && wordRTF.contains("\\u"),"64 mixed items retain all Unicode text")
+    try verify(wordRTF.hasPrefix("{\\rtf1") && wordRTF.hasSuffix("}"),"Word compatible RTF document")
     store.clips = [a,b]; store.rebuildIndex()
     store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")
     try verify(!store.editText(a.id,"second"), "duplicate edit rejected")
