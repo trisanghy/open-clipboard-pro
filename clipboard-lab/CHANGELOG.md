@@ -1,3 +1,7 @@
+# Bulk deletion and editable auto-sync limit
+- Add a dedicated multi-item delete selector to both row and overflow menus; choose all, deselect and confirm count, without copying or pasting while selecting. Mac also preserves explicit Cmd/Shift selections for context deletion and snapshots IDs before confirmation. Windows uses a filtered content snapshot and Ctrl/Shift range selection, removes matching queued copies. Explicit deletion affects local history, including selected pins/favorites, not original files.
+- Replace preset automatic media threshold with numeric input and Save, default 5 MB, any integer from 1 to 20 MB within the current wire limit. Persist on both OSes; invalid input does not change the saved threshold. Deferred large file transfer and multiple peers still pending.
+
 # Configurable automatic media size (preview)
 - Both platforms expose a persisted 1/2/5/10/20 MB automatic image/file send threshold, default 5 MB (MiB internally). Small regular files and PNG images use encrypted LAN frames; files are copied to unique local receive folders with path/name checks. Text retains its 1 MB encoded limit. Bound network queues by count and total bytes. Larger files are not sent automatically; deferred paste and multiple peers remain unimplemented. Native builds and cross-platform clipboard/file tests pending.
 

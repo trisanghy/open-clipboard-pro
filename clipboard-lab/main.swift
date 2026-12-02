@@ -695,11 +695,11 @@ final class Store: ObservableObject {
     @Published private(set) var livePaired=false
     @Published private(set) var liveStatus=0
     @Published var liveNotice=""
-    static let transferChoices=[1,2,5,10,20]
+    static let transferRange=1...20
     @Published var liveLimitMB=UserDefaults.standard.object(forKey:"liveLimitMB") as? Int ?? 5 {
         didSet {defaults.set(liveLimitMB,forKey:"liveLimitMB")}
     }
-    var liveLimitBytes:Int { (Self.transferChoices.contains(liveLimitMB) ? liveLimitMB:5)*1024*1024 }
+    var liveLimitBytes:Int { (Self.transferRange.contains(liveLimitMB) ? liveLimitMB:5)*1024*1024 }
     private let liveWireLimit=20*1024*1024+65536
     private static func validLANName(_ name:String)->Bool {
         guard !name.isEmpty,name != ".",name != "..",name.utf16.count<=120,!name.hasSuffix("."),!name.hasSuffix(" "),!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || "/\\:*?\"<>|".unicodeScalars.contains($0)}) else{return false}
@@ -1094,6 +1094,9 @@ struct MainView: View {
     @State private var rename = false
     @State private var label = ""
     @State private var confirm = false
+    @State private var deleteIDs=Set<UUID>()
+    @State private var bulkDelete=false
+    @State private var bulkItems:[Clip]=[]
     @State private var clearHistory = false
     @FocusState private var searchFocused: Bool
     var results: [Clip] {
@@ -1117,6 +1120,12 @@ struct MainView: View {
     }
     var selected: [Clip] { let visible=results; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty ? Array(visible.prefix(1)) : s }
     var current: Clip? { selected.first }
+    private func requestDelete(_ ids:Set<UUID>){
+        guard !ids.isEmpty else{return};deleteIDs=ids;confirm=true
+    }
+    private func openBulkDelete(){
+        bulkItems=results;bulkDelete=true
+    }
     var accent: Color { store.themeAccent }
     var scheme: ColorScheme? { if ["Dark","AMOLED","Graphite","Ocean","Forest","Lavender","Rose","Amber"].contains(store.theme) { return .dark }; if store.theme == "Light" { return .light }; return nil }
     var isLight: Bool { (scheme ?? systemScheme) == .light }
@@ -1170,11 +1179,11 @@ struct MainView: View {
                     selection = [c.id]
                     if store.singleClickPaste { store.paste(c) } else { store.copy(c) }
                 }, onDouble: { selection = [c.id]; store.paste(c) }).tag(c.id).contextMenu {
-                    Button(store.tr("Copy")) { store.copy(c) }; Button(store.tr("Direct paste")) { store.paste(c) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.tr("Delete"), role: .destructive) { selection = [c.id]; confirm = true }
+                    Button(store.tr("Copy")) { store.copy(c) }; Button(store.tr("Direct paste")) { store.paste(c) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
-            } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { if current != nil { confirm = true } } }
+            } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             Divider()
-            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.tr("Delete selected"), role: .destructive) { confirm = true }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
+            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { if let c = current { store.paste(c) } }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
 
@@ -1182,10 +1191,52 @@ struct MainView: View {
         .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
         .sheet(isPresented: $showNotes) { NoteListView(store: store) }
         .sheet(isPresented: $rename) { VStack(alignment: .leading, spacing: 14) { Text(store.tr("Rename clipping")).font(.headline); TextField(store.tr("Label"), text: $label); HStack { Spacer(); Button(store.tr("Cancel")) { rename = false }; Button(store.tr("Save")) { if let c = current { store.rename(c.id, label) }; rename = false }.keyboardShortcut(.defaultAction) } }.padding(24).frame(width: 340) }
-        .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {}; Button(store.tr("Delete"), role: .destructive) { store.delete(Set(selected.map(\.id))); selection = [] } } message: { Text("This removes \(selected.count) item(s) from local history.") }
+        .sheet(isPresented:$bulkDelete){BulkDeleteView(store:store,items:bulkItems,initial:selection)}
+        .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {deleteIDs=[]}; Button(store.tr("Delete"), role: .destructive) { store.delete(deleteIDs);selection.subtract(deleteIDs);deleteIDs=[] } } message: { Text(store.language=="vi" ? "Xóa \(deleteIDs.count) mục khỏi lịch sử cục bộ. Mục đã ghim hoặc yêu thích cũng bị xóa nếu được chọn." : "Remove \(deleteIDs.count) items from local history, including selected pinned or favorite items.") }
         .alert(store.tr("Clear non-favorite history?"), isPresented: $clearHistory) { Button(store.tr("Cancel"), role: .cancel) {}; Button(store.tr("Clear"), role: .destructive) { store.delete(Set(store.clips.filter { !$0.favorite && !$0.isPinned }.map(\.id))) } }
         .alert("Open Clipboard Pro", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
         .onChange(of: tab) { _ in selection = [] }.onChange(of: search) { _ in selection = [] }.onChange(of: filter) { _ in selection = [] }
+    }
+}
+struct BulkDeleteView:View {
+    @ObservedObject var store:Store
+    let items:[Clip]
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen:Set<UUID>
+    @State private var confirmation=false
+    init(store:Store,items:[Clip],initial:Set<UUID>){
+        self.store=store;self.items=items
+        _chosen=State(initialValue:initial.intersection(Set(items.map(\.id))))
+    }
+    var vi:Bool{store.language=="vi"}
+    var body:some View{
+        VStack(alignment:.leading,spacing:12){
+            Text(vi ? "Chọn nhiều mục để xóa":"Select multiple to delete").font(.title2.bold())
+            Text(vi ? "Chỉ hiển thị các mục theo bộ lọc hiện tại. Chọn không làm thay đổi clipboard." : "Shows items from the current filter. Selecting does not change the clipboard.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button(vi ? "Chọn tất cả":"Select all"){chosen=Set(items.map(\.id))}
+                Button(vi ? "Bỏ chọn":"Deselect all"){chosen=[]}
+                Spacer();Text(vi ? "Đã chọn \(chosen.count)":"\(chosen.count) selected").monospacedDigit()
+            }
+            List(items){c in
+                Button {
+                    if chosen.contains(c.id){chosen.remove(c.id)}else{chosen.insert(c.id)}
+                } label:{
+                    HStack {
+                        Image(systemName:chosen.contains(c.id) ? "checkmark.square.fill":"square").foregroundStyle(chosen.contains(c.id) ? store.themeAccent:Color.secondary)
+                        VStack(alignment:.leading){Text(c.summary).lineLimit(2);Text(c.app).font(.caption).foregroundStyle(.secondary)}
+                        Spacer()
+                        if c.favorite{Image(systemName:"star.fill").foregroundStyle(.yellow)}
+                        if c.isPinned{Image(systemName:"pin.fill").foregroundStyle(store.themeAccent)}
+                    }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }.frame(minHeight:220)
+            HStack{Spacer();Button(store.tr("Cancel")){dismiss()};Button(vi ? "Xóa \(chosen.count) mục":"Delete \(chosen.count) items",role:.destructive){confirmation=true}.disabled(chosen.isEmpty)}
+        }.padding(18).frame(minWidth:420,minHeight:400).tint(store.themeAccent)
+        .alert(vi ? "Xác nhận xóa":"Confirm deletion",isPresented:$confirmation){
+            Button(store.tr("Cancel"),role:.cancel){}
+            Button(store.tr("Delete"),role:.destructive){store.delete(chosen);dismiss()}
+        } message:{Text(vi ? "Xóa \(chosen.count) mục đã chọn khỏi lịch sử cục bộ, kể cả mục ghim hoặc yêu thích đã chọn." : "Delete \(chosen.count) selected local history items, including selected pinned and favorite items.")}
     }
 }
 struct NoteListView: View {
@@ -1640,6 +1691,8 @@ private final class LANKey { let key = P256.KeyAgreement.PrivateKey() }
 }
 struct LANPairView: View {
     @ObservedObject var store: Store
+    @State private var limitText=""
+    @State private var limitError=false
     @State private var state = 0
     @State private var remaining = 0
     @State private var info = ""
@@ -1651,6 +1704,10 @@ struct LANPairView: View {
     func tr(_ vi:String,_ en:String)->String { store.language == "vi" ? vi:en }
     func read(_ f:(UnsafeMutablePointer<CChar>?,Int32)->Int32)->String {
         var b=[CChar](repeating:0,count:1024); _=b.withUnsafeMutableBufferPointer { f($0.baseAddress,Int32($0.count)) }; return String(cString:b)
+    }
+    private func saveLimit(){
+        guard let value=Int(limitText.trimmingCharacters(in:.whitespacesAndNewlines)),Store.transferRange.contains(value) else{limitError=true;return}
+        store.liveLimitMB=value;limitText=String(value);limitError=false
     }
     func payload()->Data? {
         do { let texts=store.clips.filter{$0.favorite && $0.kind=="Text"}.map(\.text); return texts.isEmpty ? Data():try PortableSync.encode(texts) }
@@ -1683,8 +1740,15 @@ struct LANPairView: View {
         VStack(alignment:.leading,spacing:12) {
             Text(tr("Ghép đôi qua Wi-Fi / LAN","Pair over Wi-Fi / LAN")).font(.headline)
             Text(tr("Ghép đôi một lần; hai máy tự kết nối lại. Đồng bộ văn bản, ảnh PNG và tệp nhỏ. Tạm dừng ghi nhận cũng tạm dừng chia sẻ.","Pair once; both devices reconnect. Sync text, PNG images and small files. Pausing capture also pauses sharing.")).font(.caption)
-            Picker(tr("Ngưỡng tự gửi ảnh/tệp","Automatic image/file limit"),selection:$store.liveLimitMB){ForEach(Store.transferChoices,id:\.self){Text("\($0) MB").tag($0)}}
-            Text(tr("Mặc định 5 MB; giới hạn tổng dung lượng mỗi lần sao chép. Tệp lớn hơn ngưỡng chưa tự truyền; tải theo nhu cầu đang phát triển.","Default 5 MB; total size per copy. Larger files are not sent yet; on-demand delivery is in development.")).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text(tr("Ngưỡng tự gửi ảnh/tệp","Automatic image/file limit"))
+                Spacer()
+                TextField("5",text:$limitText).frame(width:64).onSubmit{saveLimit()}
+                Text("MB")
+                Button(tr("Lưu","Save")){saveLimit()}
+            }.onAppear{limitText=String(Store.transferRange.contains(store.liveLimitMB) ? store.liveLimitMB:5)}
+            if limitError {Text(tr("Nhập số nguyên từ 1 đến 20 MB.","Enter a whole number from 1 to 20 MB.")).font(.caption).foregroundStyle(.red)}
+            Text(tr("Mặc định 5 MB; nhập 1–20 MB, giới hạn tổng dung lượng mỗi lần sao chép. Tệp lớn hơn ngưỡng chưa tự truyền; tải theo nhu cầu đang phát triển.","Default 5 MB; enter 1–20 MB, total size per copy. Larger files are not sent yet; on-demand delivery is in development.")).font(.caption).foregroundStyle(.secondary)
             if store.livePaired {Text(store.liveStatus==2 ? tr("Đã kết nối · Đồng bộ trực tiếp","Connected · Live sync") : store.liveStatus==3 ? tr("Không mở được cổng LAN","LAN port unavailable") : tr("Đã ghép đôi · Đang tự kết nối","Paired · Reconnecting")).foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Button(tr("Quên thiết bị","Forget device")){store.forgetPairing()};if !store.liveNotice.isEmpty{Text(store.liveNotice).font(.caption)}}
             HStack {
                 Button(tr("Cho phép ghép đôi","Allow pairing")) {start(true)}.disabled(store.livePaired || ![0,3,10].contains(state))
