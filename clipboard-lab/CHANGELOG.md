@@ -1,3 +1,8 @@
+# Menu bar and tray icon visibility
+- macOS: persistent General setting, right-click status menu Hide, and main-window overflow toggle. Keep Dock access when hidden to avoid locking out users with disabled or conflicting shortcuts. Hiding does not stop capture.
+- Windows: persistent tray visibility, right-click toggle and tray settings from the main gear menu; launching the EXE again reopens the existing instance. Restore visible tray icon after Explorer restarts.
+- New CI and real interaction checks pending.
+
 # Search, appearance and sound controls
 - Accent-insensitive search including Vietnamese đ, word matching and bounded typo/transposition matching on Mac and Windows. Exact matches preferred while preserving pins and queue order.
 - Mac custom color picker, local wallpaper import with downsampling, opacity and removal; Windows native color dialog and local wallpaper on main header and list rows. Windows wallpaper opacity currently fixed, empty list background remains solid.
