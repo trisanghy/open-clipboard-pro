@@ -25,3 +25,9 @@ Implemented means source present, not all behavior tested. Update this matrix wi
 - Windows [CI 46797796003](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46797796003): x86 and x64 compilation, DPAPI serialization, real clipboard capture, pin, edit, note restore, corrupt history protection, EXE/ZIP packaging and checksums.
 - Screenshots of macOS, Windows x86/x64 and floating notes inspected; Windows layout still differs from macOS.
 - These checks do not establish full keyboard, paste target, theme, backup/sync, legacy OS or visual parity. Later changes need their own CI evidence.
+
+## Verified baseline (b1600b2)
+
+- [macOS CI 46802767781](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46802767781): Universal build, storage self-test, real clipboard fixture, screenshot and DMG verification passed.
+- [Windows CI 46802767789](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46802767789): both architectures passed, including queue reorder/remove and DPAPI backup round-trip self-test. The later Windows CI 46802880145 also passed.
+- Eight README download tables reference the matching b1600b2 tested builds, not a mix of commits. Remaining parity and real-world checks still block Stable.
