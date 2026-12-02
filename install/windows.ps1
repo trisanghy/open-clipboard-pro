@@ -1,0 +1,25 @@
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if (Get-Process -Name 'OpenClipboardPro','OpenClipboardPro-x86_64','OpenClipboardPro-i686' -ErrorAction SilentlyContinue) { throw 'Quit Open Clipboard Pro before updating.' }
+$repo='trisanghy/open-clipboard-pro'
+try { $r=Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" } catch { throw 'No official stable release available or GitHub unreachable.' }
+if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^v?\d+\.\d+\.\d+$') { throw 'No stable release available.' }
+$arch=if([Environment]::Is64BitOperatingSystem){'x86_64'}else{'i686'}
+$name="OpenClipboardPro-$arch.exe"
+$a=@($r.assets | Where-Object { $_.name -eq $name })
+if($a.Count -ne 1 -or $a[0].digest -notmatch '^sha256:[a-f0-9]{64}$' -or $a[0].browser_download_url -notlike 'https://github.com/trisanghy/open-clipboard-pro/releases/download/*'){throw 'Verified release asset unavailable.'}
+$dir=Join-Path $env:LOCALAPPDATA 'Programs\OpenClipboardPro'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$tmp=Join-Path $dir ('.install-'+[Guid]::NewGuid().ToString('N')+'.exe')
+$dest=Join-Path $dir 'OpenClipboardPro.exe'
+try {
+ Invoke-WebRequest -UseBasicParsing -Uri $a[0].browser_download_url -OutFile $tmp
+ if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne $a[0].digest.Substring(7)){throw 'Checksum mismatch'}
+ if(Test-Path $dest){[System.IO.File]::Replace($tmp,$dest,$null)}else{[System.IO.File]::Move($tmp,$dest)}
+ $ws=New-Object -ComObject WScript.Shell
+ $menu=[Environment]::GetFolderPath('Programs')
+ $link=$ws.CreateShortcut((Join-Path $menu 'Open Clipboard Pro.lnk'))
+ $link.TargetPath=$dest; $link.WorkingDirectory=$dir; $link.Save()
+ Start-Process $dest
+ Write-Host "Installed: $dest"
+} finally { if(Test-Path $tmp){Remove-Item -LiteralPath $tmp -Force} }

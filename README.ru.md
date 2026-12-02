@@ -16,16 +16,11 @@
 
 Приведённые ниже сборки macOS и Windows x86/x64 прошли компиляцию и smoke-тесты буфера и хранения на коммите 784244d. Это проверенные предварительные сборки, а не стабильный релиз или подтверждение полного соответствия функций.
 
-| Platform | Download |
-|---|---|
-| macOS 13+ | [Универсальный DMG macOS](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg) · [Контрольные суммы SHA-256](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [Windows 64-бит EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64.exe) · [Портативный ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [Windows 32-бит EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686.exe) · [Портативный ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [Контрольные суммы SHA-256](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/SHA256SUMS.txt) |
-| Source | [ZIP (784244d)](https://github.com/trisanghy/open-clipboard-pro/archive/784244d9f1e274f7f3d1d210bd494b7d4f3cc99d.zip) |
-| Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
+Официальные загрузки появятся на странице релизов. Ссылки на тестовые сборки и временный запуск не публикуются в README.
 
-[Последний CI и состояние сборок — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
+| Система | Загрузка |
+|---|---|
+| macOS 13+ / Windows x64 / x86 | [Официальные релизы](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 ## Установка и обновление
 
@@ -33,10 +28,18 @@ macOS 13+: откройте DMG, перенесите приложение в Ap
 
 Windows: скачайте EXE для нужной архитектуры из успешного CI, при необходимости распакуйте и запустите обычным пользователем. Установщик, Electron и .NET не нужны. Windows 7 SP1 — целевой API, реальная совместимость не проверена. EXE без подписи Authenticode.
 
-Временный запуск последней успешной сборки Mac без установки, Git, Xcode и прав администратора:
+Установка официальной стабильной версии одной командой без прав администратора. Предварительные сборки исключены; при отсутствии стабильной версии установка прекращается.
+
+**macOS — Terminal**
 
 ```bash
-curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/launchers/Mo_Open_Clipboard_Pro.command' -o "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && chmod +x "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && /bin/bash "$HOME/Desktop/Mo_Open_Clipboard_Pro.command"
+curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+```
+
+**Windows — PowerShell**
+
+```powershell
+$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
 ```
 
 ## Возможности и использование
@@ -59,7 +62,7 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 |---|---|
 | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-i686.png)
+[Test checklist](docs/TESTING.md)
 
 ## Данные и конфиденциальность
 

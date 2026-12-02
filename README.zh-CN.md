@@ -16,16 +16,11 @@
 
 以下 macOS 和 Windows x86/x64 预览版均在提交 784244d 通过构建、剪贴板及存储冒烟测试。这些是已测试的开发预览版，并非稳定版，也不代表功能已完全对齐。
 
-| Platform | Download |
-|---|---|
-| macOS 13+ | [macOS 通用 DMG](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg) · [SHA-256 校验值](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [Windows 64 位 EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64.exe) · [便携 ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [Windows 32 位 EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686.exe) · [便携 ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [SHA-256 校验值](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/SHA256SUMS.txt) |
-| Source | [ZIP (784244d)](https://github.com/trisanghy/open-clipboard-pro/archive/784244d9f1e274f7f3d1d210bd494b7d4f3cc99d.zip) |
-| Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
+正式下载将在发布页面提供，不在公开 README 中提供测试版下载或临时启动命令。
 
-[最新 CI 与预览状态 — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
+| 系统 | 下载 |
+|---|---|
+| macOS 13+ / Windows x64 / x86 | [正式发布](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 ## 安装与更新
 
@@ -33,10 +28,18 @@ macOS 13 或更高版本：打开 DMG，将应用拖入 Applications 后运行�
 
 Windows：从成功的 CI 工件下载相应架构的 EXE，必要时解压后以普通用户运行。不需要安装程序、Electron 或 .NET。Windows 7 SP1 仅为 API 目标，尚未在实际旧系统验证。EXE 未经 Authenticode 签名。
 
-无需安装、Git、Xcode 或管理员权限，运行最近成功的 macOS 预览版：
+一条命令安装正式稳定版，无需管理员权限。安装器拒绝预览版；正式版发布前不会安装。
+
+**macOS — Terminal**
 
 ```bash
-curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/launchers/Mo_Open_Clipboard_Pro.command' -o "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && chmod +x "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && /bin/bash "$HOME/Desktop/Mo_Open_Clipboard_Pro.command"
+curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+```
+
+**Windows — PowerShell**
+
+```powershell
+$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
 ```
 
 ## 功能与使用
@@ -59,7 +62,7 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 |---|---|
 | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-i686.png)
+[Test checklist](docs/TESTING.md)
 
 ## 数据与隐私
 

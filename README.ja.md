@@ -16,16 +16,11 @@
 
 以下の macOS と Windows x86/x64 プレビューはコミット 784244d でビルド、クリップボード、保存のスモークテストに合格しました。安定版ではなく、機能同等性の完全な検証も未完了です。
 
-| Platform | Download |
-|---|---|
-| macOS 13+ | [macOS Universal DMG](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg) · [SHA-256 チェックサム](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [Windows 64 ビット EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64.exe) · [ポータブル ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [Windows 32 ビット EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686.exe) · [ポータブル ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [SHA-256 チェックサム](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/SHA256SUMS.txt) |
-| Source | [ZIP (784244d)](https://github.com/trisanghy/open-clipboard-pro/archive/784244d9f1e274f7f3d1d210bd494b7d4f3cc99d.zip) |
-| Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
+正式版はリリースページで提供します。公開 README にプレビュー用リンクや一時実行コマンドは掲載しません。
 
-[最新 CI とプレビュー状況 — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
+| OS | ダウンロード |
+|---|---|
+| macOS 13+ / Windows x64 / x86 | [正式リリース](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 ## インストールと更新
 
@@ -33,10 +28,18 @@ macOS 13 以上：DMG を開き、アプリを Applications に移動して起�
 
 Windows：成功した CI 成果物から適切な EXE を取得し、必要なら展開して一般ユーザーとして実行。インストーラー、Electron、.NET は不要。Windows 7 SP1 は API の目標で、実機互換性は未確認。Authenticode 署名はありません。
 
-Git、Xcode、管理者権限なしで最新の成功した Mac プレビューを一時実行：
+管理者権限なしで正式安定版を1コマンドでインストールします。プレビュー版は対象外で、安定版がない場合は停止します。
+
+**macOS — Terminal**
 
 ```bash
-curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/launchers/Mo_Open_Clipboard_Pro.command' -o "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && chmod +x "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && /bin/bash "$HOME/Desktop/Mo_Open_Clipboard_Pro.command"
+curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+```
+
+**Windows — PowerShell**
+
+```powershell
+$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
 ```
 
 ## 機能と使い方
@@ -59,7 +62,7 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 |---|---|
 | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-i686.png)
+[Test checklist](docs/TESTING.md)
 
 ## データとプライバシー
 

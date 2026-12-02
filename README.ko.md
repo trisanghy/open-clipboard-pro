@@ -16,16 +16,11 @@
 
 아래 macOS와 Windows x86/x64 프리뷰는 커밋 784244d에서 빌드 및 클립보드·저장 스모크 테스트를 통과했습니다. 안정 버전이나 완전한 기능 동등성을 의미하지 않습니다.
 
-| Platform | Download |
-|---|---|
-| macOS 13+ | [macOS Universal DMG](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg) · [SHA-256 체크섬](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [Windows 64비트 EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64.exe) · [포터블 ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [Windows 32비트 EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686.exe) · [포터블 ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [SHA-256 체크섬](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/SHA256SUMS.txt) |
-| Source | [ZIP (784244d)](https://github.com/trisanghy/open-clipboard-pro/archive/784244d9f1e274f7f3d1d210bd494b7d4f3cc99d.zip) |
-| Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
+공식 다운로드는 릴리스 페이지에 제공됩니다. 공개 README에는 테스트 링크나 임시 실행 명령을 게시하지 않습니다.
 
-[최신 CI 및 프리뷰 상태 — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
+| 운영 체제 | 다운로드 |
+|---|---|
+| macOS 13+ / Windows x64 / x86 | [공식 릴리스](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 ## 설치 및 업데이트
 
@@ -33,10 +28,18 @@ macOS 13 이상: DMG를 열어 앱을 Applications에 옮긴 뒤 실행합니다
 
 Windows: 성공한 CI 아티팩트에서 아키텍처에 맞는 EXE를 내려받고 일반 사용자로 실행합니다. 설치 프로그램, Electron, .NET 불필요. Windows 7 SP1은 API 목표이며 실제 호환성은 검증되지 않았습니다. Authenticode 서명 없음.
 
-Git, Xcode, 관리자 권한 없이 최신 성공 Mac 프리뷰를 임시 실행:
+관리자 권한 없이 한 명령으로 공식 안정 버전을 설치합니다. 프리뷰는 거부하며 안정 버전이 없으면 설치하지 않습니다.
+
+**macOS — Terminal**
 
 ```bash
-curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/launchers/Mo_Open_Clipboard_Pro.command' -o "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && chmod +x "$HOME/Desktop/Mo_Open_Clipboard_Pro.command" && /bin/bash "$HOME/Desktop/Mo_Open_Clipboard_Pro.command"
+curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+```
+
+**Windows — PowerShell**
+
+```powershell
+$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
 ```
 
 ## 기능 및 사용법
@@ -59,7 +62,7 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 |---|---|
 | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-i686.png)
+[Test checklist](docs/TESTING.md)
 
 ## 데이터 및 개인정보
 
