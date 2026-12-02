@@ -71,8 +71,10 @@ Windows: после публикации скачайте EXE нужной ар�
 
 **macOS — Terminal**
 
+Установщик Terminal сохраняет прежнее расположение приложения, проверяет SHA-256 и подпись. При наличии двух копий завершите приложение, удалите устаревшую копию и повторите установку. История хранится отдельно.
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

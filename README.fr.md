@@ -71,8 +71,10 @@ Installez la version stable officielle avec une seule commande, sans droits admi
 
 **macOS — Terminal**
 
+Le programme Terminal conserve l’emplacement existant, vérifie SHA-256 et la signature. En cas de doublon, quittez l’application et retirez l’ancienne copie avant de réessayer. L’historique est stocké séparément.
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

@@ -73,7 +73,7 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 
 ## Install and update
 
-macOS 13+: open the DMG, drag Open Clipboard Pro to Applications and launch. Intel and Apple Silicon share one universal file. The preview is ad-hoc signed, not notarized; if blocked, use Privacy & Security → Open Anyway only after verifying the source. Grant Accessibility for direct paste and shortcut sounds; Input Monitoring may also be required for manual paste audio. Do not run as root.
+macOS 13+: open the DMG, drag Open Clipboard Pro to Applications and launch. Intel and Apple Silicon share one universal file. The Stable release is ad-hoc signed, not notarized; if blocked, use Privacy & Security → Open Anyway only after verifying the source. Grant Accessibility for direct paste and shortcut sounds; Input Monitoring may also be required for manual paste audio. Do not run as root.
 
 ### macOS: Accessibility permission after an update
 
@@ -81,14 +81,16 @@ If macOS continues to request permission even though Open Clipboard Pro is enabl
 
 Alternatively, quit the app and reset only its Accessibility permission with `tccutil reset Accessibility com.openclipboardpro.mac`, then grant the permission again in System Settings. No administrator command or security bypass is needed.
 
-Windows: download the correct EXE from the official Releases page when available, or use the installer below. No Electron or .NET is required. Windows 7 SP1 is an API target, not a verified legacy compatibility claim. Preview executables are not Authenticode signed.
+Windows: download the correct EXE from the official Releases page, or use the installer below. No Electron or .NET is required. Windows 7 SP1 is an API target, not a verified legacy compatibility claim. Stable executables are not Authenticode signed.
 
-Install the official stable release with one command (no admin required). These installers reject preview builds; until the first stable release is published, they stop without installing.
+Install the official stable release with one command (no admin required). These installers reject preview builds; they never install prereleases.
 
 **macOS — Terminal**
 
+The Terminal installer updates the existing application in `/Applications` or `~/Applications`, verifies SHA-256 and the signature, and stops if duplicate installations exist. Quit the app and remove the obsolete copy before retrying; clipboard history is stored separately.
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

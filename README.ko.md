@@ -71,8 +71,10 @@ Windows: 정식 버전 공개 후 Releases에서 해당 아키텍처의 EXE를 �
 
 **macOS — Terminal**
 
+Terminal 설치 프로그램은 기존 설치 위치를 유지하며 SHA-256과 서명을 확인합니다. 중복 설치가 있으면 앱을 종료하고 이전 복사본을 제거한 후 다시 실행하세요. 기록은 별도로 저장됩니다.
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

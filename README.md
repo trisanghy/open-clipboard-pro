@@ -79,7 +79,7 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 
 ## Cài đặt và cập nhật
 
-macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản thử ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
+macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản Stable ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
 
 ### macOS: Cấp lại quyền Trợ năng sau khi cập nhật
 
@@ -87,14 +87,16 @@ Nếu macOS vẫn yêu cầu cấp quyền dù Open Clipboard Pro đã được 
 
 Cũng có thể thoát ứng dụng, chạy `tccutil reset Accessibility com.openclipboardpro.mac` trong Terminal rồi cấp lại quyền trong Cài đặt hệ thống. Không cần dùng sudo hoặc vô hiệu hóa bảo mật macOS.
 
-Windows: tải EXE đúng kiến trúc từ trang Release chính thức khi có, hoặc dùng lệnh cài đặt bên dưới. Không cần Electron hay .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE bản thử chưa ký Authenticode.
+Windows: tải EXE đúng kiến trúc từ trang Release chính thức, hoặc dùng lệnh cài đặt bên dưới. Không cần Electron hay .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE Stable chưa ký Authenticode.
 
-Cài bản Stable chính thức bằng một lệnh (không cần quyền admin). Lệnh chỉ lấy Release chính thức; khi chưa có Stable, lệnh sẽ báo và không cài bản thử.
+Cài bản Stable chính thức bằng một lệnh (không cần quyền admin). Lệnh chỉ lấy Release chính thức; không cài bản thử.
 
 **macOS — Terminal**
 
+Cài đặt hoặc cập nhật bằng Terminal sẽ giữ nguyên vị trí bản cài trước đó trong `/Applications` hoặc `~/Applications`, kiểm tra SHA-256 và chữ ký. Nếu có hai bản cài, hãy thoát ứng dụng và loại bỏ bản trùng cũ trước khi cập nhật; dữ liệu lịch sử nằm riêng.
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

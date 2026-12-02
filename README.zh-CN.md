@@ -65,14 +65,16 @@ Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复
 
 macOS 13 或更高版本：打开 DMG，将应用拖入 Applications 后运行。Intel 和 Apple Silicon 共用一个安装包。预览版采用临时签名，未经公证；验证来源后，如被阻止，可在隐私与安全性中选择仍要打开。直接粘贴需要辅助功能权限。不要以 root 运行。
 
-Windows：正式版发布后，从 Releases 下载相应架构的 EXE，或使用下方安装命令。无需 Electron 或 .NET。Windows 7 SP1 仅为 API 目标，实际兼容性尚未验证。预览版 EXE 未经 Authenticode 签名。
+Windows：从 Releases 下载相应架构的 EXE，或使用下方安装命令。无需 Electron 或 .NET。Windows 7 SP1 仅为 API 目标，实际兼容性尚未验证。稳定版 EXE 未经 Authenticode 签名。
 
-一条命令安装正式稳定版，无需管理员权限。安装器拒绝预览版；正式版发布前不会安装。
+一条命令安装正式稳定版，无需管理员权限。安装器拒绝预览版；仅安装正式稳定版。
 
 **macOS — Terminal**
 
+Terminal 安装器保留原安装位置（`/Applications` 或 `~/Applications`），验证 SHA-256 和签名。如发现重复安装，请退出应用并移除旧副本后重试。剪贴板历史单独保存。
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

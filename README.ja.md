@@ -71,8 +71,10 @@ Windows：正式版公開後、Releases から適切な EXE を取得するか�
 
 **macOS — Terminal**
 
+Terminal インストーラーは既存のインストール先を維持し、SHA-256 と署名を検証します。重複がある場合はアプリを終了し、古いコピーを取り除いてから再実行してください。履歴は別に保存されます。
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**

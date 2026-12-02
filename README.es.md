@@ -71,8 +71,10 @@ Instala la versión estable oficial con un comando, sin permisos de administrado
 
 **macOS — Terminal**
 
+El instalador de Terminal conserva la ubicación anterior, verifica SHA-256 y la firma. Si hay dos copias, cierra la aplicación y elimina la obsoleta antes de volver a instalar. El historial se guarda por separado.
+
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**
