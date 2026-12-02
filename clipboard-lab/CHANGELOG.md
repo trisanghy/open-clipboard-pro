@@ -1,3 +1,6 @@
+# Batch paste: 1 GiB input limit
+- Increase normalized batch input to 1,024 MiB on macOS and 64-bit Windows; retain 64 MiB for 32-bit Windows to avoid address-space exhaustion. Keep the 1,000-item limit. Avoid constructing unused HTML/RTF(D) for text-only batches, and bound individual rich output formats to about 2 GiB. History capture and LAN transfer limits are unchanged; Windows history capacity may constrain actual selections. Add limit assertions, not a full 1 GiB allocation test. Real large mixed-image paste and memory usage still require validation.
+
 # macOS — open clipboard in the current desktop
 - Set main and Settings windows to AppKit moveToActiveSpace with fullScreenAuxiliary; order the requested window before activating the app. The hotkey only hides a focused window on the active Space, and otherwise reveals it. Retain previous foreground app for direct paste. Floating notes retain their existing all-Spaces behavior. Add configuration regression assertion; manual multi-Space and full-screen interaction tests remain required.
 

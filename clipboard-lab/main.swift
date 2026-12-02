@@ -123,21 +123,23 @@ enum BatchClipboard {
         s.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
     }
     static let maxItems=1000
-    static let maxBytes=128*1024*1024
+    static let maxBytes=1024*1024*1024
+    static let maxRichBytes=2*1024*1024*1024
     static func compose(_ clips:[Clip], failure: ((String,String)->Void)?=nil) -> Payload? {
         func fail(_ vi:String,_ en:String)->Payload? { failure?(vi,en);return nil }
         guard clips.count>=2,clips.count<=maxItems else{return fail("Chọn từ 2–1.000 mục.","Select 2–1,000 items.")}
         let rich=NSMutableAttributedString(string:"")
-        var html="<html><body>",texts:[String]=[],size=0,hasImage=false
+        let hasImage=clips.contains { $0.files.isEmpty && $0.kind=="Image" }
+        var html="<html><body>",texts:[String]=[],size=0
         for (index,c) in clips.enumerated(){
-            func tooLarge()->Payload? { fail("Vượt 128 MiB tại mục \(index+1). Hãy chia nhóm nhỏ hơn.","Batch exceeds 128 MiB at item \(index+1). Split the batch.") }
-            if index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>"}
+            func tooLarge()->Payload? { fail("Vượt 1.024 MiB tại mục \(index+1). Hãy chia nhóm nhỏ hơn.","Batch exceeds 1,024 MiB at item \(index+1). Split the batch.") }
+            if hasImage && index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>"}
             if c.files.isEmpty && c.kind=="Image" {
                 var png=c.first(.png)
                 if png==nil,let tiff=c.image?.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff){png=rep.representation(using:.png,properties:[:])}
                 guard let bytes=png,!bytes.isEmpty,let image=NSImage(data:bytes) else{return fail("Ảnh ở mục \(index+1) không đọc được.","Image at item \(index+1) cannot be decoded.")}
                 guard bytes.count<=maxBytes-size else{return tooLarge()}
-                size+=bytes.count;hasImage=true
+                size+=bytes.count
                 let wrapper=FileWrapper(regularFileWithContents:bytes);wrapper.preferredFilename="image-\(index+1).png"
                 let attachment=NSTextAttachment(fileWrapper:wrapper)
                 attachment.bounds=CGRect(origin:.zero,size:image.size)
@@ -148,14 +150,14 @@ enum BatchClipboard {
                 guard !value.isEmpty else{return fail("Mục \(index+1) không đọc được. Hãy bỏ chọn riêng mục đó.","Item \(index+1) is unreadable. Deselect it.")}
                 guard value.utf8.count<=maxBytes-size else{return tooLarge()}
                 size+=value.utf8.count;texts.append(value)
-                rich.append(NSAttributedString(string:value))
-                html+="<div style=\"white-space:pre-wrap\">"+escapeHTML(value)+"</div>"
+                if hasImage {rich.append(NSAttributedString(string:value));html+="<div style=\"white-space:pre-wrap\">"+escapeHTML(value)+"</div>"}
             }
         }
         var formats:[String:Data]=[:]
         if !texts.isEmpty {formats[NSPasteboard.PasteboardType.string.rawValue]=Data(texts.joined(separator:"\n").utf8)}
         if hasImage {
-            if let rtfd=try? rich.data(from:NSRange(location:0,length:rich.length),documentAttributes:[.documentType:NSAttributedString.DocumentType.rtfd]),rtfd.count<=256*1024*1024 {formats[NSPasteboard.PasteboardType.rtfd.rawValue]=rtfd}
+            if let rtfd=try? rich.data(from:NSRange(location:0,length:rich.length),documentAttributes:[.documentType:NSAttributedString.DocumentType.rtfd]),rtfd.count<=maxRichBytes {formats[NSPasteboard.PasteboardType.rtfd.rawValue]=rtfd}
+            guard html.utf8.count<=maxRichBytes-14 else{return fail("HTML gộp vượt 2 GiB. Hãy chia nhóm nhỏ hơn.","Combined HTML exceeds 2 GiB. Split the batch.")}
             formats[NSPasteboard.PasteboardType.html.rawValue]=Data((html+"</body></html>").utf8)
         }
         return Payload(formats:formats)
@@ -2206,6 +2208,7 @@ func runStorageSelfTest() throws {
     let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
     let b = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("second".utf8)])], app: "CI", bundle: "test")
     try verify(BatchClipboard.compose([a,b])?.formats[NSPasteboard.PasteboardType.string.rawValue] == Data("hello tiếng Việt\nsecond".utf8),"batch text order")
+    try verify(BatchClipboard.maxBytes == 1_073_741_824,"1 GiB batch input limit")
     let big=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(repeating:65,count:350_000)])],app:"CI",bundle:"test")
     try verify((BatchClipboard.compose(Array(repeating:big,count:53))?.formats[NSPasteboard.PasteboardType.string.rawValue]?.count ?? 0)>16*1024*1024,"53 item batch above old limit")
     var batchError=""
