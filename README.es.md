@@ -31,7 +31,7 @@ Empareja dos equipos una vez con un código de seis dígitos en una red Wi-Fi/LA
 | Archivos grandes | No se envían por encima del límite; envío bajo demanda previsto |
 | Historial anterior | No se replica todo; favoritos de texto en el emparejamiento inicial |
 
-**Límite automático:** 5 MB por defecto, configurable manualmente de 1 a 20 MB (MiB internamente), para el tamaño total de archivos o imagen.
+**Límite automático:** 5 MiB por defecto; entrada manual sin el antiguo máximo de 20 MB. `0` elimina el umbral del usuario. Límite técnico negociado según RAM y equipo remoto: hasta 1.024 MiB por paquete (64 bits), 64 MiB (Windows x86). Actualice ambos equipos; transferencia bajo demanda aún no disponible.
 
 ### Conexión en cuatro pasos
 
@@ -46,13 +46,13 @@ Empareja dos equipos una vez con un código de seis dígitos en una red Wi-Fi/LA
 
 ### Historial y personalización
 
-Búsqueda aproximada, selección múltiple y pegado de texto/imágenes, fijados, favoritos, cola, notas flotantes, atajos, borrado múltiple, 20 temas sonoros, fondo, colores, icono y almacenamiento. Ocho idiomas de interfaz principal, con algunos mensajes en inglés.
+Búsqueda aproximada, selección múltiple y pegado de texto/imágenes, fijados, favoritos, cola, notas flotantes, atajos, borrado múltiple, 50 temas sonoros (250 efectos), fondo, colores, icono y almacenamiento. Ocho idiomas de interfaz principal, con algunos mensajes en inglés.
 
 [LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Descargas
 
-Último commit común verificado: fec8869. Los paquetes y SHA-256 aparecerán en Releases tras superar ambas CI.
+Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
 
 Las descargas oficiales aparecerán en Releases. El README público no incluye enlaces de prueba ni comandos temporales.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Capturas y pruebas
 
-Capturas reales de CI de la compilación probada (fec8869). La validación interactiva completa sigue pendiente.
+Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 
@@ -121,3 +121,6 @@ Los cambios deben considerar ambas plataformas y conservar datos, etiquetas e hi
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+
+Novedades: Ctrl/Cmd+A selecciona todo, Ctrl/Cmd+D deselecciona; pegado de hasta 1.000 elementos y 1 GiB de entrada en 64 bits (64 MiB en x86); sonidos independientes para copiar, pegar, pegar directamente, seleccionar y cortar. macOS abre en el escritorio activo; idioma predeterminado: vietnamita.

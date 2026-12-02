@@ -963,9 +963,10 @@ static bool receiveMedia(const Bytes& b,Clip& c){
 static void offerLive(const Clip& c){
  if(!livePaired||paused)return;Bytes b;bool media=false,ok=false;
  for(const auto& p:c.parts)if(p.name==L"files"){media=true;ok=smallFilePacket(p,b);break;}
- if(!media)if(auto p=imagePart(c)){media=true;Bytes png;ok=pngFromPart(*p,png,liveLimitBytes())&&png.size()<=liveLimitBytes();if(ok){b={79,67,80,77,1};b.insert(b.end(),png.begin(),png.end());}}
+ const Part* transferImage=nullptr;if(!media){for(const auto& name:{L"PNG",L"dibv5",L"dib"}){for(const auto& p:c.parts)if(p.name==name){transferImage=&p;break;}if(transferImage)break;}}
+ if(!media)if(auto p=transferImage){media=true;Bytes png;ok=pngFromPart(*p,png,liveLimitBytes())&&png.size()<=liveLimitBytes();if(ok){b={79,67,80,77,1};b.insert(b.end(),png.begin(),png.end());}}
  if(!media){auto item=find_if(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"text";});if(item==c.parts.end())return;wstring t=asText(item->data);ok=!t.empty()&&syncEncode({t},b)&&b.size()<=1024*1024;}
- if(!ok){if(media)SetWindowTextW(status,vietnamese?L"Ảnh/tệp vượt ngưỡng hoặc chưa đọc được":L"Image/file exceeds limit or cannot be read");return;}
+ if(!ok){if(media)SetWindowTextW(status,vietnamese?L"Ảnh/tệp vượt ngưỡng cài đặt/giới hạn kỹ thuật hoặc chưa đọc được":L"Image/file exceeds configured/technical limit or cannot be read");return;}
  if(!ocp_live_offer(b.data(),(int)b.size()))SetWindowTextW(status,vietnamese?L"Hàng đợi LAN đầy hoặc chưa sẵn sàng":L"LAN queue full or unavailable");
 }
 static void liveTick(){

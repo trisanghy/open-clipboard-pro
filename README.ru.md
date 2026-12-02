@@ -31,7 +31,7 @@
 | Большие файлы | Выше порога не отправляются автоматически; передача по запросу планируется |
 | Старая история | Не зеркалируется целиком; при сопряжении возможен обмен избранным текстом |
 
-**Порог автопередачи:** 5 МБ по умолчанию, ручной ввод 1–20 МБ (внутри МиБ), для суммарного размера файлов или изображения.
+**Порог автопередачи:** 5 МиБ по умолчанию; свободный ввод без старого предела 20 МБ. `0` отключает пользовательский порог. Технический предел согласуется по ОЗУ и возможностям второго устройства: до 1 024 МиБ за пакет (64 бит), 64 МиБ (Windows x86). Обновите оба устройства; передача по запросу не реализована.
 
 ### Как подключиться
 
@@ -46,13 +46,13 @@
 
 ### История и персонализация
 
-Нечёткий поиск, пакетная вставка текста и изображений, закрепление, избранное, очередь, плавающие заметки, горячие клавиши, массовое удаление, 20 звуковых тем, обои, цвета, значок и объём данных. Восемь языков основного UI, отдельные сообщения на английском.
+Нечёткий поиск, пакетная вставка текста и изображений, закрепление, избранное, очередь, плавающие заметки, горячие клавиши, массовое удаление, 50 звуковых тем (250 эффектов), обои, цвета, значок и объём данных. Восемь языков основного UI, отдельные сообщения на английском.
 
 [LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Загрузки
 
-Последний общий проверенный коммит: fec8869. Пакеты и SHA-256 публикуются в Releases после успешных CI обеих платформ.
+Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
 
 Официальные загрузки появятся на странице релизов. Ссылки на тестовые сборки и временный запуск не публикуются в README.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Снимки экрана и тесты
 
-Реальные снимки окон CI проверенной сборки (fec8869). Полная интерактивная проверка ещё не завершена.
+Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 
@@ -121,3 +121,6 @@ Mac: установите Xcode Command Line Tools и выполните `bash c
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+
+Новое: Ctrl/Cmd+A — выделить всё, Ctrl/Cmd+D — снять выделение. Пакетная вставка до 1 000 элементов и 1 ГиБ (64 бит; x86 64 МиБ), пять независимых звуков, включая выделение и вырезание. macOS открывает окно на текущем рабочем столе. Язык по умолчанию — вьетнамский.

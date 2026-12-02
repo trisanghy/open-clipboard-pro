@@ -44,9 +44,13 @@ Mac and Windows share the OCP1 encrypted favorite-text packet format; manual exp
 
 - Row hover favorite button adjacent to pin: implemented on both platforms; interactive verification pending.
 
-Sound expansion: 20 themes / 60 cues on both platforms; system sound settings shortcuts and duplicate-audio guidance. No automatic global copy/paste-only mute; real audio testing pending.
+Sound expansion: 50 themes / 250 cues on both platforms; system sound settings shortcuts and duplicate-audio guidance. No automatic global copy/paste-only mute; real audio testing pending.
 
 ## v0.2.7 candidate
 - Core UI: eight languages on both OSes; residual English strings and layout audit pending.
 - Latest matching baseline ffcb877 passed macOS/Windows CI (builds 46816556913 / 46816556928). Batch paste changed Windows selection API; previous Windows queue smoke failed, test adapted to extended selection and adds actual combined clipboard test. New result pending.
-- One-peer LAN sync, text/image/small regular files; configurable 5 MB default. Multi-peer and deferred large-file transfer remain blockers. Mac/Windows feature parity, live two-device tests, mixed-image target paste and actual legacy OS validation incomplete. Do not mark Stable.
+- One-peer LAN sync, text/image/small regular files; configurable 5 MiB default; free nonnegative input (0 disables the user threshold), RAM/peer-negotiated technical cap. Multi-peer and deferred large-file transfer remain blockers. Mac/Windows feature parity, live two-device tests, mixed-image target paste and actual legacy OS validation incomplete. Do not mark Stable.
+
+## Current source updates
+- Multi-selection, Cmd/Ctrl+A and Cmd/Ctrl+D, 1,000-item / 1 GiB batch paste (x86 64 MiB), file groups, five sound events, Vietnamese default; macOS current Space and right-aligned time. Native interaction verification pending.
+- Matching successful CI at e9f3047: [macOS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46822427617) and [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46822427627). Subsequent Windows e77c7e1 passed; later Mac self-test assertion failure corrected in source, new CI pending.

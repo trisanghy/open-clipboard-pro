@@ -31,7 +31,7 @@ Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复
 | 大文件 | 超过阈值不自动发送，按需传输待开发 |
 | 旧历史 | 不整体同步，初次配对可交换收藏纯文本 |
 
-**自动传输上限：**默认 5 MB，可手动输入 1–20 MB（内部以 MiB 计），按图片或文件组总大小计算。
+**自动传输阈值：**默认 5 MiB；取消旧版 20 MB 输入上限，`0` 表示不设置用户阈值。实际技术上限按内存和对端协商：64 位每包最高 1,024 MiB，Windows x86 最高 64 MiB。两台设备均需更新；按需传输尚未实现。
 
 ### 四步连接
 
@@ -46,13 +46,13 @@ Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复
 
 ### 本地剪贴板与个性化
 
-智能模糊搜索、多选批量粘贴（兼容编辑器可接收文本和图片）、置顶、收藏、队列、浮动便签、快捷键、批量删除、20 种声音主题、壁纸、自定义颜色、托盘图标及存储用量。八种核心 UI 语言，部分信息仍为英语。
+智能模糊搜索、多选批量粘贴（兼容编辑器可接收文本和图片）、置顶、收藏、队列、浮动便签、快捷键、批量删除、50 种声音主题（250 种音效）、壁纸、自定义颜色、托盘图标及存储用量。八种核心 UI 语言，部分信息仍为英语。
 
 [LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## 下载
 
-最近一致验证的提交：fec8869。双平台 CI 通过后在 Releases 提供安装包及 SHA-256。
+Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
 
 正式下载将在发布页面提供，不在公开 README 中提供测试版下载或临时启动命令。
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## 截图与测试证据
 
-已测试构建（fec8869）的真实 CI 窗口截图。全面交互验证尚未完成。
+Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 
@@ -121,3 +121,6 @@ Mac 安装 Xcode Command Line Tools 后执行 `bash clipboard-lab/build.sh`。Wi
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+
+新功能：Ctrl/Cmd+A 全选，Ctrl/Cmd+D 取消全选；批量粘贴最多 1,000 项，64 位输入上限 1 GiB（x86 为 64 MiB）。复制、粘贴、直接粘贴、全选和剪切可独立设置音效。macOS 在当前桌面打开，默认语言为越南语。

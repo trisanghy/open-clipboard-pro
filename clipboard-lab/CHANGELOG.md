@@ -1,3 +1,6 @@
+# LAN threshold, documentation and regression fix
+- Remove the 1–20 MiB user-input restriction. Store free decimal text on both platforms; migrate old saved value, default 5 MiB, 0 removes the user threshold. Authenticated v3 live handshake negotiates RAM/architecture-derived packet capacity (up to 1 GiB x64 / 64 MiB x86), with bounded queues and longer progress-aware transfer timeout. Requires both apps updated; no unlimited disk streaming or deferred transfer. Keep text and image safety limits. Correct macOS batch-error assertion case and Windows image selection for sync. Update all eight language READMEs, LAN docs, parity, test checklist and verified screenshot provenance. Current CI/two-device tests pending.
+
 # Deselect all shortcut
 - Cmd+D (macOS) / Ctrl+D (Windows) clears all history selections and the range anchor. Prevent implicit selection of the first item after explicit deselection; empty copy/paste is a no-op. Windows keeps deselection through automatic refresh. macOS does not intercept Cmd+D in the search field. Native interaction test pending.
 

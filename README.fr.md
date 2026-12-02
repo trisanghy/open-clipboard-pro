@@ -31,7 +31,7 @@ Associez deux ordinateurs une seule fois par code à six chiffres sur un Wi-Fi/L
 | Gros fichiers | Pas d’envoi automatique au-delà du seuil ; transfert à la demande prévu |
 | Ancien historique | Pas de réplication intégrale ; texte favori échangeable à l’association |
 
-**Seuil automatique :** 5 Mo par défaut, saisie manuelle de 1 à 20 Mo (Mio en interne), pour la taille totale des fichiers ou de l’image.
+**Seuil automatique :** 5 Mio par défaut ; saisie libre sans l'ancien plafond de 20 Mo. `0` désactive le seuil utilisateur. Limite technique négociée selon la RAM et le pair : jusqu'à 1 024 Mio par paquet en 64 bits, 64 Mio sous Windows x86. Mettre à jour les deux appareils ; transfert à la demande non disponible.
 
 ### Connexion en quatre étapes
 
@@ -46,13 +46,13 @@ Associez deux ordinateurs une seule fois par code à six chiffres sur un Wi-Fi/L
 
 ### Historique et personnalisation
 
-Recherche approximative, sélection et collage groupé texte/images, épingles, favoris, file, notes flottantes, raccourcis, suppression groupée, 20 thèmes sonores, fond, couleurs, icône et stockage. Huit langues principales, quelques messages restent en anglais.
+Recherche approximative, sélection et collage groupé texte/images, épingles, favoris, file, notes flottantes, raccourcis, suppression groupée, 50 thèmes sonores (250 effets), fond, couleurs, icône et stockage. Huit langues principales, quelques messages restent en anglais.
 
 [LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## Téléchargements
 
-Dernier commit commun vérifié : fec8869. Les paquets et SHA-256 seront disponibles dans Releases après réussite des deux CI.
+Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
 
 Les téléchargements officiels seront disponibles dans Releases. Le README public ne contient pas de liens de test ni de commandes de lancement temporaire.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Captures d'écran et tests
 
-Captures réelles des fenêtres CI de la compilation testée (fec8869). La validation interactive complète reste à faire.
+Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 
@@ -121,3 +121,6 @@ Chaque modification doit considérer les deux plateformes et préserver les donn
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+
+Nouveautés : Ctrl/Cmd+A sélectionne tout, Ctrl/Cmd+D désélectionne ; collage de 1 000 éléments et 1 Gio en 64 bits (64 Mio en x86) ; cinq sons indépendants, dont sélectionner et couper. macOS suit le bureau actif ; vietnamien par défaut.

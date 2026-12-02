@@ -1100,7 +1100,7 @@ final class Store: ObservableObject {
         guard livePaired,!paused else{return}
         if !c.files.isEmpty {
             if let packet=mediaFiles(c.files){sendLivePacket(packet)}
-            else{liveNotice=language=="vi" ? "Tệp vượt ngưỡng tự gửi hoặc không đọc được; chưa truyền.":"File exceeds automatic limit or cannot be read; not sent."}
+            else{liveNotice=language=="vi" ? "Tệp vượt ngưỡng cài đặt/giới hạn kỹ thuật hoặc không đọc được; chưa truyền.":"File exceeds configured/technical limit or cannot be read; not sent."}
             return
         }
         if c.kind=="Image" {
@@ -2153,7 +2153,7 @@ struct LANPairView: View {
                 Text(tr("Ngưỡng tự gửi ảnh/tệp","Automatic image/file limit"))
                 Spacer()
                 TextField("5",text:$limitText).frame(width:110).onSubmit{saveLimit()}
-                Text("MB")
+                Text("MiB")
                 Button(tr("Lưu","Save")){saveLimit()}
             }.onAppear{limitText=store.liveLimitMB}
             if limitError {Text(tr("Nhập số nguyên không âm; 0 = không đặt ngưỡng.","Enter a nonnegative whole number; 0 = no configured threshold.")).font(.caption).foregroundStyle(.red)}
@@ -2230,7 +2230,7 @@ func runStorageSelfTest() throws {
     let big=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(repeating:65,count:350_000)])],app:"CI",bundle:"test")
     try verify((BatchClipboard.compose(Array(repeating:big,count:53))?.formats[NSPasteboard.PasteboardType.string.rawValue]?.count ?? 0)>16*1024*1024,"53 item batch above old limit")
     var batchError=""
-    try verify(BatchClipboard.compose([a,Clip(items:[],app:"CI",bundle:"test")],failure:{_,en in batchError=en})==nil && batchError.contains("item 2"),"batch identifies unreadable item")
+    try verify(BatchClipboard.compose([a,Clip(items:[],app:"CI",bundle:"test")],failure:{_,en in batchError=en})==nil && batchError.lowercased().contains("item 2"),"batch identifies unreadable item")
     if let fixture=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF2sAAAAASUVORK5CYII=") { let image=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:fixture])],app:"CI",bundle:"test");let mixed=BatchClipboard.compose([a,image]);try verify(mixed?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && mixed?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil,"batch mixed formats") }
     store.clips = [a,b]; store.rebuildIndex()
     store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")

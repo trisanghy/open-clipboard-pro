@@ -31,7 +31,7 @@
 | 큰 파일 | 한도 초과 시 자동 전송 안 함; 주문형 전송 개발 예정 |
 | 기존 기록 | 전체 동기화 안 함; 최초 즐겨찾기 텍스트 교환 가능 |
 
-**자동 전송 한도:** 기본 5 MB, 직접 입력 1–20 MB (내부 MiB). 이미지 또는 선택 파일 전체 크기에 적용합니다.
+**자동 전송 한도:** 기본 5 MiB. 기존 20 MB 입력 제한 제거, `0`은 사용자 설정 한도 없음. RAM 및 상대 장치에 따라 기술 한도 협상(64비트 최대 1,024 MiB, Windows x86 64 MiB). 두 장치 모두 업데이트해야 하며 요청 시 전송은 미구현.
 
 ### 연결 방법
 
@@ -46,13 +46,13 @@
 
 ### 기록과 맞춤 설정
 
-유사 검색, 다중 선택 및 텍스트/이미지 일괄 붙여넣기, 고정, 즐겨찾기, 대기열, 플로팅 메모, 단축키, 일괄 삭제, 20개 소리 테마, 배경, 색상, 트레이 아이콘, 사용 용량. 주요 UI 8개 언어, 일부 영어 메시지가 남아 있습니다.
+유사 검색, 다중 선택 및 텍스트/이미지 일괄 붙여넣기, 고정, 즐겨찾기, 대기열, 플로팅 메모, 단축키, 일괄 삭제, 50개 소리 테마(250 효과), 배경, 색상, 트레이 아이콘, 사용 용량. 주요 UI 8개 언어, 일부 영어 메시지가 남아 있습니다.
 
 [LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## 다운로드
 
-최신 공통 검증 커밋: fec8869. 두 CI가 통과하면 Releases에 패키지와 SHA-256을 제공합니다.
+Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
 
 공식 다운로드는 릴리스 페이지에 제공됩니다. 공개 README에는 테스트 링크나 임시 실행 명령을 게시하지 않습니다.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## 스크린샷과 테스트
 
-테스트된 빌드(fec8869)의 실제 CI 창 캡처입니다. 전체 조작 검증은 미완료입니다.
+Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 
@@ -121,3 +121,6 @@ Mac: Xcode Command Line Tools 설치 후 `bash clipboard-lab/build.sh`. Windows:
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+
+새 기능: Ctrl/Cmd+A 전체 선택, Ctrl/Cmd+D 선택 해제. 최대 1,000개, 64비트 1 GiB(x86 64 MiB) 일괄 붙여넣기. 복사·붙여넣기·직접 붙여넣기·전체 선택·잘라내기 소리 독립 설정. macOS 현재 데스크톱에 표시, 기본 언어 베트남어.

@@ -16,7 +16,7 @@ Open Clipboard Pro uses a direct, encrypted, two-way connection between two trus
 
 Either OS can initiate pairing. The host must explicitly approve. Pairing is limited to 120 seconds and a bounded number of attempts (three in the initial pairing window). Do not accept unexpected requests. The link reconnects automatically when both apps are running on the same reachable private network. The settings panel does not need to remain open.
 
-**Tiếng Việt:** Mở app hai máy trong cùng LAN, một máy cho phép ghép đôi, máy kia quét hoặc nhập IP nội bộ rồi nhập mã 6 số và xác nhận máy chủ. Khi kết nối, copy văn bản/ảnh/tệp nhỏ trên máy này và dán trên máy kia. Ngưỡng tự gửi mặc định 5 MB, nhập 1–20 MB và bấm Lưu. Không cần mở Cài đặt liên tục. Chọn Quên thiết bị ở cả hai máy nếu muốn hủy ghép đôi.
+**Tiếng Việt:** Mở app hai máy trong cùng LAN, một máy cho phép ghép đôi, máy kia quét hoặc nhập IP nội bộ rồi nhập mã 6 số và xác nhận máy chủ. Khi kết nối, copy văn bản/ảnh/tệp nhỏ trên máy này và dán trên máy kia. Ngưỡng tự gửi mặc định 5 MiB, nhập số bất kỳ hoặc 0 để bỏ ngưỡng rồi bấm Lưu. Giới hạn kỹ thuật phụ thuộc RAM và máy đối diện; cập nhật cả hai máy. Không cần mở Cài đặt liên tục. Chọn Quên thiết bị ở cả hai máy nếu muốn hủy ghép đôi.
 
 ## What is transferred
 
@@ -26,13 +26,17 @@ Either OS can initiate pairing. The host must explicitly approve. Pairing is lim
 | Formatted text | Plain-text representation in live sync, not original rich formatting |
 | Images | PNG wire representation; compatible bitmaps converted; bounded dimensions (8192 each, 16M pixels) |
 | Regular files | Contents transferred, saved in unique local LAN Received directories; up to 32 files per packet and total configured size |
-| Size limit | Default 5 MiB, integer 1–20 MiB; sender's setting |
-| Large files / directories | Not auto-transferred; deferred/on-demand transfer not implemented |
+| Size limit | Default 5 MiB; unrestricted nonnegative integer input, 0 disables the user threshold. Actual cap negotiated (about RAM/16, min 20 MiB, max 1,024 MiB 64-bit / 64 MiB x86) |
+| Files beyond effective threshold / directories | Not auto-transferred; deferred/on-demand transfer not implemented |
 | Existing history | Initial pairing may exchange favorite plain text (up to the initial protocol limit); new items sync thereafter, not full-history mirroring |
-| Offline | In-memory queue, max 16 items and 64 MiB per direction; not durable across exit |
+| Offline | In-memory queue, max 16 items and max(64 MiB, negotiated local frame capacity) per direction; large packets only queued while connected; not durable across exit |
 | Devices | One paired peer; no multi-device or Internet relay |
 
 Receiving content is designed to update local history and clipboard without echo. If newer local copying races a receive, local clipboard takes precedence and incoming content is retained in history when possible. Pause capture also pauses transfers and clears pending network queues; it does not delete the existing local history. Received files consume local disk space, reflected in the storage footer.
+
+## Protocol update
+
+Both computers must run the new authenticated v3 capability handshake. Existing pairing records are retained. Full streaming to disk and transfers on demand remain unimplemented. RAM-based ceilings are not measured throughput guarantees; image dimensions, regular-file count (32), and text packet (1 MiB) still apply.
 
 ## Security and privacy
 

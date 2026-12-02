@@ -17,7 +17,7 @@ Open Clipboard Pro brings clipboard history and local-network synchronization in
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
-> v0.2.7 release candidate in development. Eight selectable core UI languages; remaining dialogs and dynamic messages may fall back to English. Stable is gated by full cross-platform verification.
+> v0.2.7 release candidate in development. Vietnamese default, eight selectable core UI languages; remaining dialogs and dynamic messages may fall back to English. Stable is gated by full cross-platform verification.
 
 ## Cross-platform clipboard synchronization
 
@@ -27,11 +27,11 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 |---|---|
 | Text, links, code | Plain-text representation, up to 1 MiB encoded |
 | Images | PNG, including converted compatible bitmap images |
-| Small files | Regular file contents, not just the original path |
-| Large files | Above the configured threshold: not sent automatically; on-demand transfer is planned |
+| Files within threshold | Regular file contents, not just the original path |
+| Large files | Sent only within configured and technical thresholds; on-demand transfer is not implemented |
 | Existing history | Not mirrored in full; initial pairing can exchange favorite plain text |
 
-**Automatic media limit:** 5 MB by default, manually editable from 1–20 MB (MiB internally). Applies to the total file selection or image. Received files are saved locally so their paths work on the receiving computer.
+**Automatic media threshold:** default **5 MiB**; enter any nonnegative integer, without the old 20 MB input ceiling. Enter `0` to remove the user-configured threshold. The value is persisted. Actual transfer remains bounded by RAM, architecture and peer capability: theoretical maximum 1,024 MiB per packet on 64-bit and 64 MiB on Windows x86, dynamically about 1/16 physical RAM (minimum 20 MiB), using the smaller peer limit. The pairing UI reports the technical limit. Update both devices for the new handshake. Disk-streamed or on-demand transfers beyond this limit are not implemented. Received files are stored locally.
 
 ### Get connected in four steps
 
@@ -50,7 +50,7 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 |---|---|
 | Smart history | Search without Vietnamese accents; approximate spelling and transpositions, prioritize exact results. Filter and reuse text, images and file references. |
 | Fast paste | Click to copy; double-click to paste into the previous app when permissions permit. Configure single-click direct paste. |
-| Batch paste | Ctrl/Cmd or Shift select up to 1,000 items (1,024 MiB (1 GiB) input on 64-bit; 64 MiB on 32-bit Windows); combine into one rich payload with plain-text fallback. Rich formats may require substantially more RAM than the input. History and sync limits are unchanged. Target editor must support embedded images. Cmd+D/Ctrl+D deselects all. File-only groups preserve file references; mixed groups insert file paths after confirmation. |
+| Batch paste | Ctrl/Cmd or Shift select up to 1,000 items (1,024 MiB (1 GiB) input on 64-bit; 64 MiB on 32-bit Windows); combine into one rich payload with plain-text fallback. Rich formats may require substantially more RAM than the input. History and LAN transfer thresholds are separate. Target editor must support embedded images. Cmd+D/Ctrl+D deselects all. File-only groups preserve file references; mixed groups insert file paths after confirmation. |
 | Organize | Pin to top, favorites, queue, rename, edit text and delete selected items. Bulk deletion is explicit and never removes original files. |
 | Floating notes | Independent editable notes, colors and always-on-top, local persistence. |
 | Personalize | Custom accent, wallpaper, themes; hide menu/tray icon; 50 synthesized sound themes with 250 cues, independent toggles and preview. Mac has appearance sliders and interface sound controls. |
@@ -62,7 +62,7 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 
 ## Downloads
 
-Latest matching verified baseline: fec8869. Release packages and checksums are listed on Releases after both native CI jobs pass.
+Latest verified matching CI baseline: `e9f3047`; later changes are being tested. Release packages and checksums are listed on Releases after both native CI jobs pass.
 
 Official stable downloads will appear here when released. Preview download and temporary-run instructions are not included in the public README.
 
@@ -96,11 +96,15 @@ Install the official stable release with one command (no admin required). These 
 $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
+## Sound feedback
+
+50 themes, 250 original synthesized offline effects. Independent default-on toggles for copy, manual paste (Cmd/Ctrl+V), direct paste, select all (Cmd/Ctrl+A) and cut (Cmd/Ctrl+X), with volume and preview. macOS requires Accessibility and may require Input Monitoring for global shortcut cues. Real audio verification pending.
+
 ## Features and usage
 
 - Clipboard history: search, favorites, text, image, file and rich-format capture.
-- Click once to copy; double-click to paste directly when permissions and destination focus allow.
-- Hover over a row and click its pin to keep it at the top; click again to unpin. Pinned items are protected from automatic pruning and non-favorite clear, but can be explicitly selected for deletion.
+- Click once to copy; double-click to paste directly when permissions and destination focus allow. Shift-click selects a range, Cmd/Ctrl-click toggles individual rows, Cmd/Ctrl+A selects all, Cmd/Ctrl+D deselects all. Empty selection after explicit deselect is a no-op.
+- Hover to reveal favorite and pin; macOS timestamps are right-aligned above those actions. Click its pin to keep it at the top; click again to unpin. Pinned items are protected from automatic pruning and non-favorite clear, but can be explicitly selected for deletion.
 - Right-click to edit text or open an independent floating note. Editing formatted text saves plain text; images/files cannot be edited as text.
 - Floating notes: title, text, colors, always-on-top, hide, reopen and local persistence. Windows implementation is still being tested.
 - Customize 23 shortcuts using a key picker or direct recording; avoid OS-reserved combinations. Windows implementation is still being tested.
@@ -112,11 +116,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Screenshots and test evidence
 
-Real CI screenshots from the tested build (fec8869). Full interactive verification remains pending.
+Real screenshots from successful CI: macOS `e9f3047` (46822427617), Windows x64 `e77c7e1` (46824110964). Different builds, not screenshots of the newest source. Full interactive verification remains pending.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 

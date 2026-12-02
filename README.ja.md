@@ -31,7 +31,7 @@
 | 大ファイル | 上限超過は自動送信なし、オンデマンド転送は開発予定 |
 | 過去の履歴 | 全履歴は同期せず、初回はお気に入りテキストを交換可能 |
 
-**自動転送上限：**既定5 MB、手入力で1–20 MB（内部は MiB）。画像または選択ファイルの合計に適用します。
+**自動転送上限：**既定5 MiB。旧20 MBの入力上限を廃止し、`0` はユーザー設定の上限なし。RAMと相手側の能力に応じて技術上の上限を交渉（64ビットは最大1,024 MiB、Windows x86は64 MiB）。両端を更新してください。オンデマンド転送は未実装。
 
 ### 接続手順
 
@@ -46,13 +46,13 @@
 
 ### 履歴管理とカスタマイズ
 
-あいまい検索、複数選択とテキスト/画像の一括貼り付け、固定、お気に入り、キュー、浮動メモ、ショートカット、一括削除、20種の音、壁紙、色、アイコン表示、使用容量。主要 UI は8言語、一部のメッセージは英語です。
+あいまい検索、複数選択とテキスト/画像の一括貼り付け、固定、お気に入り、キュー、浮動メモ、ショートカット、一括削除、50種の音（250効果）、壁紙、色、アイコン表示、使用容量。主要 UI は8言語、一部のメッセージは英語です。
 
 [LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
 
 ## ダウンロード
 
-最新の一致する検証済みコミット：fec8869。両 CI の成功後、Releases に配布物と SHA-256 を掲載します。
+Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
 
 正式版はリリースページで提供します。公開 README にプレビュー用リンクや一時実行コマンドは掲載しません。
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## スクリーンショットとテスト
 
-テスト済みビルド（fec8869）の実際の CI ウィンドウ画像です。全操作の検証は未完了です。
+Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
 
 [Test checklist](docs/TESTING.md)
 
@@ -121,3 +121,6 @@ Mac：Xcode Command Line Tools を導入して `bash clipboard-lab/build.sh`。W
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+
+新機能：Ctrl/Cmd+Aですべて選択、Ctrl/Cmd+Dで選択解除。最大1,000件・64ビットで1 GiB（x86は64 MiB）の一括貼り付け。コピー、貼り付け、直接貼り付け、全選択、切り取りの独立した音。macOSは現在のデスクトップに表示。既定言語はベトナム語。
