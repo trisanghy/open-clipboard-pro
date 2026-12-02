@@ -1,3 +1,7 @@
+# Windows floating note visual refresh
+- Flat native note header, borderless text editor, Segoe UI, paper-colored controls, custom close and topmost toggle. Same persisted notes and native action IDs.
+- CI and screenshot review pending.
+
 # Windows visual overhaul — native
 - Replace legacy chrome and white controls with custom dark header, flat vector toolbar, history/favorite/queue navigation, integrated search, richer rows, purple pins and collapsible preview. Preserve native Win32 x86/x64 and existing action IDs for integration tests.
 - New screenshots and CI verification required; no claim of pixel-perfect parity.
