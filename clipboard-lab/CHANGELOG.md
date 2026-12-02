@@ -1,3 +1,7 @@
+# Favorite action beside row pin (Mac + Windows)
+- Hover reveals a star immediately left of the pin. Filled yellow star remains visible for favorites; pin retains its existing accent. Both actions are independent of normal copy/paste.
+- Windows uses distinct row hit zones and rolls back favorite state on save failure. Native CI and interactive hover/click verification pending.
+
 # Encrypted cross-platform exchange — phase 1
 - Both native apps can generate a private 256-bit key, export favorite plain text and import/merge an authenticated encrypted packet. Choose a shared LAN/SMB folder or existing cloud folder in the file dialog. No account, server, automatic clipboard overwrite or background upload is added.
 - Common AES-256-GCM format and known-answer, round-trip and tamper self-tests. Keep the key outside the shared folder. Existing plaintext Mac-only folder sync remains separate and must not be confused with encrypted exchange.

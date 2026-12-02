@@ -41,3 +41,5 @@ Manual paste feedback is optional shortcut detection, not verification of extern
 
 ## Cross-platform encrypted exchange (phase 1)
 Mac and Windows share the OCP1 encrypted favorite-text packet format; manual export/import only. See `docs/PORTABLE_SYNC.md`. Native CI, two-device LAN/Internet verification and full automatic sync remain pending.
+
+- Row hover favorite button adjacent to pin: implemented on both platforms; interactive verification pending.

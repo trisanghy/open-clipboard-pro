@@ -963,6 +963,17 @@ struct ClipInteractiveRow: View {
                 .simultaneousGesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { action in
                     switch action { case .first: onDouble(); case .second: onSingle() }
                 })
+            Button { store.favorite([clip.id]) } label: {
+                Image(systemName: clip.favorite ? "star.fill" : "star")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(clip.favorite ? Color.yellow : Color.secondary)
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.borderless)
+                .opacity(hovering || clip.favorite ? 1 : 0)
+                .allowsHitTesting(hovering || clip.favorite)
+                .help(store.tr(clip.favorite ? "Remove favorite" : "Add favorite"))
+                .accessibilityLabel(store.tr(clip.favorite ? "Remove favorite" : "Add favorite"))
             Button { store.togglePin(clip.id) } label: {
                 Image(systemName: clip.isPinned ? "pin.fill" : "pin")
                     .font(.system(size: 15, weight: .medium))
