@@ -8,6 +8,8 @@ int ocp_lan_host(const uint8_t*,int);
 int ocp_lan_scan(void);
 int ocp_lan_connect(const char*,const uint8_t*,int);
 int ocp_lan_state(void);
+int ocp_lan_remaining(void);
+int ocp_lan_selftest(void);
 int ocp_lan_text(char*,int);
 int ocp_lan_code(char*,int);
 int ocp_lan_submit(const char*);

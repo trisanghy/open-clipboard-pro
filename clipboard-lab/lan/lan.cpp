@@ -1,5 +1,11 @@
 #include "lan.h"
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using Sock=SOCKET;
@@ -35,12 +41,13 @@ constexpr char query[]="OCP-LAN-1?",reply[]="OCP-LAN-1!";
 enum {Idle,Hosting,Scanning,Found,Connecting,HostCode,EnterCode,Approve,Exchanging,Done,Failed};
 struct Session{
  std::mutex mu;std::thread worker;std::atomic<bool> cancel{false};
- int state=Idle,attempts=0;std::string info,code,input;bool approved=false;B received;
+ int state=Idle,attempts=0;Clock::time_point expires{};std::string info,code,input;bool approved=false;B received;
  ~Session(){cancel=true;if(worker.joinable())worker.join();}
 } S;
 struct Socket{Sock s=bad;explicit Socket(Sock a=bad):s(a){}~Socket(){closeSock(s);}Socket(const Socket&)=delete;};
 struct Key{void* p=nullptr;~Key(){if(p)ocp_crypto_free(p);}};
 using Deadline=Clock::time_point;
+static void expiry(Deadline d){std::lock_guard<std::mutex> g(S.mu);S.expires=d;}
 static bool alive(Deadline d){return !S.cancel&&Clock::now()<d;}
 static void state(int n,const std::string& t="",const std::string& c=""){std::lock_guard<std::mutex> g(S.mu);S.state=n;S.info=t;S.code=c;S.input.clear();S.approved=false;}
 static bool local(uint32_t net){uint32_t v=ntohl(net);return (v>>24)==10||(v>>20)==0xac1||(v>>16)==0xc0a8||(v>>16)==0xa9fe||(v>>24)==127;}
@@ -101,7 +108,7 @@ static void hostWorker(B payload){
  if(!initNet()){state(Failed,"network initialization");return;}
  Socket tcp(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP)),udp(socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP));
  if(tcp.s==bad||udp.s==bad||!bindSock(tcp.s,TCP)||listen(tcp.s,1)!=0||!bindSock(udp.s,UDP)){state(Failed,"LAN port busy or blocked");return;}
- Deadline end=Clock::now()+120s;
+ Deadline end=Clock::now()+120s;expiry(end);
  for(int i=0;i<MAX_ATTEMPTS&&alive(end);){
   state(Hosting,std::to_string(MAX_ATTEMPTS-i));
   while(alive(end)){
@@ -151,7 +158,7 @@ static void clientWorker(std::string ip,B payload){
  if(!initNet()){state(Failed,"network initialization");return;}sockaddr_in dest=address(0,TCP);
  if(inet_pton(AF_INET,ip.c_str(),&dest.sin_addr)!=1||!local(dest.sin_addr.s_addr)){state(Failed,"private IPv4 required");return;}
  Socket s(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));if(s.s==bad||!nonblock(s.s)){state(Failed,"network error");return;}
- Deadline d=Clock::now()+120s;
+ Deadline d=Clock::now()+120s;expiry(d);
  if(connect(s.s,(sockaddr*)&dest,sizeof(dest))!=0){
   if(!ready(s.s,true,Clock::now()+5s)){state(Failed,"connection unavailable");return;}
   int error=0;
@@ -168,7 +175,7 @@ static bool payloadOK(const uint8_t* p,int n){return n>=0&&n<MAX&&(n==0||p);}
 static B payloadCopy(const uint8_t* p,int n){return n?B(p,p+n):B{};}
 static int output(const std::string& s,char* out,int cap){if(!out||cap<=0)return 0;int n=std::min((int)s.size(),cap-1);memcpy(out,s.data(),n);out[n]=0;return n;}
 }
-extern "C" void ocp_lan_stop(){S.cancel=true;if(S.worker.joinable())S.worker.join();{std::lock_guard<std::mutex> g(S.mu);S.state=Idle;S.info.clear();S.code.clear();S.input.clear();S.approved=false;S.received.clear();}S.cancel=false;}
+extern "C" void ocp_lan_stop(){S.cancel=true;if(S.worker.joinable())S.worker.join();{std::lock_guard<std::mutex> g(S.mu);S.state=Idle;S.expires={};S.info.clear();S.code.clear();S.input.clear();S.approved=false;S.received.clear();}S.cancel=false;}
 extern "C" int ocp_lan_host(const uint8_t* p,int n){if(!payloadOK(p,n))return 0;ocp_lan_stop();state(Hosting);S.worker=std::thread(hostWorker,payloadCopy(p,n));return 1;}
 extern "C" int ocp_lan_scan(){ocp_lan_stop();state(Scanning);S.worker=std::thread(scanWorker);return 1;}
 extern "C" int ocp_lan_connect(const char* ip,const uint8_t* p,int n){if(!ip||strlen(ip)>15||!payloadOK(p,n))return 0;ocp_lan_stop();state(Connecting);S.worker=std::thread(clientWorker,std::string(ip),payloadCopy(p,n));return 1;}
@@ -178,3 +185,21 @@ extern "C" int ocp_lan_code(char* p,int n){std::lock_guard<std::mutex> g(S.mu);r
 extern "C" int ocp_lan_submit(const char* p){if(!p||strlen(p)!=6)return 0;for(int i=0;i<6;i++)if(p[i]<'0'||p[i]>'9')return 0;std::lock_guard<std::mutex> g(S.mu);if(S.state!=EnterCode||!S.input.empty())return 0;S.input=p;return 1;}
 extern "C" int ocp_lan_approve(){std::lock_guard<std::mutex> g(S.mu);if(S.state!=Approve)return 0;S.approved=true;return 1;}
 extern "C" int ocp_lan_take(uint8_t* p,int n){std::lock_guard<std::mutex> g(S.mu);if(S.state!=Done)return -1;if(!p)return (int)S.received.size();if(n<(int)S.received.size())return -1;int k=(int)S.received.size();if(k)memcpy(p,S.received.data(),k);S.received.clear();S.state=Idle;return k;}
+
+extern "C" int ocp_lan_remaining(){std::lock_guard<std::mutex> g(S.mu);auto d=std::chrono::duration_cast<std::chrono::milliseconds>(S.expires-Clock::now()).count();return (int)std::max<int64_t>(0,(d+999)/1000);}
+extern "C" int ocp_lan_selftest(){
+ // Real native crypto primitives and protocol packet authentication; no UI or user data.
+ Key a,b;B ap(97),bp(97),as(32),bs(32);
+ a.p=ocp_crypto_generate(ap.data());b.p=ocp_crypto_generate(bp.data());
+ if(!a.p||!b.p||!ocp_crypto_random(ap.data()+65,32)||!ocp_crypto_random(bp.data()+65,32))return 1;
+ if(!ocp_crypto_derive(a.p,bp.data(),as.data())||!ocp_crypto_derive(b.p,ap.data(),bs.data())||!equal(as,bs))return 2;
+ B transcript=hash(cat(ap,bp)),ak=derive(as,transcript,"host-to-client"),bk=derive(bs,transcript,"host-to-client");
+ B ck=derive(bs,transcript,"client-to-host");if(ak.size()!=32||!equal(ak,bk)||equal(ak,ck))return 3;
+ if(equal(commitment(ap,true),commitment(ap,false)))return 4;
+ B plain=literal("OCP synthetic CI"),out(plain.size()+32),decoded(plain.size());
+ int n=ocp_crypto_box(1,ak.data(),plain.data(),(int)plain.size(),out.data(),(int)out.size());
+ if(n!=(int)out.size()||ocp_crypto_box(0,bk.data(),out.data(),n,decoded.data(),(int)decoded.size())!=(int)plain.size()||!equal(plain,decoded))return 5;
+ if(ocp_crypto_box(0,ck.data(),out.data(),n,decoded.data(),(int)decoded.size())!=0)return 6;
+ out.back()^=1;if(ocp_crypto_box(0,bk.data(),out.data(),n,decoded.data(),(int)decoded.size())!=0)return 7;
+ return 0;
+}

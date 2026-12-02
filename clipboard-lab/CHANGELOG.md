@@ -1,3 +1,7 @@
+# LAN pairing follow-up
+- Add live session countdown and native ECDH / directional key / AES-GCM / tamper self-tests on both OSes. These tests do not replace real network and adversarial testing.
+- Fix Mac tab and toolbar hit regions: entire button surface is clickable, minimum height 44.
+
 # LAN pairing preview
 - Explicit scan/connect over local IPv4, ephemeral P-256 ECDH with committed public keys/nonces, six-digit session authentication code, host approval, AES-GCM directional exchange. Two-minute host window, maximum three admitted connections, client max three code submissions. No PIN-derived encryption key, no cloud server, no background listener or persistent trust. Favorite plain text only; no automatic history transfer. Windows raw ECDH support requires modern Windows (file exchange remains available on older Windows). Security and cross-platform live tests pending.
 

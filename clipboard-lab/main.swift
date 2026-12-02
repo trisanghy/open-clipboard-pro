@@ -858,12 +858,13 @@ struct MainView: View {
     func nav(_ key: String, _ symbol: String, _ count: Int) -> some View {
         Button { tab = key } label: {
             HStack(spacing: 5) { Image(systemName: symbol); Text(store.tr(key)).lineLimit(1); Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                .padding(.vertical, 9).frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(tab == key ? accent.opacity(0.20) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
                 .foregroundStyle(tab == key ? accent : Color.primary)
         }.buttonStyle(.plain).help(store.tr(key))
     }
-    func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity).padding(.vertical, 8) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
+    func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1269,6 +1270,7 @@ private final class LANKey { let key = P256.KeyAgreement.PrivateKey() }
 struct LANPairView: View {
     @ObservedObject var store: Store
     @State private var state = 0
+    @State private var remaining = 0
     @State private var info = ""
     @State private var code = ""
     @State private var ip = ""
@@ -1289,7 +1291,7 @@ struct LANPairView: View {
         if ok==0 {result=tr("Không thể bắt đầu.","Could not start.")}
     }
     func tick() {
-        state=Int(ocp_lan_state()); info=read(ocp_lan_text); code=read(ocp_lan_code)
+        state=Int(ocp_lan_state()); remaining=Int(ocp_lan_remaining()); info=read(ocp_lan_text); code=read(ocp_lan_code)
         if state==9 {
             let n=ocp_lan_take(nil,0)
             guard n>=0 && n<=PortableSync.maxBytes else{return}
@@ -1310,6 +1312,7 @@ struct LANPairView: View {
                 Button(tr("Quét thiết bị","Scan devices")) {result=""; _=ocp_lan_scan()}.disabled(![0,3,10].contains(state))
                 Button(tr("Hủy","Cancel")) {ocp_lan_stop(); state=0; result=""}
             }
+            if [1,4,5,6,7,8].contains(state) { Text(tr("Thời gian còn lại: ","Time remaining: ")+String(format:"%02d:%02d",remaining/60,remaining%60)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             if state==3 {
                 ForEach(info.split(separator:"\n").map(String.init),id:\.self) { peer in Button(peer) {ip=peer;start(false)} }
                 if info.isEmpty {Text(tr("Không thấy thiết bị. Có thể nhập IP nội bộ bên dưới.","No devices found. Enter local IP below.")).font(.caption)}
@@ -1328,6 +1331,8 @@ struct LANPairView: View {
 }
 
 func runStorageSelfTest() throws {
+    guard ocp_lan_selftest() == 0 else { throw CocoaError(.fileReadCorruptFile) }
+    print("PASS LAN native ECDH, directional keys, AES-GCM and tamper rejection")
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-test-" + UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
