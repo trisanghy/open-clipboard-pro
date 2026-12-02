@@ -117,6 +117,45 @@ struct Clip: Codable, Identifiable, Hashable {
     var kind: String { if !files.isEmpty { return "Files" }; if first(.png) != nil || first(.tiff) != nil || first(NSPasteboard.PasteboardType("public.jpeg")) != nil { return "Image" }; if first(.rtf) != nil || first(.html) != nil { return "Rich text" }; if !text.isEmpty { return "Text" }; return "Other" }
     var summary: String { if !title.isEmpty { return title }; if !files.isEmpty { return files.map(\.lastPathComponent).joined(separator: ", ") }; if kind == "Image" { if let i = image { return "\(Int(i.representations.first?.pixelsWide ?? Int(i.size.width))) × \(Int(i.representations.first?.pixelsHigh ?? Int(i.size.height)))" }; return "Image" }; if !text.isEmpty { return text }; return "\(items.count) clipboard item(s)" }
 }
+// A single rich clipboard document, in visible list order. Plain text is a fallback.
+enum BatchClipboard {
+    static func escapeHTML(_ s:String)->String {
+        s.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
+    }
+    static func compose(_ clips:[Clip]) -> Payload? {
+        guard clips.count>=2,clips.count<=100 else{return nil}
+        let rich=NSMutableAttributedString(string:"")
+        var html="<html><body>",texts:[String]=[],size=0,hasImage=false
+        for (index,c) in clips.enumerated(){
+            guard c.files.isEmpty else{return nil}
+            if index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>"}
+            if c.kind=="Image" {
+                var png=c.first(.png)
+                if png==nil,let tiff=c.image?.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff){png=rep.representation(using:.png,properties:[:])}
+                guard let bytes=png,!bytes.isEmpty,bytes.count<=16*1024*1024-size,let image=NSImage(data:bytes) else{return nil}
+                size+=bytes.count;hasImage=true
+                let wrapper=FileWrapper(regularFileWithContents:bytes);wrapper.preferredFilename="image-\(index+1).png"
+                let attachment=NSTextAttachment(fileWrapper:wrapper)
+                attachment.bounds=CGRect(origin:.zero,size:image.size)
+                rich.append(NSAttributedString(attachment:attachment))
+                html+="<img src=\"data:image/png;base64,\(bytes.base64EncodedString())\">"
+            }else{
+                let value=c.text;guard !value.isEmpty,value.utf8.count<=16*1024*1024-size else{return nil}
+                size+=value.utf8.count;texts.append(value)
+                rich.append(NSAttributedString(string:value))
+                html+="<div style=\"white-space:pre-wrap\">"+escapeHTML(value)+"</div>"
+            }
+        }
+        var formats:[String:Data]=[:]
+        if !texts.isEmpty {formats[NSPasteboard.PasteboardType.string.rawValue]=Data(texts.joined(separator:"\n").utf8)}
+        if hasImage {
+            guard let rtfd=try? rich.data(from:NSRange(location:0,length:rich.length),documentAttributes:[.documentType:NSAttributedString.DocumentType.rtfd]) else{return nil}
+            formats[NSPasteboard.PasteboardType.rtfd.rawValue]=rtfd
+            formats[NSPasteboard.PasteboardType.html.rawValue]=Data((html+"</body></html>").utf8)
+        }
+        return Payload(formats:formats)
+    }
+}
 struct Archive: Codable { var clips: [Clip]; var deleted: [UUID: Date] = [:] }
 
 enum PortableSync {
@@ -673,6 +712,19 @@ final class Store: ObservableObject {
         }
         lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok && feedback { playCue(.copy); if !usePlain {offerLive(c)} else if let text=pb.string(forType:.string){let item=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(text.utf8)])],app:"Open Clipboard Pro",bundle:"");offerLive(item)} }; return ok
     }
+    @discardableResult func copyBatch(_ items:[Clip],direct:Bool=false)->Bool {
+        if items.count==1 {if direct{paste(items[0]);return true};return copy(items[0])}
+        guard let payload=BatchClipboard.compose(items) else {
+            error=language=="vi" ? "Chọn từ 2–100 mục văn bản/ảnh, tổng tối đa 16 MB. Chưa hỗ trợ dán nhóm có tệp hoặc nội dung không đọc được." : "Select 2–100 text/image items, up to 16 MB total. File and unreadable items are not supported in batch paste.";return false
+        }
+        let item=NSPasteboardItem()
+        for (type,bytes) in payload.formats {guard item.setData(bytes,forType:NSPasteboard.PasteboardType(type)) else{return false}}
+        let pb=NSPasteboard.general;pb.clearContents()
+        let ok=pb.writeObjects([item]);lastChange=pb.changeCount
+        status=ok ? (language=="vi" ? "Đã gộp \(items.count) mục":"Combined \(items.count) items") : "Copy failed"
+        if ok {if direct{controller?.directPaste()}else{playCue(.copy)}}
+        return ok
+    }
     func paste(_ c: Clip, forcePlain: Bool = false) { if copy(c, forcePlain: forcePlain, feedback: false) { controller?.directPaste() } }
     func next() { while let id = queue.first { if let c = clips.first(where: { $0.id == id }) { if copy(c, feedback: false) { queue.removeFirst(); controller?.directPaste() }; return }; queue.removeFirst() }; status = "Queue is empty" }
     func exportArchive() { let panel = NSSavePanel(); panel.nameFieldStringValue = "OpenClipboard-backup.json"; panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { try JSONEncoder().encode(Archive(clips: clips, deleted: tombstones)).write(to: url, options: .atomic); status = "Backup exported" } catch { self.error = error.localizedDescription } } }
@@ -1155,8 +1207,8 @@ struct MainView: View {
             }.padding(15)
             Divider()
             HStack(spacing: 4) {
-                action("doc.on.doc", store.tr("Copy")) { if let c = current { store.copy(c) } }.disabled(active == nil)
-                action("clipboard", store.tr("Paste")) { if let c = current { store.paste(c) } }.disabled(active == nil)
+                action("doc.on.doc", store.tr("Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
+                action("clipboard", store.tr("Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
                 action("eye", store.tr("Preview")) { preview = current }.disabled(active == nil)
                 action("star", store.tr("Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
                 action("text.badge.plus", store.tr("Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil)
@@ -1171,6 +1223,7 @@ struct MainView: View {
                 Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden()
                 Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 14).padding(.bottom, 8)
+            if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.language=="vi" ? "Dán tất cả":"Paste all"){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn":"Deselect"){selection=[]} }.padding(.horizontal,14).padding(.bottom,6) }
             if tab == "Queue" { HStack { Text("\(store.queue.count) queued • oldest selected first").font(.caption).foregroundStyle(.secondary); Spacer(); Button(store.tr("Paste next")) { store.next() }; Button(store.tr("Clear")) { store.queue.removeAll() } }.padding(.horizontal, 14).padding(.bottom, 8) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List(selection: $selection) { ForEach(visible) { c in
@@ -1178,14 +1231,14 @@ struct MainView: View {
                     guard NSApp.currentEvent?.modifierFlags.contains(.command) != true && NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return }
                     selection = [c.id]
                     if store.singleClickPaste { store.paste(c) } else { store.copy(c) }
-                }, onDouble: { selection = [c.id]; store.paste(c) }).tag(c.id).contextMenu {
-                    Button(store.tr("Copy")) { store.copy(c) }; Button(store.tr("Direct paste")) { store.paste(c) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
+                }, onDouble: { guard NSApp.currentEvent?.modifierFlags.intersection([.command,.shift]).isEmpty != false else{return}; if selection.contains(c.id) && selected.count>1 {_=store.copyBatch(selected,direct:true)}else{selection=[c.id];store.paste(c)} }).tag(c.id).contextMenu {
+                    Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
             } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             Divider()
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
-        .background(Button("") { if let c = current { store.paste(c) } }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
+        .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
 
         .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
         .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
@@ -1796,6 +1849,8 @@ func runStorageSelfTest() throws {
     defer { store.timer?.invalidate(); store.syncTimer?.invalidate() }
     let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
     let b = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("second".utf8)])], app: "CI", bundle: "test")
+    try verify(BatchClipboard.compose([a,b])?.formats[NSPasteboard.PasteboardType.string.rawValue] == Data("hello tiếng Việt\nsecond".utf8),"batch text order")
+    if let fixture=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF2sAAAAASUVORK5CYII=") { let image=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:fixture])],app:"CI",bundle:"test");let mixed=BatchClipboard.compose([a,image]);try verify(mixed?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && mixed?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil,"batch mixed formats") }
     store.clips = [a,b]; store.rebuildIndex()
     store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")
     try verify(!store.editText(a.id,"second"), "duplicate edit rejected")
