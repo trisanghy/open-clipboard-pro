@@ -15,6 +15,7 @@ static bool nonblock(Sock s){u_long v=1;return ioctlsocket(s,FIONBIO,&v)==0;}
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -84,7 +85,7 @@ static bool session(Sock s,bool host,const B& payload,Deadline d){
  B transcript=hash(host?cat(self,other):cat(other,self));
  if(transcript.size()!=32)return false;
  B sas=derive(secret,transcript,"sas"),hk=derive(secret,transcript,"host-to-client"),ck=derive(secret,transcript,"client-to-host"),trust=derive(secret,transcript,"persistent-trust-v2");
- std::fill(secret.begin(),secret.end(),0);if(sas.size()!=32||hk.size()!=32||ck.size()!=32)return false;
+ std::fill(secret.begin(),secret.end(),0);if(sas.size()!=32||hk.size()!=32||ck.size()!=32||trust.size()!=32)return false;
  uint32_t v=(uint32_t(sas[0])<<24)|(uint32_t(sas[1])<<16)|(uint32_t(sas[2])<<8)|sas[3];char code[7];snprintf(code,sizeof(code),"%06u",(unsigned)(v%1000000));
  B p;
  if(host){
@@ -185,7 +186,7 @@ extern "C" int ocp_lan_text(char* p,int n){std::lock_guard<std::mutex> g(S.mu);r
 extern "C" int ocp_lan_code(char* p,int n){std::lock_guard<std::mutex> g(S.mu);return output(S.code,p,n);}
 extern "C" int ocp_lan_submit(const char* p){if(!p||strlen(p)!=6)return 0;for(int i=0;i<6;i++)if(p[i]<'0'||p[i]>'9')return 0;std::lock_guard<std::mutex> g(S.mu);if(S.state!=EnterCode||!S.input.empty())return 0;S.input=p;return 1;}
 extern "C" int ocp_lan_approve(){std::lock_guard<std::mutex> g(S.mu);if(S.state!=Approve)return 0;S.approved=true;return 1;}
-extern "C" int ocp_lan_take(uint8_t* p,int n){std::lock_guard<std::mutex> g(S.mu);if(S.state!=Done)return -1;if(!p)return (int)S.received.size();if(n<(int)S.received.size())return -1;int k=(int)S.received.size();if(k)memcpy(p,S.received.data(),k);S.received.clear();S.state=Idle;return k;}
+extern "C" int ocp_lan_take(uint8_t* p,int n){std::lock_guard<std::mutex> g(S.mu);if(S.state!=Done)return -1;if(!p)return (int)S.received.size();if(n<(int)S.received.size())return -1;int k=(int)S.received.size();if(k)memcpy(p,S.received.data(),k);S.received.clear();std::fill(S.trust.begin(),S.trust.end(),0);S.trust.clear();S.state=Idle;return k;}
 
 extern "C" int ocp_lan_remaining(){std::lock_guard<std::mutex> g(S.mu);auto d=std::chrono::duration_cast<std::chrono::milliseconds>(S.expires-Clock::now()).count();return (int)std::max<int64_t>(0,(d+999)/1000);}
 extern "C" int ocp_lan_selftest(){
@@ -246,6 +247,7 @@ static bool acceptLive(const B& p){
  L.seen.push_back(id);if(L.seen.size()>256)L.seen.pop_front();L.incoming.emplace_back(p.begin()+16,p.end());return true;
 }
 static bool liveSession(Sock s,bool host,const B& trust){
+ int one=1;setsockopt(s,IPPROTO_TCP,TCP_NODELAY,(const char*)&one,sizeof(one));
  Deadline hello=Clock::now()+5s;B own(32),peer;
  if(!ocp_crypto_random(own.data(),32)||!liveRawSend(s,own,hello)||!liveRawRecv(s,peer,32,hello))return false;
  B nonce=hash(host?cat(own,peer):cat(peer,own)),hk=liveKey(trust,nonce,"live-v2-host"),ck=liveKey(trust,nonce,"live-v2-client"),p;
@@ -333,16 +335,46 @@ static void liveClient(const B& key){
   if(!L.stop)std::this_thread::sleep_for(500ms);
  }
 }
-static void liveWorker(B record){if(!initNet()){L.status=3;return;}B key(record.begin()+1,record.end());if(record[0]==1)liveHost(key);else liveClient(key);std::fill(key.begin(),key.end(),0);std::fill(record.begin(),record.end(),0);}
+static void liveWorker(B record){if(!initNet()){L.status=3;return;}B key(record.begin()+1,record.end());if(record[0]==1){while(!L.stop){liveHost(key);if(!L.stop)std::this_thread::sleep_for(500ms);}}else liveClient(key);std::fill(key.begin(),key.end(),0);std::fill(record.begin(),record.end(),0);}
 }
 extern "C" void ocp_live_stop(){L.stop=true;if(L.worker.joinable())L.worker.join();{std::lock_guard<std::mutex> g(L.mu);L.outgoing.clear();L.incoming.clear();L.seen.clear();}L.status=0;L.stop=false;}
 extern "C" int ocp_live_start(const uint8_t* p,int n){if(!p||n!=33||(p[0]!=1&&p[0]!=2))return 0;ocp_live_stop();L.status=1;L.worker=std::thread(liveWorker,B(p,p+n));return 1;}
 extern "C" int ocp_live_status(){return L.status;}
 extern "C" void ocp_live_pause(int pause){std::lock_guard<std::mutex> g(L.mu);L.paused=pause!=0;if(L.paused){L.outgoing.clear();L.incoming.clear();}}
 extern "C" int ocp_live_offer(const uint8_t* p,int n){
- if(!p||n<=0||n>LIVE_CAP||L.status==0||L.status==3)return 0;B msg(16);if(!ocp_crypto_random(msg.data(),16))return 0;msg.insert(msg.end(),p,p+n);
+ if(!p||n<=0||n>LIVE_CAP||L.status==0)return 0;B msg(16);if(!ocp_crypto_random(msg.data(),16))return 0;msg.insert(msg.end(),p,p+n);
  std::lock_guard<std::mutex> g(L.mu);if(L.paused||L.outgoing.size()>=LIVE_QUEUE)return 0;L.outgoing.push_back(std::move(msg));return 1;
 }
 extern "C" int ocp_live_take(uint8_t* p,int n){
  std::lock_guard<std::mutex> g(L.mu);if(L.paused||L.incoming.empty())return 0;auto& b=L.incoming.front();if(!p)return (int)b.size();if(n<(int)b.size())return -1;int size=(int)b.size();memcpy(p,b.data(),size);L.incoming.pop_front();return size;
+}
+
+extern "C" int ocp_live_selftest(){
+ // Protocol and queue checks, plus actual TCP loopback for encrypted framing.
+ B key(32),nonce(64);if(!ocp_crypto_random(key.data(),32)||!ocp_crypto_random(nonce.data(),64))return 1;
+ B hk=liveKey(key,nonce,"live-v2-host"),ck=liveKey(key,nonce,"live-v2-client");
+ if(hk.size()!=32||ck.size()!=32||equal(hk,ck))return 2;
+ B packet=seqFrame('H',5,literal("test"));
+ if(!seqOK(packet,'H',5)||seqOK(packet,'H',4)||seqOK(packet,'C',5))return 3;
+ if(!initNet())return 4;
+ Socket server(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));
+ auto addr=address(htonl(INADDR_LOOPBACK),0);
+ if(server.s==bad||bind(server.s,(sockaddr*)&addr,sizeof(addr))!=0||listen(server.s,1)!=0||!nonblock(server.s))return 5;
+#ifdef _WIN32
+ int len=sizeof(addr);
+#else
+ socklen_t len=sizeof(addr);
+#endif
+ if(getsockname(server.s,(sockaddr*)&addr,&len)!=0)return 6;
+ std::atomic<int> peer{0};
+ std::thread client([&]{Socket s(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));B p;Deadline d=Clock::now()+4s;
+ if(s.s==bad||!nonblock(s.s)||!liveConnect(s.s,addr)||!liveRecv(s.s,hk,p,d)||!equal(p,packet)||!liveSend(s.s,ck,seqFrame('C',5),d)){peer=1;return;}peer=2;});
+ bool ok=false;Deadline d=Clock::now()+4s;
+ if(liveReady(server.s,false,d)){Socket accepted(accept(server.s,nullptr,nullptr));B response;if(accepted.s!=bad&&nonblock(accepted.s)&&liveSend(accepted.s,hk,packet,d)&&liveRecv(accepted.s,ck,response,d)&&equal(response,seqFrame('C',5)))ok=true;}
+ client.join();if(!ok||peer!=2)return 7;
+ B id(16);if(!ocp_crypto_random(id.data(),16))return 8;B message=cat(id,literal("fixture"));
+ ocp_live_pause(0);if(!acceptLive(message)||!acceptLive(message)||ocp_live_take(nullptr,0)!=7)return 9;
+ B data(7);if(ocp_live_take(data.data(),7)!=7||!equal(data,literal("fixture"))||ocp_live_take(nullptr,0)!=0)return 10;
+ ocp_live_pause(1);if(!acceptLive(cat(B(16,1),literal("paused")))||ocp_live_take(nullptr,0)!=0)return 11;ocp_live_pause(0);
+ ocp_live_stop();return 0;
 }

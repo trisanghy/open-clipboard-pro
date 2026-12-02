@@ -21,6 +21,7 @@ int ocp_lan_trust(uint8_t*,int);
 int ocp_live_start(const uint8_t*,int);
 void ocp_live_stop(void);
 int ocp_live_status(void);
+int ocp_live_selftest(void);
 void ocp_live_pause(int);
 int ocp_live_offer(const uint8_t*,int);
 int ocp_live_take(uint8_t*,int);

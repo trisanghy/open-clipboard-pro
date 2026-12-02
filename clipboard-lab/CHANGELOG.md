@@ -1,3 +1,7 @@
+# Live LAN reliability follow-up
+- Retry host listener after bind failures, disable Nagle for low-latency small frames, include plain-text representation of rich clipboard items, keep received item in history if a new local copy races incoming data. Pause clears queued items; key handoff is wiped when consumed.
+- Added native encrypted TCP loopback, sequence, duplicate and pause self-test on both platforms. This does not prove full two-device discovery, restart persistence or real-world latency. CI pending.
+
 # Persistent LAN live sync (experimental)
 - One trusted peer, save a separate 256-bit secret after confirmed pairing. Mac stores in private user app directory with 0600 file permissions; Windows DPAPI. Automatically reconnect via authenticated IPv4 LAN discovery, fresh session nonces and mutual encrypted proof. New text only (1 MB encoded per item), bounded RAM queue of 16 items while disconnected, no old history broadcast beyond initial favorites exchange. Received text updates history and system clipboard without echo. Capture pause also pauses transfer; forget removes local credential. Both endpoints must forget/re-pair to revoke the pair completely. No cloud or internet sync, no images/files yet. LAN live transport and security not independently tested; CI pending.
 

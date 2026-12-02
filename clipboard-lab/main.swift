@@ -544,7 +544,7 @@ final class Store: ObservableObject {
     private(set) var historyRevision: UInt64 = 0
     @Published var clips: [Clip] = [] { didSet { historyRevision &+= 1 } }
     @Published var queue: [UUID] = []
-    @Published var paused = false
+    @Published var paused = false {didSet{ocp_live_pause(paused ? 1:0)}}
     @Published var status = "Ready"
     @Published var error: String? = nil
     @Published var limit = UserDefaults.standard.object(forKey: "limit") as? Int ?? 1000 { didSet { defaults.set(limit, forKey: "limit"); prune(); save() } }
@@ -694,8 +694,9 @@ final class Store: ObservableObject {
         liveTimer?.invalidate();liveTimer=Timer.scheduledTimer(withTimeInterval:0.2,repeats:true){[weak self]_ in self?.liveTick()}
     }
     func offerLive(_ c:Clip){
-        guard livePaired,!paused,c.kind=="Text",!c.text.isEmpty,
-              let data=try? PortableSync.encode([c.text]),data.count<=1024*1024 else{return}
+        guard livePaired,!paused,c.files.isEmpty,c.first(.png)==nil,c.first(.tiff)==nil,c.first(NSPasteboard.PasteboardType("public.jpeg"))==nil,
+              let plain=c.first(.string),let t=String(data:plain,encoding:.utf8),!t.isEmpty,
+              let data=try? PortableSync.encode([t]),data.count<=1024*1024 else{return}
         let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
         if ok==0{liveNotice=language=="vi" ? "Hàng đợi LAN đầy hoặc kết nối chưa sẵn sàng.":"LAN queue full or link unavailable."}
     }
@@ -711,10 +712,11 @@ final class Store: ObservableObject {
               let texts=try? PortableSync.decode(Data(data)),texts.count==1,let t=texts.first else{return}
         let pb=NSPasteboard.general
         // Do not overwrite another local copy that happened during processing.
-        guard pb.changeCount==lastChange else{return}
+        let canReplace=pb.changeCount==lastChange
         var c=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(t.utf8)])],app:"Open Clipboard LAN",bundle:"")
         if let i=clips.firstIndex(where:{$0.kind=="Text" && $0.text==t}){c=clips.remove(at:i);c.date=Date();c.updated=Date()}
         clips.insert(c,at:0);fingerprints[c.fingerprint]=c.id;prune();save()
+        guard canReplace,pb.changeCount==lastChange else{status="LAN history received; newer local clipboard kept";return}
         pb.clearContents();let ok=pb.setString(t,forType:.string);lastChange=pb.changeCount
         status=ok ? "LAN clipboard received":"LAN history received; clipboard write failed"
     }
@@ -1603,7 +1605,7 @@ struct LANPairView: View {
 
 func runStorageSelfTest() throws {
     guard SmartFind.score("dien thoai",["Điện thoại"])==0, SmartFind.score("clibpoard",["clipboard"]) != nil, SmartFind.score("zzzzz",["clipboard"]) == nil else{throw CocoaError(.fileReadCorruptFile)}
-    guard ocp_lan_selftest() == 0 else { throw CocoaError(.fileReadCorruptFile) }
+    guard ocp_lan_selftest() == 0, ocp_live_selftest() == 0 else { throw CocoaError(.fileReadCorruptFile) }
     print("PASS LAN native ECDH, directional keys, AES-GCM and tamper rejection")
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-test-" + UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
