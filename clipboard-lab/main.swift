@@ -2289,9 +2289,9 @@ func runStorageSelfTest() throws {
     try verify(BatchClipboard.compose([a,Clip(items:[],app:"CI",bundle:"test")],failure:{_,en in batchError=en})==nil && batchError.lowercased().contains("item 2"),"batch identifies unreadable item")
     if let fixture=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF2sAAAAASUVORK5CYII=") { let image=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:fixture])],app:"CI",bundle:"test");let mixed=BatchClipboard.compose([a,image]);try verify(mixed?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && mixed?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil,"batch mixed formats") }
     // Regression: Select All with 64 mixed items must retain every embedded picture.
-    let batchImage=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:2,pixelsHigh:2,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
-    for x in 0..<2 {for y in 0..<2 {batchImage.setColor(.red,atX:x,y:y)}}
-    let batchPNG=batchImage.representation(using:.png,properties:[:])!
+    let batchImage=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:2,pixelsHigh:2,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+    for x in 0..<2 {for y in 0..<2 {batchImage.setColor(NSColor.red,atX:x,y:y)}}
+    let batchPNG=batchImage.representation(using:NSBitmapImageRep.FileType.png,properties:[:])!
     let batchPhoto=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:batchPNG])],app:"CI",bundle:"test")
     let mixed64=(0..<64).map { i in i%2==0 ? a : batchPhoto }
     let mixedPayload=BatchClipboard.compose(mixed64)
