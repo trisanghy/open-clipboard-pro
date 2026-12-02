@@ -1,3 +1,7 @@
+# Windows icon rendering audit
+- Replace pixel-aligned GDI icons with anti-aliased GDI+ vector paths, shared 24px grid, round caps and consistent strokes. Pin, toolbar, search, settings, note palette and delete use the same renderer. CI screenshot review pending.
+- Public README installation commands now target official stable releases only, without public preview-launch instructions.
+
 # Windows UI polish
 - Match empty list background and status bar with Mac palette, improve search placeholder rendering, vector search/palette/delete icons and Vietnamese source label. Prior visual main-window build passed both Windows architectures; final note/visual refinements await CI.
 

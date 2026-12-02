@@ -112,28 +112,36 @@ static void solid(HDC dc,RECT r,COLORREF c){HBRUSH b=CreateSolidBrush(c);FillRec
 static void rounded(HDC dc,RECT r,COLORREF c,int rad=12){HBRUSH b=CreateSolidBrush(c);auto ob=SelectObject(dc,b);auto op=SelectObject(dc,GetStockObject(NULL_PEN));RoundRect(dc,r.left,r.top,r.right,r.bottom,rad,rad);SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(b);}
 static void textAt(HDC dc,RECT r,const wstring& s,HFONT font,COLORREF color,UINT flags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX){auto old=SelectObject(dc,font);SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);DrawTextW(dc,s.c_str(),-1,&r,flags);SelectObject(dc,old);}
 static void stroke(HDC dc,int x,int y,int x2,int y2){MoveToEx(dc,x,y,nullptr);LineTo(dc,x2,y2);}
-static void glyph(HDC dc,int x,int y,int kind,COLORREF col){
- HPEN pen=CreatePen(PS_SOLID,2,col);auto op=SelectObject(dc,pen);auto ob=SelectObject(dc,GetStockObject(NULL_BRUSH));
+static void glyph(HDC dc,int x,int y,int kind,COLORREF col,bool filled=false){
+ // Shared 24x24 vector coordinate system; smooth edges at native display resolution.
+ using namespace Gdiplus;
+ Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetPixelOffsetMode(PixelOffsetModeHalf);
+ g.TranslateTransform((REAL)x-12.f,(REAL)y-12.f);
+ Color c(255,GetRValue(col),GetGValue(col),GetBValue(col));Pen p(c,1.65f);p.SetStartCap(LineCapRound);p.SetEndCap(LineCapRound);p.SetLineJoin(LineJoinRound);SolidBrush brush(c);
+ auto line=[&](float a,float b,float d,float e){g.DrawLine(&p,a,b,d,e);};
+ auto poly=[&](initializer_list<PointF> pts,bool close=false){vector<PointF> v(pts);if(close)g.DrawPolygon(&p,v.data(),(INT)v.size());else g.DrawLines(&p,v.data(),(INT)v.size());};
+ auto circle=[&](float a,float b,float r){g.DrawEllipse(&p,a-r,b-r,2*r,2*r);};
+ auto dot=[&](float a,float b,float r){g.FillEllipse(&brush,a-r,b-r,2*r,2*r);};
+ auto rect=[&](float a,float b,float width,float height,float r){GraphicsPath path;float d=r*2;path.AddArc(a,b,d,d,180,90);path.AddArc(a+width-d,b,d,d,270,90);path.AddArc(a+width-d,b+height-d,d,d,0,90);path.AddArc(a,b+height-d,d,d,90,90);path.CloseFigure();g.DrawPath(&p,&path);};
  switch(kind){
- case 1:Rectangle(dc,x-5,y-7,x+7,y+7);stroke(dc,x-8,y+4,x-8,y-10);stroke(dc,x-8,y-10,x+4,y-10);break;
- case 2:RoundRect(dc,x-7,y-6,x+7,y+9,3,3);Rectangle(dc,x-3,y-9,x+3,y-4);break;
- case 3:Ellipse(dc,x-9,y-5,x+9,y+5);Ellipse(dc,x-3,y-3,x+3,y+3);break;
- case 4:{POINT p[]={{x,y-9},{x+3,y-3},{x+9,y-2},{x+4,y+2},{x+6,y+9},{x,y+5},{x-6,y+9},{x-4,y+2},{x-9,y-2},{x-3,y-3},{x,y-9}};Polyline(dc,p,11);break;}
- case 5:for(int i=-6;i<=6;i+=6){stroke(dc,x-2,y+i,x+9,y+i);stroke(dc,x-8,y+i,x-5,y+i);}break;
- case 6:stroke(dc,x-6,y-7,x+6,y-7);stroke(dc,x-3,y-7,x-3,y);stroke(dc,x+3,y-7,x+3,y);stroke(dc,x-7,y,x+7,y);stroke(dc,x,y,x,y+9);break;
- case 7:RoundRect(dc,x-9,y-7,x+9,y+7,3,3);stroke(dc,x-9,y-3,x+9,y-3);break;
- case 8:stroke(dc,x-4,y-7,x-4,y+7);stroke(dc,x+4,y-7,x+4,y+7);break;
- case 9:Ellipse(dc,x-5,y-5,x+5,y+5);for(int i=0;i<4;i++){int dx=(i%2)?8:0,dy=(i%2)?0:8;stroke(dc,x+dx,y+dy,x+dx/2,y+dy/2);stroke(dc,x-dx,y-dy,x-dx/2,y-dy/2);}break;
- case 10:stroke(dc,x-5,y-5,x+5,y+5);stroke(dc,x+5,y-5,x-5,y+5);break;
- case 11:stroke(dc,x-6,y+2,x+6,y+2);break;
- case 12:for(int i=-6;i<=6;i+=6)Ellipse(dc,x+i-1,y-1,x+i+2,y+2);break;
- case 14:Ellipse(dc,x-8,y-8,x+8,y+8);Ellipse(dc,x-4,y-4,x-1,y-1);Ellipse(dc,x+2,y-5,x+5,y-2);Ellipse(dc,x-3,y+2,x,y+5);break;
- case 15:stroke(dc,x-8,y-7,x+8,y-7);stroke(dc,x-3,y-10,x+3,y-10);Rectangle(dc,x-5,y-5,x+5,y+9);stroke(dc,x,y-3,x,y+6);break;
- case 16:Ellipse(dc,x-8,y-8,x+3,y+3);stroke(dc,x+2,y+2,x+8,y+8);break;
- case 13:RoundRect(dc,x-7,y-8,x+7,y+8,3,3);stroke(dc,x-3,y-2,x+3,y-2);stroke(dc,x-3,y+2,x+3,y+2);break;
+ case 1:rect(8,7,12,14,2);poly({{16,4},{5,4},{4,5},{4,17}});break;
+ case 2:rect(5,5,14,16,2);rect(9,3,6,4,1);break;
+ case 3:{GraphicsPath eye;eye.AddBezier(3.f,12.f,8.f,4.f,16.f,4.f,21.f,12.f);eye.AddBezier(21.f,12.f,16.f,20.f,8.f,20.f,3.f,12.f);eye.CloseFigure();g.DrawPath(&p,&eye);circle(12,12,3);break;}
+ case 4:poly({{12,3},{15,9},{21,10},{16.5f,14.5f},{18,21},{12,18},{6,21},{7.5f,14.5f},{3,10},{9,9}},true);break;
+ case 5:for(float i:{6.f,12.f,18.f}){dot(5,i,1);line(10,i,20,i);}break;
+ case 6:{PointF pts[]={{7,4},{17,4},{15,10},{19,14},{19,15},{5,15},{5,14},{9,10}};if(filled)g.FillPolygon(&brush,pts,8);g.DrawPolygon(&p,pts,8);line(12,15,12,21);break;}
+ case 7:rect(3,5,18,14,2);line(3,9,21,9);dot(6,7,0.6f);break;
+ case 8:circle(12,12,9);line(10,8,10,16);line(14,8,14,16);break;
+ case 9:{circle(12,12,3);PointF pts[]={{10,3},{14,3},{15,6},{18,6},{21,9},{19,12},{21,15},{18,18},{15,18},{14,21},{10,21},{9,18},{6,18},{3,15},{5,12},{3,9},{6,6},{9,6}};g.DrawPolygon(&p,pts,18);break;}
+ case 10:line(7,7,17,17);line(17,7,7,17);break;
+ case 11:line(6,13,18,13);break;
+ case 12:for(float i:{5.f,12.f,19.f})dot(i,12,1.3f);break;
+ case 13:rect(4,4,16,16,2);line(8,9,16,9);line(8,13,16,13);line(8,17,13,17);break;
+ case 14:circle(12,12,8);dot(8,9,1.4f);dot(15,7.5f,1.4f);dot(16,14,1.4f);break;
+ case 15:line(4,6,20,6);line(9,3,15,3);poly({{6,6},{7,21},{17,21},{18,6}});line(10,10,10,17);line(14,10,14,17);break;
+ case 16:circle(10,10,6);line(14.5f,14.5f,20,20);break;
  default:break;
  }
- SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(pen);
 }
 static LRESULT CALLBACK modernButtonProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
  if(m==WM_MOUSEMOVE){if(hoveredButton!=h){HWND old=hoveredButton;hoveredButton=h;if(old&&IsWindow(old))InvalidateRect(old,nullptr,FALSE);InvalidateRect(h,nullptr,FALSE);}TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,h,0};TrackMouseEvent(&t);}
@@ -308,11 +316,7 @@ static void createNote(const Clip* clip){if(!notesReadable||notes.size()>=200){M
 static void openEditor(int i,bool floating){if(i<0||(size_t)i>=history.size())return;if(floating){createNote(&history[i]);return;}if(!canEdit(history[i])){MessageBoxW(window,tr(L"Text only for editing"),L"Open Clipboard Pro",MB_OK);return;}registerEditor();Editor stack;stack.original=history[i];HWND h=CreateWindowExW(WS_EX_DLGMODALFRAME,editorClass,tr(L"Edit content"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,470,370,window,nullptr,GetModuleHandleW(nullptr),&stack);if(!h)return;ShowWindow(h,SW_SHOW);SetFocus(stack.field);EnableWindow(window,FALSE);MSG msg;while(!stack.done&&GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}EnableWindow(window,TRUE);SetForegroundWindow(window);}
 static void notesMenu(){POINT p;GetCursorPos(&p);HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,1,tr(L"New note"));AppendMenuW(m,MF_SEPARATOR,0,nullptr);vector<uint32_t> ids;for(const auto& n:notes){wstring title=n.title.empty()?clipText(n.content):n.title;if(title.empty())title=tr(L"Notes");for(auto& c:title)if(c==L'\r'||c==L'\n')c=L' ';if(title.size()>60)title.resize(60);ids.push_back(n.id);AppendMenuW(m,MF_STRING,(UINT)ids.size()+1,title.c_str());}UINT cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,window,nullptr);DestroyMenu(m);if(cmd==1)createNote(nullptr);else if(cmd>1&&cmd-2<ids.size())showNote(ids[cmd-2]);}
 static void closeNotesForQuit(){quitting=true;auto snapshot=noteWindows;for(const auto& x:snapshot){auto e=(Editor*)GetWindowLongPtrW(x.second,GWLP_USERDATA);syncEditor(x.second,e,false);}saveNotes();for(const auto& x:snapshot)DestroyWindow(x.second);}
-static void drawPin(HDC dc,int x,int y,COLORREF color,bool filled){
- HPEN pen=CreatePen(PS_SOLID,2,color);HGDIOBJ old=SelectObject(dc,pen);HGDIOBJ oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
- POINT p[]={{x-5,y-7},{x+5,y-7},{x+3,y-2},{x+6,y+2},{x-6,y+2},{x-3,y-2},{x-5,y-7}};
- HBRUSH brush=nullptr;if(filled){brush=CreateSolidBrush(color);SelectObject(dc,brush);}Polygon(dc,p,7);MoveToEx(dc,x,y+2,nullptr);LineTo(dc,x,y+9);SelectObject(dc,oldBrush);SelectObject(dc,old);DeleteObject(pen);if(brush)DeleteObject(brush);
-}
+static void drawPin(HDC dc,int x,int y,COLORREF color,bool filled){glyph(dc,x,y,6,color,filled);}
 static LRESULT CALLBACK listProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
  if(m==WM_MOUSEMOVE){TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,h,0};TrackMouseEvent(&t);LRESULT hit=SendMessageW(h,LB_ITEMFROMPOINT,0,l);int row=HIWORD(hit)?-1:LOWORD(hit);if(row!=hoverRow){hoverRow=row;InvalidateRect(h,nullptr,FALSE);}}
  if(m==WM_MOUSELEAVE){hoverRow=-1;InvalidateRect(h,nullptr,FALSE);}
