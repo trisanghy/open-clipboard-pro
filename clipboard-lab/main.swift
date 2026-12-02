@@ -181,12 +181,12 @@ struct PinnedNote: Codable, Identifiable {
 // Original synthesized UI cues. No external sound files, downloads, or licensed samples.
 enum ClipboardCue: Int, CaseIterable { case copy, paste, direct }
 enum ClipboardSound {
-    static let themes = ["Minimal", "Mechanical", "Digital", "Water", "Bell"]
+    static let themes = ["Minimal","Mechanical","Digital","Water","Bell","Wood","Glass","Bubble","Retro 8-bit","Soft Piano","Marimba","Crystal","Space","Zen","Typewriter","Camera","Rubber Pop","Cyber","Soft Chime","Bamboo"]
     static func wave(theme: Int, cue: ClipboardCue, volume: Double) -> Data {
-        let t = min(4, max(0, theme)), e = cue.rawValue
-        let rate = 22050, durations = [0.085,0.07,0.115,0.14,0.19]
+        let t = min(themes.count-1, max(0, theme)), e = cue.rawValue
+        let rate = 22050, durations = [0.085,0.07,0.115,0.14,0.19,0.09,0.13,0.11,0.105,0.23,0.14,0.22,0.2,0.24,0.065,0.095,0.1,0.13,0.25,0.12]
         let n = Int(durations[t] * Double(rate)), level = min(1,max(0,volume))
-        let base = [620.0,190.0,760.0,490.0,880.0][t]
+        let base = [620.0,190.0,760.0,490.0,880.0,280.0,1100.0,340.0,520.0,440.0,540.0,1280.0,360.0,220.0,240.0,170.0,270.0,680.0,740.0,310.0][t]
         let ratios = [1.0,1.25,1.5]
         var data = Data()
         func bytes(_ s: String) { data.append(contentsOf: s.utf8) }
@@ -206,6 +206,21 @@ enum ClipboardSound {
             case 2: x = 0.7*sin(phase)+0.24*sin(phase*2.01)*exp(-u*3)
             case 3: x = 0.8*sin(phase*(1+0.65*u))+0.15*sin(phase*1.7)
             case 4: x = 0.7*sin(phase)+0.22*sin(phase*2.76)*exp(-u*4)
+            case 5: x = 0.65*sin(phase)*exp(-u*5)+0.25*sin(phase*2.4)*exp(-u*9)
+            case 6: x = 0.58*sin(phase)+0.28*sin(phase*2.32)*exp(-u*3)+0.08*sin(phase*4.1)*exp(-u*8)
+            case 7: x = 0.88*sin(phase*(1+0.85*u))*exp(-u*2)+0.08*noise*exp(-u*12)
+            case 8: x = 0.65*sin(phase)+0.2*sin(phase*3)+0.1*sin(phase*5)
+            case 9: x = 0.66*sin(phase)+0.20*sin(phase*2)*exp(-u*3)+0.08*sin(phase*3)*exp(-u*6)
+            case 10: x = 0.72*sin(phase)+0.20*sin(phase*4.02)*exp(-u*8)
+            case 11: x = 0.54*sin(phase)+0.24*sin(phase*1.51)+0.12*sin(phase*3.12)*exp(-u*4)
+            case 12: x = 0.75*sin(phase*(1+0.25*u)+0.7*sin(phase*0.5))*exp(-u*1.5)
+            case 13: x = 0.66*sin(phase)+0.23*sin(phase*1.5)+0.08*sin(phase*2)
+            case 14: x = 0.48*noise*exp(-u*10)+0.44*sin(phase)*exp(-u*7)
+            case 15: x = (0.65*noise+0.25*sin(phase))*exp(-u*6)*(0.7+0.3*cos(2*Double.pi*25*time))
+            case 16: x = 0.88*sin(phase*(1-0.34*u))*exp(-u*3)+0.07*noise*exp(-u*8)
+            case 17: x = 0.70*sin(phase+0.55*sin(phase*2))*exp(-u*1.2)+0.16*sin(phase*1.5)
+            case 18: x = 0.55*sin(phase)+0.24*sin(phase*1.25)+0.12*sin(phase*1.5)
+            case 19: x = 0.73*sin(phase)*exp(-u*2)+0.18*sin(phase*2.8)*exp(-u*8)
             default: x = 0.86*sin(phase)+0.1*sin(phase*2)
             }
             if e == 2 { x *= 0.72+0.28*cos(2*Double.pi*12*time) }
@@ -216,7 +231,7 @@ enum ClipboardSound {
     }
 }
 final class Store: ObservableObject {
-    @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); controller?.configurePasteMonitor() } }
+    @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); if !soundEnabled { activeSound?.stop() }; controller?.configurePasteMonitor() } }
     @Published var soundTheme = UserDefaults.standard.string(forKey:"soundTheme") ?? "Minimal" { didSet { defaults.set(soundTheme,forKey:"soundTheme") } }
     @Published var soundVolume = UserDefaults.standard.object(forKey:"soundVolume") as? Double ?? 0.35 { didSet { defaults.set(soundVolume,forKey:"soundVolume") } }
     @Published var soundCopy = UserDefaults.standard.object(forKey:"soundCopy") as? Bool ?? true { didSet { defaults.set(soundCopy,forKey:"soundCopy") } }
@@ -315,6 +330,21 @@ final class Store: ObservableObject {
         "Digital": "Kỹ thuật số",
         "Water": "Giọt nước",
         "Bell": "Chuông nhẹ",
+        "Wood": "Gõ gỗ",
+        "Glass": "Thủy tinh",
+        "Bubble": "Bong bóng",
+        "Retro 8-bit": "Game 8-bit",
+        "Soft Piano": "Piano nhẹ",
+        "Marimba": "Marimba",
+        "Crystal": "Pha lê",
+        "Space": "Không gian",
+        "Zen": "Thiền",
+        "Typewriter": "Máy đánh chữ",
+        "Camera": "Máy ảnh",
+        "Rubber Pop": "Bật nảy",
+        "Cyber": "Cyber",
+        "Soft Chime": "Chuông gió",
+        "Bamboo": "Ống tre",
         "Notes": "Ghi chú",
         "Pin note": "Ghim lên đầu",
         "Unpin": "Bỏ ghim",
@@ -1165,6 +1195,12 @@ struct ShortcutSettings: View {
                         ForEach(0..<10, id: \.self) { i in row("favorite\(i)", store.language == "vi" ? "Dán mục yêu thích \(i+1)" : "Paste favorite \(i+1)") }
                     }
                     Divider()
+                    Divider()
+                    Text(store.language == "vi" ? "Tránh âm kép" : "Avoid duplicate sounds").font(.headline)
+                    Text(store.language == "vi" ? "Open Clipboard Pro chỉ phát một âm cho thao tác do app xử lý. Không có công tắc hệ thống riêng để tắt âm sao chép/dán của mọi ứng dụng. Nếu nghe hai âm, hãy tắt âm trong ứng dụng nguồn hoặc trình quản lý clipboard khác. Bạn cũng có thể tự chọn tắt hiệu ứng giao diện trong Cài đặt hệ thống (ảnh hưởng các hiệu ứng khác). App không tự tắt cảnh báo hay âm lượng máy." : "Open Clipboard Pro plays one cue for actions it handles. There is no universal copy/paste-only mute. Disable sounds in another clipboard manager or source app. You may manually disable interface effects in System Settings, which affects other effects. The app does not automatically mute alerts or system volume.").font(.caption).foregroundStyle(.secondary)
+                    Button(store.language == "vi" ? "Mở cài đặt âm thanh hệ thống" : "Open system sound settings") {
+                        if let url = URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension") { NSWorkspace.shared.open(url) }
+                    }
                     Button(store.tr("Open Accessibility settings")) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
                     Text(store.tr("Accessibility is only required for direct paste.")).font(.caption).foregroundStyle(.secondary)
                 }.padding(.trailing, 6)
@@ -1240,7 +1276,7 @@ func runStorageSelfTest() throws {
     broken.flush()
     let remaining = try Data(contentsOf: corrupt)
     try verify(remaining == bytes, "corrupt history preserved")
-    for theme in 0..<5 {
+    for theme in ClipboardSound.themes.indices {
         for cue in ClipboardCue.allCases {
             let wav = ClipboardSound.wave(theme:theme,cue:cue,volume:0.35)
             try verify(wav.count > 44 && String(data:wav.prefix(4),encoding:.ascii) == "RIFF", "sound wave header")
@@ -1249,7 +1285,7 @@ func runStorageSelfTest() throws {
             try verify(silent.dropFirst(44).allSatisfy { $0 == 0 }, "sound mute")
         }
     }
-    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 15 synthesized sound cues")
+    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 60 synthesized sound cues")
 }
 if CommandLine.arguments.contains("--self-test") {
     do { try runStorageSelfTest(); exit(0) }

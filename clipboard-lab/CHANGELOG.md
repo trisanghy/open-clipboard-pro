@@ -1,3 +1,8 @@
+# Expanded sound library
+- 20 original offline themes, 60 cues; same synthesis parameters on Mac and Windows. Preserve existing theme IDs/preferences; stop playback when master toggle is disabled.
+- Add system sound settings shortcuts and clear guidance for duplicate audio. No universal per-copy/paste system mute API has been verified; do not silently modify OS-wide alert or sound settings. External clipboard manager sounds require disabling in that app.
+- Extend sound self-tests to all 60 cues; real playback and system sound behavior require manual verification.
+
 # Favorite action beside row pin (Mac + Windows)
 - Hover reveals a star immediately left of the pin. Filled yellow star remains visible for favorites; pin retains its existing accent. Both actions are independent of normal copy/paste.
 - Windows uses distinct row hit zones and rolls back favorite state on save failure. Native CI and interactive hover/click verification pending.

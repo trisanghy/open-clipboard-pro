@@ -43,3 +43,5 @@ Manual paste feedback is optional shortcut detection, not verification of extern
 Mac and Windows share the OCP1 encrypted favorite-text packet format; manual export/import only. See `docs/PORTABLE_SYNC.md`. Native CI, two-device LAN/Internet verification and full automatic sync remain pending.
 
 - Row hover favorite button adjacent to pin: implemented on both platforms; interactive verification pending.
+
+Sound expansion: 20 themes / 60 cues on both platforms; system sound settings shortcuts and duplicate-audio guidance. No automatic global copy/paste-only mute; real audio testing pending.
