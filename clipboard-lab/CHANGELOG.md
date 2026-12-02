@@ -1,3 +1,8 @@
+# Storage indicator and simplified sync settings
+- Both platforms display LAN status and app data file size in the main footer, with a background scan every 3 seconds (no RAM measurement; skips symlinks/reparse points).
+- Remove manual encrypted file exchange UI; keep transport cryptography and backup/folder sync.
+- Multi-peer, media transfer and on-demand large file delivery are separate pending changes.
+
 # Live LAN reliability follow-up
 - Retry host listener after bind failures, disable Nagle for low-latency small frames, include plain-text representation of rich clipboard items, keep received item in history if a new local copy races incoming data. Pause clears queued items; key handoff is wiped when consumed.
 - Added native encrypted TCP loopback, sequence, duplicate and pause self-test on both platforms. This does not prove full two-device discovery, restart persistence or real-world latency. CI pending.

@@ -562,6 +562,32 @@ final class Store: ObservableObject {
     @Published var syncPath = UserDefaults.standard.string(forKey: "syncPath") ?? "" { didSet { defaults.set(syncPath, forKey: "syncPath") } }
     @Published var syncAll = UserDefaults.standard.bool(forKey: "syncAll") { didSet { defaults.set(syncAll, forKey: "syncAll") } }
     let defaults = UserDefaults.standard
+    @Published private(set) var storageBytes: Int64? = nil
+    private var storageTimer: Timer?
+    private var storageScanning = false
+    func refreshStorageUsage(){
+        guard !storageScanning else{return}
+        storageScanning=true;let root=dir
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let keys:Set<URLResourceKey>=[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]
+            var total:Int64=0
+            let walker=FileManager.default.enumerator(at:root,includingPropertiesForKeys:Array(keys),options:[],errorHandler:{_,_ in true})
+            if let walker=walker {
+                for case let file as URL in walker {
+                    guard let v=try? file.resourceValues(forKeys:keys) else{continue}
+                    if v.isSymbolicLink==true {walker.skipDescendants();continue}
+                    if v.isRegularFile==true {total += Int64(v.fileSize ?? 0)}
+                }
+            }
+            let size=walker == nil ? nil:total as Int64?
+            DispatchQueue.main.async { [weak self] in guard let self=self else{return};self.storageScanning=false;if self.storageBytes != size {self.storageBytes=size} }
+        }
+    }
+    var storageLabel:String {
+        guard let bytes=storageBytes else{return "—"}
+        let f=ByteCountFormatter();f.countStyle = .file;f.allowedUnits=[.useKB,.useMB,.useGB,.useTB];return f.string(fromByteCount:bytes)
+    }
+    func startStorageUsage(){refreshStorageUsage();storageTimer?.invalidate();storageTimer=Timer.scheduledTimer(withTimeInterval:3,repeats:true){[weak self]_ in self?.refreshStorageUsage()}}
     let dir: URL
     private var historyReadable = true
     var archiveURL: URL { dir.appendingPathComponent("history.json") }
@@ -850,7 +876,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button { button.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Open Clipboard Pro"); button.image?.isTemplate = true; button.target = self; button.action = #selector(statusClick); button.sendAction(on: [.leftMouseUp, .rightMouseUp]); button.toolTip = "Open Clipboard Pro" }
         updateMenuBarVisibility()
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); store.startLive(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); store.startLive(); store.startStorageUsage(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -1070,7 +1096,7 @@ struct MainView: View {
                 }
             } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { if current != nil { confirm = true } } }
             Divider()
-            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.tr("Delete selected"), role: .destructive) { confirm = true }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
+            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.tr("Delete selected"), role: .destructive) { confirm = true }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { if let c = current { store.paste(c) } }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
 
@@ -1510,7 +1536,7 @@ struct SettingsView: View {
           case "Privacy":
             ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           default:
-            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.language == "vi" ? "Trao đổi mã hóa Mac / Windows" : "Encrypted Mac / Windows exchange").font(.headline); Text(store.language == "vi" ? "Chỉ văn bản yêu thích. Chọn cùng khóa riêng trên hai máy; không đặt khóa trong thư mục chia sẻ. Chọn tệp trên LAN hoặc cloud; chưa tự đồng bộ." : "Favorite plain text only. Use the same private key on both devices; keep it outside the shared folder. Choose a LAN or cloud file; no automatic sync yet.").font(.caption); HStack { Button(store.language == "vi" ? "Tạo khóa" : "Create key") { store.portableKey() }; Button(store.language == "vi" ? "Gửi văn bản" : "Send text") { store.portableExchange(exporting:true) }; Button(store.language == "vi" ? "Nhận văn bản" : "Receive text") { store.portableExchange(exporting:false) } }; Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
