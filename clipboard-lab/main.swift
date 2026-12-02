@@ -995,12 +995,21 @@ final class Store: ObservableObject {
     @Published private(set) var livePaired=false
     @Published private(set) var liveStatus=0
     @Published var liveNotice=""
-    static let transferRange=1...20
-    @Published var liveLimitMB=UserDefaults.standard.object(forKey:"liveLimitMB") as? Int ?? 5 {
-        didSet {defaults.set(liveLimitMB,forKey:"liveLimitMB")}
+    @Published var liveLimitMB=UserDefaults.standard.string(forKey:"liveLimitMBText") ?? String(UserDefaults.standard.object(forKey:"liveLimitMB") as? Int ?? 5) {
+        didSet {defaults.set(liveLimitMB,forKey:"liveLimitMBText")}
     }
-    var liveLimitBytes:Int { (Self.transferRange.contains(liveLimitMB) ? liveLimitMB:5)*1024*1024 }
-    private let liveWireLimit=20*1024*1024+65536
+    static func parseLiveLimit(_ raw:String)->String? {
+        let v=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !v.isEmpty,v.utf8.allSatisfy({$0>=48 && $0<=57}) else{return nil}
+        let trimmed=String(v.drop(while:{$0=="0"}));return trimmed.isEmpty ? "0":trimmed
+    }
+    var liveLimitBytes:Int {
+        let maxBytes=Int(ocp_live_media_limit())
+        guard let value=UInt64(liveLimitMB),value>0 else{return maxBytes}
+        return Int(min(value,UInt64(maxBytes/1048576)))*1048576
+    }
+    private var liveWireLimit:Int {Int(ocp_live_receive_limit())+65536}
+    var liveTechnicalLimitMB:Int {Int(ocp_live_media_limit())/1048576}
     private static func validLANName(_ name:String)->Bool {
         guard !name.isEmpty,name != ".",name != "..",name.utf16.count<=120,!name.hasSuffix("."),!name.hasSuffix(" "),!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || "/\\:*?\"<>|".unicodeScalars.contains($0)}) else{return false}
         let base=String(name.split(separator:".",omittingEmptySubsequences:false).first ?? "").uppercased()
@@ -2087,7 +2096,7 @@ private final class LANKey { let key = P256.KeyAgreement.PrivateKey() }
 }
 @_cdecl("ocp_crypto_random") func lanCryptoRandom(_ out:UnsafeMutablePointer<UInt8>,_ n:Int32) -> Int32 { SecRandomCopyBytes(kSecRandomDefault,Int(n),out) == errSecSuccess ? 1:0 }
 @_cdecl("ocp_crypto_box") func lanCryptoBox(_ enc:Int32,_ key:UnsafePointer<UInt8>,_ p:UnsafePointer<UInt8>,_ n:Int32,_ out:UnsafeMutablePointer<UInt8>,_ cap:Int32) -> Int32 {
-    do { let k=Data(bytes:key,count:32), d=Data(bytes:p,count:Int(n)); let result = try enc != 0 ? PortableSync.seal(d,key:k,limit:21*1024*1024) : PortableSync.open(d,key:k,limit:21*1024*1024); guard result.count <= Int(cap) else { return 0 }; result.copyBytes(to:out,count:result.count); return Int32(result.count) } catch { return 0 }
+    do { let k=Data(bytes:key,count:32), d=Data(bytes:p,count:Int(n)); let result = try enc != 0 ? PortableSync.seal(d,key:k,limit:1024*1024*1024+131072) : PortableSync.open(d,key:k,limit:1024*1024*1024+131072); guard result.count <= Int(cap) else { return 0 }; result.copyBytes(to:out,count:result.count); return Int32(result.count) } catch { return 0 }
 }
 struct LANPairView: View {
     @ObservedObject var store: Store
@@ -2106,8 +2115,8 @@ struct LANPairView: View {
         var b=[CChar](repeating:0,count:1024); _=b.withUnsafeMutableBufferPointer { f($0.baseAddress,Int32($0.count)) }; return String(cString:b)
     }
     private func saveLimit(){
-        guard let value=Int(limitText.trimmingCharacters(in:.whitespacesAndNewlines)),Store.transferRange.contains(value) else{limitError=true;return}
-        store.liveLimitMB=value;limitText=String(value);limitError=false
+        guard let value=Store.parseLiveLimit(limitText) else{limitError=true;return}
+        store.liveLimitMB=value;limitText=value;limitError=false
     }
     func payload()->Data? {
         do { let texts=store.clips.filter{$0.favorite && $0.kind=="Text"}.map(\.text); return texts.isEmpty ? Data():try PortableSync.encode(texts) }
@@ -2143,12 +2152,12 @@ struct LANPairView: View {
             HStack {
                 Text(tr("Ngưỡng tự gửi ảnh/tệp","Automatic image/file limit"))
                 Spacer()
-                TextField("5",text:$limitText).frame(width:64).onSubmit{saveLimit()}
+                TextField("5",text:$limitText).frame(width:110).onSubmit{saveLimit()}
                 Text("MB")
                 Button(tr("Lưu","Save")){saveLimit()}
-            }.onAppear{limitText=String(Store.transferRange.contains(store.liveLimitMB) ? store.liveLimitMB:5)}
-            if limitError {Text(tr("Nhập số nguyên từ 1 đến 20 MB.","Enter a whole number from 1 to 20 MB.")).font(.caption).foregroundStyle(.red)}
-            Text(tr("Mặc định 5 MB; nhập 1–20 MB, giới hạn tổng dung lượng mỗi lần sao chép. Tệp lớn hơn ngưỡng chưa tự truyền; tải theo nhu cầu đang phát triển.","Default 5 MB; enter 1–20 MB, total size per copy. Larger files are not sent yet; on-demand delivery is in development.")).font(.caption).foregroundStyle(.secondary)
+            }.onAppear{limitText=store.liveLimitMB}
+            if limitError {Text(tr("Nhập số nguyên không âm; 0 = không đặt ngưỡng.","Enter a nonnegative whole number; 0 = no configured threshold.")).font(.caption).foregroundStyle(.red)}
+            Text(tr("Mặc định 5 MiB; nhập số bất kỳ hoặc 0 để bỏ ngưỡng tự gửi. Giới hạn kỹ thuật hiện tại: \(store.liveTechnicalLimitMB) MiB/gói, tùy RAM và máy đối diện. Tải theo nhu cầu chưa hỗ trợ.","Default 5 MiB; enter any nonnegative integer or 0 for no configured threshold. Current technical limit: \(store.liveTechnicalLimitMB) MiB/packet, based on RAM and peer. On-demand delivery is not implemented.")).font(.caption).foregroundStyle(.secondary)
             if store.livePaired {Text(store.liveStatus==2 ? tr("Đã kết nối · Đồng bộ trực tiếp","Connected · Live sync") : store.liveStatus==3 ? tr("Không mở được cổng LAN","LAN port unavailable") : tr("Đã ghép đôi · Đang tự kết nối","Paired · Reconnecting")).foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Button(tr("Quên thiết bị","Forget device")){store.forgetPairing()};if !store.liveNotice.isEmpty{Text(store.liveNotice).font(.caption)}}
             HStack {
                 Button(tr("Cho phép ghép đôi","Allow pairing")) {start(true)}.disabled(store.livePaired || ![0,3,10].contains(state))
@@ -2216,6 +2225,7 @@ func runStorageSelfTest() throws {
     let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
     let b = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("second".utf8)])], app: "CI", bundle: "test")
     try verify(BatchClipboard.compose([a,b])?.formats[NSPasteboard.PasteboardType.string.rawValue] == Data("hello tiếng Việt\nsecond".utf8),"batch text order")
+    try verify(Store.parseLiveLimit("1024")=="1024" && Store.parseLiveLimit("0")=="0" && Store.parseLiveLimit("999999999999999999999999")=="999999999999999999999999" && Store.parseLiveLimit("-1")==nil,"unbounded input setting")
     try verify(BatchClipboard.maxBytes == 1_073_741_824,"1 GiB batch input limit")
     let big=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(repeating:65,count:350_000)])],app:"CI",bundle:"test")
     try verify((BatchClipboard.compose(Array(repeating:big,count:53))?.formats[NSPasteboard.PasteboardType.string.rawValue]?.count ?? 0)>16*1024*1024,"53 item batch above old limit")

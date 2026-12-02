@@ -8,6 +8,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 using Sock=SOCKET;
 static constexpr Sock bad=INVALID_SOCKET;
 static void closeSock(Sock s){if(s!=bad)closesocket(s);}
@@ -19,6 +20,7 @@ static bool nonblock(Sock s){u_long v=1;return ioctlsocket(s,FIONBIO,&v)==0;}
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/sysctl.h>
 #include <errno.h>
 using Sock=int;
 static constexpr Sock bad=-1;
@@ -213,25 +215,36 @@ extern "C" int ocp_lan_trust(uint8_t* out,int cap){
 namespace {
 // Persistent link is separate from the short pairing session. Only a previously
 // confirmed 256-bit trust secret can authenticate discovery and reconnect.
-constexpr int LIVE_UDP=43873,LIVE_TCP=43874,LIVE_CAP=20*1024*1024+65536,LIVE_QUEUE=16;
+constexpr int LIVE_UDP=43873,LIVE_TCP=43874,LIVE_QUEUE=16,MiB=1024*1024;
+static int localMediaLimit(){
+ uint64_t ram=0;
+#ifdef _WIN32
+ MEMORYSTATUSEX m{};m.dwLength=sizeof(m);if(GlobalMemoryStatusEx(&m))ram=m.ullTotalPhys;
+#else
+ size_t n=sizeof(ram);sysctlbyname("hw.memsize",&ram,&n,nullptr,0);
+#endif
+ const uint64_t ceiling=uint64_t(sizeof(void*)==4?64:1024)*MiB;
+ return int(std::min(ceiling,std::max(uint64_t(20)*MiB,ram/16)));
+}
+static int wireLimit(){return localMediaLimit()+65536;}
 struct LiveState{
  std::mutex mu;std::thread worker;std::atomic<bool> stop{false};
- std::atomic<int> status{0};bool paused=false;std::deque<B> outgoing,incoming,seen;
+ std::atomic<int> status{0},peerMedia{0};bool paused=false;std::deque<B> outgoing,incoming,seen;
  ~LiveState(){stop=true;if(worker.joinable())worker.join();}
 } L;
 static bool liveAlive(Deadline d){return !L.stop&&Clock::now()<d;}
 static bool liveReady(Sock s,bool wr,Deadline d){while(liveAlive(d)){fd_set f;FD_ZERO(&f);FD_SET(s,&f);timeval t{0,100000};int n=select((int)(s+1),wr?nullptr:&f,wr?&f:nullptr,nullptr,&t);if(n>0)return true;if(n<0)return false;}return false;}
-static bool liveTransfer(Sock s,uint8_t* p,int n,bool wr,Deadline d){while(n>0&&liveReady(s,wr,d)){int k=wr?send(s,(const char*)p,n,0):recv(s,(char*)p,n,0);if(k<=0)return false;p+=k;n-=k;}return n==0;}
-static bool liveRawSend(Sock s,B b,Deadline d){return liveTransfer(s,b.data(),(int)b.size(),true,d);}
+static bool liveTransfer(Sock s,uint8_t* p,int n,bool wr,Deadline d){while(n>0&&liveReady(s,wr,std::min(d,Clock::now()+10s))){int k=wr?send(s,(const char*)p,n,0):recv(s,(char*)p,n,0);if(k<=0)return false;p+=k;n-=k;}return n==0;}
+static bool liveRawSend(Sock s,const B& b,Deadline d){return liveTransfer(s,const_cast<uint8_t*>(b.data()),(int)b.size(),true,d);}
 static bool liveRawRecv(Sock s,B& b,int n,Deadline d){b.resize(n);return liveTransfer(s,b.data(),n,false,d);}
 static B liveKey(const B& key,const B& nonce,const char* label){return derive(key,nonce,label);}
 static bool liveSend(Sock s,const B& k,const B& p,Deadline d){
- if(k.size()!=32||p.empty()||p.size()>LIVE_CAP+32)return false;B enc(p.size()+32);
+ if(k.size()!=32||p.empty()||p.size()>wireLimit()+32)return false;B enc(p.size()+32);
  int n=ocp_crypto_box(1,k.data(),p.data(),(int)p.size(),enc.data(),(int)enc.size());if(n!=(int)enc.size())return false;
  uint32_t size=htonl(n);return liveRawSend(s,B((uint8_t*)&size,(uint8_t*)&size+4),d)&&liveRawSend(s,enc,d);
 }
-static bool liveRecv(Sock s,const B& k,B& p,Deadline d){
- B b;if(k.size()!=32||!liveRawRecv(s,b,4,d))return false;uint32_t n;memcpy(&n,b.data(),4);n=ntohl(n);if(n<=32||n>LIVE_CAP+64||!liveRawRecv(s,b,n,d))return false;
+static bool liveRecv(Sock s,const B& k,B& p,Deadline d,int maxPlain=0){
+ B b;if(k.size()!=32||!liveRawRecv(s,b,4,d))return false;uint32_t n;memcpy(&n,b.data(),4);n=ntohl(n);if(n<=32||n>uint32_t((maxPlain?maxPlain:wireLimit()+32)+32)||!liveRawRecv(s,b,n,d))return false;
  p.resize(n-32);return ocp_crypto_box(0,k.data(),b.data(),(int)b.size(),p.data(),(int)p.size())==(int)p.size();
 }
 static B seqFrame(uint8_t kind,uint64_t seq,const B& data={}){B p{kind};for(int i=7;i>=0;--i)p.push_back(uint8_t(seq>>(i*8)));return cat(p,data);}
@@ -239,25 +252,29 @@ static bool seqOK(const B& p,uint8_t kind,uint64_t seq){if(p.size()<9)return fal
 static B nextLive(){std::lock_guard<std::mutex> g(L.mu);return L.paused||L.outgoing.empty()?B{}:L.outgoing.front();}
 static void ackLive(const B& b){if(b.empty())return;std::lock_guard<std::mutex> g(L.mu);if(!L.outgoing.empty()&&L.outgoing.front()==b)L.outgoing.pop_front();}
 static bool acceptLive(const B& p){
- if(p.empty())return true;if(p.size()<=16||p.size()>LIVE_CAP+16)return false;
+ if(p.empty())return true;if(p.size()<=16||p.size()>wireLimit()+16)return false;
  B id(p.begin(),p.begin()+16);std::lock_guard<std::mutex> g(L.mu);
  if(L.paused)return true;
  for(const auto& x:L.seen)if(equal(x,id))return true;
- size_t used=0;for(const auto& b:L.incoming)used+=b.size();if(L.incoming.size()>=LIVE_QUEUE||used+p.size()>64*1024*1024)return false; // retry rather than silently discard
+ size_t used=0;for(const auto& b:L.incoming)used+=b.size();if(L.incoming.size()>=LIVE_QUEUE||used+p.size()>size_t(std::max(64*MiB,wireLimit()+16)))return false; // retry rather than silently discard
  L.seen.push_back(id);if(L.seen.size()>256)L.seen.pop_front();L.incoming.emplace_back(p.begin()+16,p.end());return true;
 }
 static bool liveSession(Sock s,bool host,const B& trust){
+ L.peerMedia=0;
  int one=1;setsockopt(s,IPPROTO_TCP,TCP_NODELAY,(const char*)&one,sizeof(one));
  Deadline hello=Clock::now()+5s;B own(32),peer;
  if(!ocp_crypto_random(own.data(),32)||!liveRawSend(s,own,hello)||!liveRawRecv(s,peer,32,hello))return false;
  B nonce=hash(host?cat(own,peer):cat(peer,own)),hk=liveKey(trust,nonce,"live-v2-host"),ck=liveKey(trust,nonce,"live-v2-client"),p;
  if(nonce.size()!=32||hk.size()!=32||ck.size()!=32)return false;
  // Mutual encrypted proof before accepting or sending clipboard data.
- if(host){if(!liveRecv(s,ck,p,hello)||!equal(p,literal("client-proof-v2"))||!liveSend(s,hk,literal("host-proof-v2"),hello))return false;}
- else if(!liveSend(s,ck,literal("client-proof-v2"),hello)||!liveRecv(s,hk,p,hello)||!equal(p,literal("host-proof-v2")))return false;
+ auto proof=[&](const char* label){B b=literal(label);uint32_t cap=htonl(uint32_t(localMediaLimit()));auto q=reinterpret_cast<const uint8_t*>(&cap);b.insert(b.end(),q,q+4);return b;};
+ auto readProof=[&](const char* label){B prefix=literal(label);if(p.size()!=prefix.size()+4||!std::equal(prefix.begin(),prefix.end(),p.begin()))return false;uint32_t cap=0;memcpy(&cap,p.data()+prefix.size(),4);cap=ntohl(cap);if(cap<20u*MiB||cap>1024u*MiB)return false;L.peerMedia=int(cap);return true;};
+ if(host){if(!liveRecv(s,ck,p,hello,128)||!readProof("client-proof-v3")||!liveSend(s,hk,proof("host-proof-v3"),hello))return false;}
+ else if(!liveSend(s,ck,proof("client-proof-v3"),hello)||!liveRecv(s,hk,p,hello,128)||!readProof("host-proof-v3"))return false;
  L.status=2;
  for(uint64_t seq=1;!L.stop;seq++){
-  Deadline d=Clock::now()+5s;B out=nextLive();
+  Deadline d=Clock::now()+std::chrono::seconds(300);B out=nextLive();
+  if(out.size()>size_t(std::min(localMediaLimit(),L.peerMedia.load())+65536+16)){L.status=3;return false;}
   if(host){
    if(!liveSend(s,hk,seqFrame('H',seq,out),d)||!liveRecv(s,ck,p,d)||!seqOK(p,'C',seq)||!acceptLive(B(p.begin()+9,p.end())))return false;
    ackLive(out);if(!liveSend(s,hk,seqFrame('A',seq),d))return false;
@@ -337,13 +354,15 @@ static void liveClient(const B& key){
 }
 static void liveWorker(B record){if(!initNet()){L.status=3;return;}B key(record.begin()+1,record.end());if(record[0]==1){while(!L.stop){liveHost(key);if(!L.stop)std::this_thread::sleep_for(500ms);}}else liveClient(key);std::fill(key.begin(),key.end(),0);std::fill(record.begin(),record.end(),0);}
 }
-extern "C" void ocp_live_stop(){L.stop=true;if(L.worker.joinable())L.worker.join();{std::lock_guard<std::mutex> g(L.mu);L.outgoing.clear();L.incoming.clear();L.seen.clear();}L.status=0;L.stop=false;}
+extern "C" void ocp_live_stop(){L.stop=true;if(L.worker.joinable())L.worker.join();{std::lock_guard<std::mutex> g(L.mu);L.outgoing.clear();L.incoming.clear();L.seen.clear();}L.status=0;L.peerMedia=0;L.stop=false;}
 extern "C" int ocp_live_start(const uint8_t* p,int n){if(!p||n!=33||(p[0]!=1&&p[0]!=2))return 0;ocp_live_stop();L.status=1;L.worker=std::thread(liveWorker,B(p,p+n));return 1;}
 extern "C" int ocp_live_status(){return L.status;}
+extern "C" int ocp_live_media_limit(){int peer=L.peerMedia.load();return peer>0?std::min(localMediaLimit(),peer):localMediaLimit();}
+extern "C" int ocp_live_receive_limit(){return localMediaLimit();}
 extern "C" void ocp_live_pause(int pause){std::lock_guard<std::mutex> g(L.mu);L.paused=pause!=0;if(L.paused){L.outgoing.clear();L.incoming.clear();}}
 extern "C" int ocp_live_offer(const uint8_t* p,int n){
- if(!p||n<=0||n>LIVE_CAP||L.status==0)return 0;B msg(16);if(!ocp_crypto_random(msg.data(),16))return 0;msg.insert(msg.end(),p,p+n);
- std::lock_guard<std::mutex> g(L.mu);size_t used=0;for(const auto& b:L.outgoing)used+=b.size();if(L.paused||L.outgoing.size()>=LIVE_QUEUE||used+msg.size()>64*1024*1024)return 0;L.outgoing.push_back(std::move(msg));return 1;
+ if(!p||n<=0||n>ocp_live_media_limit()+65536||L.status==0||(L.status!=2&&n>20*MiB+65536))return 0;B msg(16);if(!ocp_crypto_random(msg.data(),16))return 0;msg.insert(msg.end(),p,p+n);
+ std::lock_guard<std::mutex> g(L.mu);size_t used=0;for(const auto& b:L.outgoing)used+=b.size();if(L.paused||L.outgoing.size()>=LIVE_QUEUE||used+msg.size()>size_t(std::max(64*MiB,wireLimit()+16)))return 0;L.outgoing.push_back(std::move(msg));return 1;
 }
 extern "C" int ocp_live_take(uint8_t* p,int n){
  std::lock_guard<std::mutex> g(L.mu);if(L.paused||L.incoming.empty())return 0;auto& b=L.incoming.front();if(!p)return (int)b.size();if(n<(int)b.size())return -1;int size=(int)b.size();memcpy(p,b.data(),size);L.incoming.pop_front();return size;
