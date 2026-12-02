@@ -74,6 +74,12 @@ Official stable downloads will appear here when released. Preview download and t
 
 macOS 13+: open the DMG, drag Open Clipboard Pro to Applications and launch. Intel and Apple Silicon share one universal file. The preview is ad-hoc signed, not notarized; if blocked, use Privacy & Security → Open Anyway only after verifying the source. Grant Accessibility only for direct paste. Do not run as root.
 
+### macOS: Accessibility permission after an update
+
+If macOS continues to request permission even though Open Clipboard Pro is enabled in Accessibility, the existing permission may refer to an older build (particularly with ad-hoc signing). Quit the app, open System Settings → Privacy & Security → Accessibility, select the old Open Clipboard Pro entry and remove it with the minus (−) button. Add the updated app using the plus (+) button, enable access, then relaunch it. Use the actual installed location (Applications or `~/Applications`). Simply toggling the old entry may not be enough. Repeat only if the issue recurs after an update. This does not delete clipboard history or app settings.
+
+Alternatively, quit the app and reset only its Accessibility permission with `tccutil reset Accessibility com.openclipboardpro.mac`, then grant the permission again in System Settings. No administrator command or security bypass is needed.
+
 Windows: download the correct EXE from the official Releases page when available, or use the installer below. No Electron or .NET is required. Windows 7 SP1 is an API target, not a verified legacy compatibility claim. Preview executables are not Authenticode signed.
 
 Install the official stable release with one command (no admin required). These installers reject preview builds; until the first stable release is published, they stop without installing.
