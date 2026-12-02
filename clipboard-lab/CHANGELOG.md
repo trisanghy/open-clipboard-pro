@@ -1,3 +1,7 @@
+# Expanded Windows release checks
+- Verify actual queue window count, reordering and removal in x86/x64 native UI smoke tests; capture queue screenshots.
+- Self-test writes and reloads an isolated encrypted backup file, including pin and favorite metadata. UI file-dialog and cross-account restore remain untested.
+
 # Windows parity: queue manager and encrypted history backup
 - View/reorder/remove queued items; add/next/clear available in context/tray menu. Cap queue at 200 snapshots.
 - Export/import same-account DPAPI encrypted history backup, merge duplicates and preserve pins/favorites. Reject unreadable archives and over-limit imports; notes and cross-platform sync remain separate.

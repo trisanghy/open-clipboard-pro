@@ -90,6 +90,29 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $editor 2
     Wait-For { (Editor-Window) -eq [IntPtr]::Zero } "save edited item $arch"
     Copy-Check $h $edited "edited clipboard payload $arch"
+    # Queue integration: add two distinct rows, reorder and remove one via native controls.
+    $list=[OCPTest]::GetDlgItem($h,101)
+    [void][OCPTest]::SendMessage($list,0x186,[IntPtr]0,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]115,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($list,0x186,[IntPtr]1,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]115,[IntPtr]::Zero)
+    Cmd $h 119
+    Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -ne [IntPtr]::Zero } "queue window $arch"
+    $q=[OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value)
+    $ql=[OCPTest]::GetDlgItem($q,800)
+    if([OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2){throw "Queue count mismatch $arch"}
+    [void][OCPTest]::SendMessage($ql,0x186,[IntPtr]1,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($q,0x111,[IntPtr]801,[IntPtr]::Zero)
+    $queueText=[System.Text.StringBuilder]::new(2048)
+    [void][OCPTest]::SendMessage($ql,0x189,[IntPtr]0,$queueText)
+    if(!$queueText.ToString().Contains($b)){throw "Queue reorder mismatch $arch"}
+    [void][OCPTest]::SendMessage($q,0x111,[IntPtr]803,[IntPtr]::Zero)
+    if([OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){throw "Queue removal mismatch $arch"}
+    Capture-Window $q "windows-queue-$arch"
+    Cmd $q 806
+    Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -eq [IntPtr]::Zero } "queue window close $arch"
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]117,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($list,0x186,[IntPtr]0,[IntPtr]::Zero)
     Capture-Window $h "windows-$arch"
     Cmd $h 113
     Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "floating note $arch"
@@ -116,7 +139,7 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $h 500
     Wait-For { $p.HasExited } "corrupt history clean exit $arch"
     if ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($historyFile)) -ne [Convert]::ToBase64String($broken)) { throw "Corrupt history overwritten $arch" }
-    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection"
+    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection, queue reorder/remove"
   } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
   }
