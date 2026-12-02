@@ -6,7 +6,7 @@ Rule: implement changes on both platforms, or document a temporary exception. No
 |---|---|---|
 | Text/image/file/rich clipboard capture | Implemented | Implemented |
 | Search and favorites | Implemented | Implemented |
-| Single click copy / double click paste | Implemented | Implemented; test pending |
+| Configurable single click copy or direct paste / double click paste | Implemented; test pending | Implemented; test pending |
 | Hover pin to top, persist pin | Implemented | Implemented; test pending |
 | Edit text clipboard item | Implemented | Implemented; text only, test pending |
 | Floating editable notes with colors | Implemented | Implemented: DPAPI persistence, restore, colors, PNG/DIB preview, note manager; test pending |

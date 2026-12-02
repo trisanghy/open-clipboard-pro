@@ -1,3 +1,8 @@
+# Configurable single-click direct paste (macOS + Windows)
+- Opt-in one-click direct paste, persisted per platform; default remains single click copy / double click paste. macOS General settings and Windows tray / toolbar menu expose the toggle.
+- macOS modifier clicks do not trigger a copy or paste; Windows suppresses the duplicate double-click paste notification in one-click mode. Existing pin and context menu actions remain separate.
+- Test on both platforms with a real text editor, both modes, double click, restart persistence, and missing paste permission/target. Native build and interactive evidence pending; no Stable release.
+
 # Resizable settings windows
 - macOS: replace fixed modal sheet with independent native resizable settings window, restore its size and position, keep close separate from app quit, allow flexible tab sizing and scroll privacy/data. Restore main window geometry instead of always centering.
 - Windows: make shortcut settings window resizable and stretch the key/action selectors and status area. Existing queue and floating notes are already resizable. CI pending.
