@@ -1,0 +1,62 @@
+name: Append macOS Terminal guide to existing Stable release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/append-stable-terminal-guide.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: stable-terminal-guide
+  cancel-in-progress: false
+jobs:
+  notes-only:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Append installation guide only and verify immutable assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          tag=v0.2.7
+          endpoint="repos/$GITHUB_REPOSITORY/releases/tags/$tag"
+          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"
+          gh api "$endpoint" > before.json
+          gh api "$ref" > ref-before.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name > latest-before.txt
+          jq -e --arg tag "$tag" '.tag_name==$tag and .draft==false and .prerelease==false' before.json >/dev/null
+          id=$(jq -r .id before.json)
+          cat > guide.md <<'GUIDE'
+          
+          <!-- mac-terminal-stable-guide-v1 -->
+          ## macOS — Install / update with Terminal · Cài đặt / cập nhật bằng Terminal
+          
+          Quit the old application, open Terminal and paste this command. It always downloads the latest Stable release, verifies its SHA-256 and signature, installs and opens the app. No admin rights required for writable application folders.
+          
+          Thoát ứng dụng cũ, mở Terminal, dán lệnh rồi nhấn Enter. Luôn lấy Stable mới nhất, kiểm tra SHA-256/chữ ký, cài và mở ứng dụng.
+          
+          ```bash
+          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
+          ```
+          
+          macOS privacy permissions (Accessibility, Input Monitoring, etc.) require user approval in System Settings. If Gatekeeper blocks launch, verify the source and use the system's Open Anyway option when appropriate; never disable system-wide protection.
+          GUIDE
+          if jq -e '(.body // "") | contains("<!-- mac-terminal-stable-guide-v1 -->")' before.json >/dev/null; then
+            echo 'Guide already present.'
+          else
+            jq --rawfile guide guide.md '{body: ((.body // "") + "\n" + $guide)}' before.json > payload.json
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" --input payload.json > response.json
+          fi
+          gh api "$endpoint" > after.json
+          gh api "$ref" > ref-after.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name > latest-after.txt
+          diff -u ref-before.json ref-after.json
+          diff -u latest-before.txt latest-after.txt
+          for stage in before after; do
+            jq -S '{id,tag_name,target_commitish,draft,prerelease,name,assets:[.assets[]|{id,name,size,digest}]}' "$stage.json" > "$stage.check"
+          done
+          diff -u before.check after.check
+          jq -e '(.body // "") | contains("<!-- mac-terminal-stable-guide-v1 -->")' after.json >/dev/null
+          echo "Verified notes-only update of $tag; assets, tag and Latest unchanged."
