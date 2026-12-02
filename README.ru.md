@@ -17,7 +17,7 @@
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
-> Разрабатывается кандидат v0.2.7. Основной интерфейс доступен на восьми языках; отдельные диалоги и динамические сообщения остаются на английском. Стабильный выпуск требует проверки обеих ОС.
+> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)** — Выпущена стабильная версия v0.2.7. Восемь основных языков, некоторые сообщения остаются на английском. CI обеих платформ пройдены; нужны проверки Word/Craft и LAN на реальных устройствах.
 
 ## Кроссплатформенная синхронизация
 
@@ -52,13 +52,14 @@
 
 ## Загрузки
 
-Latest matching verified CI: `e9f3047`. New source pending verification; [CI](https://github.com/trisanghy/open-clipboard-pro/actions).
-
-Официальные загрузки появятся на странице релизов. Ссылки на тестовые сборки и временный запуск не публикуются в README.
+`6c4a8aa` · [macOS CI PASS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46831975731) · [Windows CI PASS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46831975746) · [Stable v0.2.7](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)
 
 | Система | Загрузка |
 |---|---|
-| macOS 13+ / Windows x64 / x86 | [Официальные релизы](https://github.com/trisanghy/open-clipboard-pro/releases) |
+| macOS 13+ Universal | [DMG](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-universal.dmg) · [SHA-256](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-universal.dmg.sha256) |
+| Windows x64 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-x86_64.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-x86_64-portable.zip) |
+| Windows x86 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-i686.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-i686-portable.zip) |
+| Windows SHA-256 | [SHA256SUMS.txt](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/SHA256SUMS.txt) |
 
 ## Установка и обновление
 
@@ -96,11 +97,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Снимки экрана и тесты
 
-Verified CI screenshots: macOS `e9f3047`, Windows x64 `e77c7e1` (different builds; latest source not yet verified).
+Stable v0.2.7 — CI screenshots: macOS and Windows x64, source `6c4a8aa`. [Release](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/macos-screenshot.png" width="320" alt="macOS CI 6c4a8aa"> | <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/windows-x86_64.png" width="320" alt="Windows x64 CI 6c4a8aa"> |
 
 [Test checklist](docs/TESTING.md)
 

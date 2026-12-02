@@ -17,7 +17,7 @@ Open Clipboard Pro kết hợp lịch sử clipboard thông minh với đồng b
 
 <p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> Bản ứng viên v0.2.7 đang phát triển. Có 8 ngôn ngữ giao diện chính, mặc định tiếng Việt; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. Stable cần hoàn tất kiểm thử hai nền tảng.
+> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)** — Đã phát hành v0.2.7 Stable. Giao diện chính 8 ngôn ngữ; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. CI hai nền tảng đã đạt; vẫn cần kiểm thử Word/Craft và đồng bộ LAN trên thiết bị thật.
 
 ## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
@@ -68,13 +68,14 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 
 ## Tải xuống
 
-Mốc CI cả hai nền tảng đã đạt gần nhất được xác minh: `e9f3047`. Các sửa đổi sau mốc này đang được kiểm thử. Bộ tải và SHA-256 xuất hiện trên Releases khi cả hai CI đạt.
-
-Bộ tải chính thức sẽ xuất hiện tại trang Release sau khi phát hành. README công khai không chứa lệnh chạy tạm hay link tải bản kiểm thử.
+`6c4a8aa` · [macOS CI PASS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46831975731) · [Windows CI PASS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46831975746) · [Stable v0.2.7](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)
 
 | Hệ điều hành | Tải xuống |
 |---|---|
-| macOS 13+ / Windows x64 / x86 | [Release chính thức](https://github.com/trisanghy/open-clipboard-pro/releases) |
+| macOS 13+ Universal | [DMG](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-universal.dmg) · [SHA-256](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-universal.dmg.sha256) |
+| Windows x64 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-x86_64.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-x86_64-portable.zip) |
+| Windows x86 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-i686.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-i686-portable.zip) |
+| Windows SHA-256 | [SHA256SUMS.txt](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/SHA256SUMS.txt) |
 
 ## Cài đặt và cập nhật
 
@@ -122,11 +123,11 @@ Bản hiện tại bật mặc định âm sao chép, âm phím tắt dán (⌘V
 
 ## Ảnh chụp và kết quả kiểm thử
 
-Ảnh chụp cửa sổ thật từ các bản CI đã đạt: macOS `e9f3047` (46822427617), Windows x64 `e77c7e1` (46824110964). Hai ảnh khác phiên bản; chưa phải ảnh của mã nguồn mới nhất. Kiểm thử tương tác toàn diện vẫn chưa hoàn tất.
+Stable v0.2.7 — CI screenshots: macOS and Windows x64, source `6c4a8aa`. [Release](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/bc258337dbb8429d9642d931756fd9689a90787b/macos/screenshot.png" width="320" alt="macOS CI e9f3047"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/cf4f6f7da74965bbada671e915e8f5a86d2e87f6/windows/windows-x86_64.png" width="320" alt="Windows x64 CI e77c7e1"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/macos-screenshot.png" width="320" alt="macOS CI 6c4a8aa"> | <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/windows-x86_64.png" width="320" alt="Windows x64 CI 6c4a8aa"> |
 
 [Danh sách kiểm thử](docs/TESTING.md)
 
