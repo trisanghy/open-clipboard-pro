@@ -1,3 +1,8 @@
+# Windows parity: queue manager and encrypted history backup
+- View/reorder/remove queued items; add/next/clear available in context/tray menu. Cap queue at 200 snapshots.
+- Export/import same-account DPAPI encrypted history backup, merge duplicates and preserve pins/favorites. Reject unreadable archives and over-limit imports; notes and cross-platform sync remain separate.
+- Both previous builds at 22b7fc4 passed CI. New changes await verification.
+
 # Clipboard contention audit
 - Windows x64 reached edited-copy assertion after pin succeeded; x86 passed. Add bounded retry for clipboard ownership, preallocate formats before clearing, report failures, and synchronize copy commands in CI to avoid competing reads.
 - Re-run both architectures; no release until evidence passes.

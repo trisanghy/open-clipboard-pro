@@ -1,2 +1,4 @@
 # Windows native preview v0.2.6
 Native Win32 x86/x64. Windows 7 SP1 API target, actual legacy verification pending. No Electron/.NET. Text/image/file/rich capture, search, favorites, single-click copy, double-click paste, hover pin-to-top, text editing, floating editable text window, Vietnamese/English and light/dark/AMOLED. DPAPI history with backward-compatible pin metadata. 23 configurable shortcuts with picker/recording and in-memory queue actions are now in source. Floating notes now have DPAPI storage, six colors, position, visibility, topmost and restore. Queue view, backup/sync and Mac display options still pending. Source implementation is not proof of interactive behavior.
+
+Queue manager now supports viewing, reordering and removing queued snapshots. History backup/import uses a DPAPI-protected .ocp file for the same Windows account; not interchangeable with Mac JSON, and does not include notes. New changes await CI.
