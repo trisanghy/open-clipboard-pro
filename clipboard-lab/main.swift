@@ -365,6 +365,15 @@ enum ClipboardSound {
         return data
     }
 }
+struct SavedPasteQueue: Codable, Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    var items: [UUID]
+}
+struct PasteQueueState: Codable {
+    var pending: [UUID]
+    var saved: [SavedPasteQueue]
+}
 final class Store: ObservableObject {
     @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); if !soundEnabled { activeSounds.values.forEach { $0.stop() }; activeSounds.removeAll() }; controller?.configurePasteMonitor() } }
     @Published var soundTheme = UserDefaults.standard.string(forKey:"soundTheme") ?? "Minimal" { didSet { defaults.set(soundTheme,forKey:"soundTheme") } }
@@ -862,7 +871,68 @@ final class Store: ObservableObject {
     }
     private(set) var historyRevision: UInt64 = 0
     @Published var clips: [Clip] = [] { didSet { historyRevision &+= 1 } }
-    @Published var queue: [UUID] = []
+    @Published private(set) var queue: [UUID] = [] { didSet { saveQueues(); if queue.isEmpty { queuePasteMode = false } } }
+    @Published private(set) var savedQueues: [SavedPasteQueue] = [] { didSet { saveQueues() } }
+    @Published var queuePasteMode = false { didSet { if oldValue != queuePasteMode { controller?.configureQueuePasteTap() } } }
+    @Published private(set) var queuePastePending = false
+    private var queuesReadable = true
+    private var loadingQueues = false
+    private var queuesURL: URL { dir.appendingPathComponent("paste-queues.json") }
+    private var protectedQueueIDs: Set<UUID> { Set(queue + savedQueues.flatMap(\.items)) }
+    func loadQueues() {
+        guard FileManager.default.fileExists(atPath: queuesURL.path) else { return }
+        loadingQueues = true; defer { loadingQueues = false }
+        do {
+            let state = try JSONDecoder().decode(PasteQueueState.self, from: Data(contentsOf: queuesURL))
+            queue = Self.uniqueQueue(state.pending)
+            savedQueues = state.saved.map { SavedPasteQueue(id:$0.id, name:$0.name, items:Self.uniqueQueue($0.items)) }
+            if historyReadable { reconcileQueues() }
+        } catch { queuesReadable = false; self.error = "Original queue file retained: \(error.localizedDescription)" }
+    }
+    func saveQueues() {
+        guard queuesReadable, !loadingQueues else { return }
+        do {
+            try JSONEncoder().encode(PasteQueueState(pending:queue,saved:savedQueues)).write(to:queuesURL,options:.atomic)
+            try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:queuesURL.path)
+        } catch { self.error = "Queue save failed: \(error.localizedDescription)" }
+    }
+    static func uniqueQueue(_ ids:[UUID]) -> [UUID] { var seen = Set<UUID>(); return ids.filter { seen.insert($0).inserted } }
+    func reconcileQueues() {
+        guard historyReadable else { return }
+        let valid = Set(clips.map(\.id))
+        let pending = queue.filter { valid.contains($0) }
+        if pending != queue { queue = pending }
+        let saved = savedQueues.map { SavedPasteQueue(id:$0.id,name:$0.name,items:$0.items.filter{valid.contains($0)}) }
+        if saved != savedQueues { savedQueues = saved }
+    }
+    func removeFromQueue(_ ids:Set<UUID>) { guard !queuePastePending else{return};queue.removeAll{ids.contains($0)} }
+    func clearQueue() { guard !queuePastePending else{return};queue = [] }
+    func moveQueue(from:IndexSet,to:Int) { guard !queuePastePending else{return};queue.move(fromOffsets:from,toOffset:to) }
+    func saveQueueSet(_ name:String) {
+        let name = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,!queue.isEmpty,!queuePastePending else{return}
+        flush()
+        if let i = savedQueues.firstIndex(where:{$0.name == name}) { savedQueues[i].items = queue }
+        else { savedQueues.append(SavedPasteQueue(id:UUID(),name:name,items:queue)) }
+    }
+    func restoreQueueSet(_ id:UUID) {
+        guard !queuePastePending,let set = savedQueues.first(where:{$0.id == id}) else{return}
+        queuePasteMode = false;queue = set.items;reconcileQueues()
+    }
+    func renameQueueSet(_ id:UUID,_ name:String) {
+        let name = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,let i=savedQueues.firstIndex(where:{$0.id==id}),!savedQueues.contains(where:{$0.id != id && $0.name == name}) else{return}
+        savedQueues[i].name = name
+    }
+    func deleteQueueSet(_ id:UUID) { savedQueues.removeAll{$0.id==id} }
+    func prepareQueuePaste() -> UUID? {
+        guard !queuePastePending else{return nil}
+        reconcileQueues()
+        guard let id=queue.first,let clip=clips.first(where:{$0.id==id}),copy(clip,feedback:false) else{return nil}
+        return id
+    }
+    func finishQueuePaste(_ id:UUID) { if queue.first == id { queue.removeFirst() } }
+
     @Published var paused = false {didSet{ocp_live_pause(paused ? 1:0)}}
     @Published var status = "Ready"
     @Published var error: String? = nil
@@ -921,7 +991,7 @@ final class Store: ObservableObject {
     init(directory: URL? = nil) {
         dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Open Clipboard Pro", isDirectory: true)
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted } } catch { historyReadable = false; self.error = "Original history retained; could not read local history: \(error.localizedDescription)" }
-        loadNotes(); rebuildIndex(); prune()
+        loadNotes(); rebuildIndex(); loadQueues(); prune()
         timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in self?.poll() }
         syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.sync() }
     }
@@ -953,7 +1023,7 @@ final class Store: ObservableObject {
         if let id = fingerprints[fp], let i = clips.firstIndex(where: { $0.id == id }) { c = clips.remove(at: i); c.date = Date(); c.updated = Date(); c.app = front?.localizedName ?? c.app; c.bundle = bundle }
         clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy); offerLive(c)
     }
-    func prune() { if limit > 0 { var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
+    func prune() { if limit > 0 { let queued = protectedQueueIDs; var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned || queued.contains(c.id) { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
     func save() {
         guard historyReadable else { return }
         pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL
@@ -981,8 +1051,14 @@ final class Store: ObservableObject {
         rebuildIndex(); save(); status = "Content saved"; return true
     }
     func rename(_ id: UUID, _ title: String) { if let i = clips.firstIndex(where: { $0.id == id }) { clips[i].title = title; clips[i].updated = Date(); save() } }
-    func delete(_ ids: Set<UUID>) { for c in clips where ids.contains(c.id) { tombstones[c.id] = Date(); fingerprints.removeValue(forKey: c.fingerprint) }; clips.removeAll { ids.contains($0.id) }; queue.removeAll { ids.contains($0) }; save() }
-    func addQueue(_ ids: [UUID]) { queue.append(contentsOf: ids); status = "Queue: \(queue.count)" }
+    func delete(_ ids: Set<UUID>) { for c in clips where ids.contains(c.id) { tombstones[c.id] = Date(); fingerprints.removeValue(forKey: c.fingerprint) }; clips.removeAll { ids.contains($0.id) }; reconcileQueues(); save() }
+    func addQueue(_ ids: [UUID]) {
+        guard !queuePastePending,historyReadable else{return}
+        let valid = Set(clips.map(\.id))
+        flush()
+        queue = Self.uniqueQueue(queue + ids.filter{valid.contains($0)})
+        status = "Queue: \(queue.count)"
+    }
     @discardableResult func copy(_ c: Clip, forcePlain: Bool = false, feedback: Bool = true) -> Bool {
         let pb = NSPasteboard.general; let usePlain = (plain || forcePlain) && !c.text.isEmpty && c.files.isEmpty && c.kind != "Image"
         pb.clearContents(); let ok: Bool
@@ -1025,7 +1101,16 @@ final class Store: ObservableObject {
         return ok
     }
     func paste(_ c: Clip, forcePlain: Bool = false) { if copy(c, forcePlain: forcePlain, feedback: false) { controller?.directPaste() } }
-    func next() { while let id = queue.first { if let c = clips.first(where: { $0.id == id }) { if copy(c, feedback: false) { queue.removeFirst(); controller?.directPaste() }; return }; queue.removeFirst() }; status = "Queue is empty" }
+    func next() {
+        guard !queuePastePending,let controller=controller else{return}
+        guard let id=prepareQueuePaste() else{if queue.isEmpty {status="Queue is empty"};return}
+        queuePastePending = true
+        controller.directPaste { [weak self] sent in
+            guard let self=self else{return}
+            self.queuePastePending=false
+            if sent { self.finishQueuePaste(id) }
+        }
+    }
     func exportArchive() { let panel = NSSavePanel(); panel.nameFieldStringValue = "OpenClipboard-backup.json"; panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { try JSONEncoder().encode(Archive(clips: clips, deleted: tombstones)).write(to: url, options: .atomic); status = "Backup exported" } catch { self.error = error.localizedDescription } } }
     func merge(_ a: Archive, favoritesOnly: Bool = false) {
         guard historyReadable else { return }
@@ -1037,7 +1122,7 @@ final class Store: ObservableObject {
             if lhs.favorite != rhs.favorite { return lhs.favorite }
             return lhs.date > rhs.date
         }
-        var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }.sorted { $0.date > $1.date }; rebuildIndex(); prune(); save()
+        var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }.sorted { $0.date > $1.date }; rebuildIndex(); reconcileQueues(); prune(); save()
     }
     func importArchive() { let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { merge(try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url))); status = "Backup imported" } catch { self.error = error.localizedDescription } } }
     func portableKey() {
@@ -1357,6 +1442,56 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { show() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; sender.orderOut(nil); return false }
+    private var queueTap: CFMachPort?
+    private var queueTapSource: CFRunLoopSource?
+    private var queuePasteKeyHeld = false
+    static let syntheticPasteMarker: Int64 = 0x4F435051
+    func configureQueuePasteTap() {
+        if let tap=queueTap { CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap) }
+        if let source=queueTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes) }
+        queueTap=nil;queueTapSource=nil;queuePasteKeyHeld=false
+        guard store.queuePasteMode else{return}
+        guard AXIsProcessTrusted(),!store.queue.isEmpty else{
+            store.queuePasteMode=false
+            store.status=store.local("Cần quyền Trợ năng và hàng đợi có mục.","Accessibility and a nonempty queue are required.")
+            return
+        }
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        guard let tap=CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,options:.defaultTap,eventsOfInterest:mask,callback:{_,type,event,info in
+            guard let info=info else{return Unmanaged.passUnretained(event)}
+            return Unmanaged<Controller>.fromOpaque(info).takeUnretainedValue().queuePasteEvent(type,event)
+        },userInfo:Unmanaged.passUnretained(self).toOpaque()) else {
+            store.queuePasteMode=false
+            store.status=store.local("Không bật được Cmd+V hàng đợi; kiểm tra quyền Giám sát đầu vào.","Could not enable queue Cmd+V; check Input Monitoring.")
+            return
+        }
+        queueTap=tap
+        let source=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,tap,0)
+        queueTapSource=source
+        CFRunLoopAddSource(CFRunLoopGetMain(),source,.commonModes)
+        CGEvent.tapEnable(tap:tap,enable:true)
+    }
+    private func queuePasteEvent(_ type:CGEventType,_ event:CGEvent)->Unmanaged<CGEvent>? {
+        let passthrough=Unmanaged.passUnretained(event)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            DispatchQueue.main.async { [weak self] in self?.store.queuePasteMode=false }
+            return passthrough
+        }
+        guard event.getIntegerValueField(.eventSourceUserData) != Self.syntheticPasteMarker,
+              event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_V) else{return passthrough}
+        if type == .keyUp { queuePasteKeyHeld=false;return passthrough }
+        guard type == .keyDown,store.queuePasteMode,!store.queuePastePending,
+              event.flags.intersection([.maskCommand,.maskControl,.maskAlternate,.maskShift]) == .maskCommand,
+              let front=NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else{return passthrough}
+        if queuePasteKeyHeld || event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {return nil}
+        queuePasteKeyHeld=true
+        guard let id=store.prepareQueuePaste() else{return nil}
+        // Forward the original Cmd+V once, with the next item already on the clipboard.
+        // No synthetic keystroke, no recursive queue advance.
+        DispatchQueue.main.async { [weak self] in self?.store.finishQueuePaste(id) }
+        return passthrough
+    }
     private var pasteMonitor: Any?
     private var localSelectMonitor: Any?
     private var ignoreManualPasteUntil = 0.0
@@ -1399,15 +1534,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let front=NSWorkspace.shared.frontmostApplication
         return front?.processIdentifier==ProcessInfo.processInfo.processIdentifier ? previous : front
     }
-    func directPaste() {
-        guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); return }
+    func directPaste(completion: ((Bool)->Void)? = nil) {
+        guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); completion?(false); return }
         let own = ProcessInfo.processInfo.processIdentifier; let target = pasteDestination()
-        guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; store.playCue(.copy); return }
+        guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; store.playCue(.copy); completion?(false); return }
         let expectedClipboard = NSPasteboard.general.changeCount
         window.orderOut(nil); target.activate(options: [.activateIgnoringOtherApps])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-            guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; self?.store.playCue(.copy); return }
-            let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); guard let down = down, let up = up else { self?.store.playCue(.copy); return }; self?.ignoreManualPasteUntil = ProcessInfo.processInfo.systemUptime + 0.45; down.flags = .maskCommand; up.flags = .maskCommand; down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); self?.store.status = "Paste sent"; self?.store.playCue(.direct)
+            guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; self?.store.playCue(.copy); completion?(false); return }
+            let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); guard let down = down, let up = up else { self?.store.playCue(.copy); completion?(false); return }; self?.ignoreManualPasteUntil = ProcessInfo.processInfo.systemUptime + 0.45; down.flags = .maskCommand; up.flags = .maskCommand; down.setIntegerValueField(.eventSourceUserData,value:Self.syntheticPasteMarker); up.setIntegerValueField(.eventSourceUserData,value:Self.syntheticPasteMarker); down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); self?.store.status = "Paste sent"; self?.store.playCue(.direct); completion?(true)
         }
     }
     func registerKeys() {
@@ -1447,7 +1582,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
     func handleKey(_ id: UInt32) { if id == 1 { toggle() } else if id == 2 { store.plain.toggle() } else if id == 3 { store.next() } else if (10...29).contains(id) { let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips; let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) } } }
-    func applicationWillTerminate(_ notification: Notification) { store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
+    func applicationWillTerminate(_ notification: Notification) { store.queuePasteMode=false;store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
 
@@ -1514,6 +1649,7 @@ struct MainView: View {
     @State private var showNotes = false
     @State private var editingClip: Clip?
     @State private var rename = false
+    @State private var renameID: UUID?
     @State private var label = ""
     @State private var confirm = false
     @State private var deleteIDs=Set<UUID>()
@@ -1614,12 +1750,13 @@ struct MainView: View {
                 action("clipboard", store.tr("Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
                 action("eye", store.tr("Preview")) { preview = current }.disabled(active == nil)
                 action("star", store.tr("Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
-                action("text.badge.plus", store.tr("Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil)
+                action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
                 action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
                 action("macwindow", store.tr("Open floating window")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
             }.padding(.horizontal, 12)
             Divider()
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
+            if tab == "Queue" { PasteQueueView(store:store) } else {
             HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().frame(width: 125) }.padding(8).background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 9)).padding(14)
             HStack(spacing: 8) {
                 Picker("", selection: $sortOrder) { ForEach(["Newest","Oldest","A–Z"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
@@ -1627,15 +1764,15 @@ struct MainView: View {
                 Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 14).padding(.bottom, 8)
             if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
-            if tab == "Queue" { HStack { Text("\(store.queue.count) queued • oldest selected first").font(.caption).foregroundStyle(.secondary); Spacer(); Button(store.tr("Paste next")) { store.next() }; Button(store.tr("Clear")) { store.queue.removeAll() } }.padding(.horizontal, 14).padding(.bottom, 8) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List { ForEach(visible) { c in
                 ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowBackground(selection.contains(c.id) ? accent.opacity(0.23) : Color.clear).contextMenu {
-                    Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
+                    Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.local("Đổi tên gợi nhớ","Rename clipping")) { renameID = c.id; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
             } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
+            }
             Divider()
-            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
+            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
         .background(Button("") { if !searchFocused { explicitlyDeselected=false;selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
@@ -1644,12 +1781,81 @@ struct MainView: View {
         .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
         .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
         .sheet(isPresented: $showNotes) { NoteListView(store: store) }
-        .sheet(isPresented: $rename) { VStack(alignment: .leading, spacing: 14) { Text(store.tr("Rename clipping")).font(.headline); TextField(store.tr("Label"), text: $label); HStack { Spacer(); Button(store.tr("Cancel")) { rename = false }; Button(store.tr("Save")) { if let c = current { store.rename(c.id, label) }; rename = false }.keyboardShortcut(.defaultAction) } }.padding(24).frame(width: 340) }
+        .sheet(isPresented: $rename) { VStack(alignment: .leading, spacing: 14) { Text(store.tr("Rename clipping")).font(.headline); TextField(store.tr("Label"), text: $label); HStack { Spacer(); Button(store.tr("Cancel")) { rename = false }; Button(store.tr("Save")) { if let id = renameID { store.rename(id, label.trimmingCharacters(in:.whitespacesAndNewlines)) }; renameID=nil;rename = false }.keyboardShortcut(.defaultAction) } }.padding(24).frame(width: 340) }
         .sheet(isPresented:$bulkDelete){BulkDeleteView(store:store,items:bulkItems,initial:selection)}
         .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {deleteIDs=[]}; Button(store.tr("Delete"), role: .destructive) { store.delete(deleteIDs);selection.subtract(deleteIDs);deleteIDs=[] } } message: { Text(store.language=="vi" ? "Xóa \(deleteIDs.count) mục khỏi lịch sử cục bộ. Mục đã ghim hoặc yêu thích cũng bị xóa nếu được chọn." : "Remove \(deleteIDs.count) items from local history, including selected pinned or favorite items.") }
         .alert(store.tr("Clear non-favorite history?"), isPresented: $clearHistory) { Button(store.tr("Cancel"), role: .cancel) {}; Button(store.tr("Clear"), role: .destructive) { store.delete(Set(store.clips.filter { !$0.favorite && !$0.isPinned }.map(\.id))) } }
         .alert("Open Clipboard Pro", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
         .onChange(of: tab) { _ in selection = []; selectionAnchor=nil;explicitlyDeselected=false }.onChange(of: search) { _ in selection = []; selectionAnchor=nil;explicitlyDeselected=false }.onChange(of: filter) { _ in selection = []; selectionAnchor=nil;explicitlyDeselected=false }
+    }
+}
+struct PasteQueueView: View {
+    @ObservedObject var store: Store
+    @State private var name = ""
+    @State private var naming = false
+    @State private var renameClip: UUID?
+    @State private var renameSet: UUID?
+    @State private var selectedSet: UUID?
+    @State private var confirmLoad = false
+    @State private var confirmClear = false
+    @State private var confirmDeleteSet = false
+    private var items: [Clip] {
+        let map=Dictionary(store.clips.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
+        return store.queue.compactMap{map[$0]}
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Text(store.local("Dán tuần tự","Sequential paste")).font(.headline)
+                Spacer()
+                Button(store.tr("Paste next")){store.next()}.disabled(store.queue.isEmpty || store.queuePastePending)
+                Button(store.tr("Clear")){confirmClear=true}.disabled(store.queue.isEmpty || store.queuePastePending)
+            }
+            Toggle(store.local("Cmd+V dán mục tiếp theo","Cmd+V pastes next item"),isOn:$store.queuePasteMode).disabled(store.queue.isEmpty)
+            Text(store.local("Chỉ bật khi cần; hết hàng đợi sẽ tự tắt. Kéo hàng để đổi thứ tự.","Enable only when needed; turns off when empty. Drag rows to reorder.")).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Picker(store.local("Bộ đã lưu","Saved sets"),selection:$selectedSet) {
+                    Text(store.local("Chọn bộ…","Choose set…")).tag(nil as UUID?)
+                    ForEach(store.savedQueues){set in Text(set.name+" ("+String(set.items.count)+")").tag(Optional(set.id))}
+                }.labelsHidden()
+                Button(store.local("Lưu bộ","Save set")){renameClip=nil;renameSet=nil;name="";naming=true}.disabled(store.queue.isEmpty || store.queuePastePending)
+                Menu {
+                    Button(store.local("Nạp bộ","Load set")){if store.queue.isEmpty {if let id=selectedSet{store.restoreQueueSet(id)}} else{confirmLoad=true}}
+                    Button(store.local("Đổi tên bộ","Rename set")){if let set=store.savedQueues.first(where:{$0.id==selectedSet}){renameClip=nil;renameSet=set.id;name=set.name;naming=true}}
+                    Button(store.local("Xóa bộ","Delete set"),role:.destructive){confirmDeleteSet=true}
+                } label:{Image(systemName:"ellipsis.circle")}.disabled(selectedSet==nil || store.queuePastePending)
+            }
+            if items.isEmpty {
+                VStack(spacing:8) { Spacer();Image(systemName:"list.number").font(.largeTitle).foregroundStyle(.secondary);Text(store.tr("Queue is empty"));Text(store.local("Chọn mục trong lịch sử rồi bấm Thêm vào hàng đợi.","Select history items and add them to the queue.")).font(.caption).foregroundStyle(.secondary);Spacer() }.frame(maxWidth:.infinity)
+            } else {
+                List {
+                    ForEach(items){clip in
+                        HStack(spacing:6){
+                            Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
+                            Text(String((store.queue.firstIndex(of:clip.id) ?? 0)+1)).monospacedDigit().foregroundStyle(.secondary)
+                            ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,kindLabel:store.tr(clip.kind),language:store.language)
+                            Button{renameClip=clip.id;renameSet=nil;name=clip.title;naming=true}label:{Image(systemName:"pencil")}.buttonStyle(.borderless).help(store.local("Đổi tên gợi nhớ","Rename clipping"))
+                            Button{store.removeFromQueue([clip.id])}label:{Image(systemName:"minus.circle")}.buttonStyle(.borderless).help(store.local("Chỉ bỏ khỏi hàng đợi","Remove from queue only"))
+                        }.disabled(store.queuePastePending)
+                    }.onMove{store.moveQueue(from:$0,to:$1)}
+                }.listStyle(.inset).scrollContentBackground(.hidden)
+            }
+        }.padding(.horizontal,14).padding(.vertical,8)
+        .sheet(isPresented:$naming){
+            VStack(alignment:.leading,spacing:12){
+                Text(renameClip != nil ? store.local("Tên gợi nhớ của mục","Clipping label") : store.local("Tên bộ hàng đợi","Queue set name")).font(.headline)
+                TextField(store.tr("Label"),text:$name)
+                HStack{Spacer();Button(store.tr("Cancel")){naming=false};Button(store.tr("Save")){
+                    if let id=renameClip {store.rename(id,name.trimmingCharacters(in:.whitespacesAndNewlines))}
+                    else if let id=renameSet{store.renameQueueSet(id,name)}
+                    else{store.saveQueueSet(name);selectedSet=store.savedQueues.first(where:{$0.name==name.trimmingCharacters(in:.whitespacesAndNewlines)})?.id}
+                    naming=false
+                }.keyboardShortcut(.defaultAction).disabled(renameClip==nil && name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+            }.padding(24).frame(width:340)
+        }
+        .alert(store.local("Thay hàng đợi hiện tại?","Replace the current queue?"),isPresented:$confirmLoad){Button(store.tr("Cancel"),role:.cancel){};Button(store.local("Nạp bộ","Load set")){if let id=selectedSet{store.restoreQueueSet(id)}}}
+        .alert(store.local("Xóa hàng đợi hiện tại?","Clear current queue?"),isPresented:$confirmClear){Button(store.tr("Cancel"),role:.cancel){};Button(store.tr("Clear"),role:.destructive){store.clearQueue()}}
+        .alert(store.local("Xóa bộ đã lưu?","Delete saved set?"),isPresented:$confirmDeleteSet){Button(store.tr("Cancel"),role:.cancel){};Button(store.tr("Delete"),role:.destructive){if let id=selectedSet{store.deleteQueueSet(id);selectedSet=nil}}}
     }
 }
 struct BulkDeleteView:View {
@@ -2319,6 +2525,26 @@ func runStorageSelfTest() throws {
     try verify(largeRTF.components(separatedBy:"\\pngblip").count==36,"one 70-item batch retains all 35 inline pictures")
     try verify(largeRTF.components(separatedBy:"hello ti").count==36 && largeBatch?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && largeBatch?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil && largeBatch?.formats[NSPasteboard.PasteboardType.string.rawValue] != nil,"one mixed batch exposes all rich and text representations")
     store.clips = [a,b]; store.rebuildIndex()
+    store.addQueue([a.id,b.id,a.id])
+    try verify(store.queue == [a.id,b.id], "queue unique ordered IDs")
+    store.moveQueue(from:IndexSet(integer:0),to:2)
+    try verify(store.queue == [b.id,a.id], "queue reorder")
+    store.saveQueueSet("Customer form")
+    let setID=store.savedQueues[0].id
+    store.finishQueuePaste(b.id)
+    try verify(store.queue == [a.id] && store.savedQueues[0].items == [b.id,a.id], "saved set unchanged by consumption")
+    store.removeFromQueue([a.id])
+    try verify(store.queue.isEmpty && store.clips.count==2, "remove queue only")
+    store.restoreQueueSet(setID)
+    store.renameQueueSet(setID,"Renamed form")
+    store.rename(a.id,"Customer name")
+    store.flush()
+    let queueReload=Store(directory:root)
+    defer {queueReload.timer?.invalidate();queueReload.syncTimer?.invalidate()}
+    try verify(queueReload.queue == [b.id,a.id] && queueReload.savedQueues.first?.name=="Renamed form" && !queueReload.queuePasteMode, "queue/set restore, mode safely off")
+    try verify(queueReload.clips.first(where:{$0.id==a.id})?.title=="Customer name", "clipping label persists")
+    queueReload.delete([b.id])
+    try verify(queueReload.queue == [a.id] && queueReload.savedQueues.first?.items == [a.id], "delete removes stale queue references")
     store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")
     try verify(!store.editText(a.id,"second"), "duplicate edit rejected")
     try verify(store.editText(a.id,"edited"), "edit")

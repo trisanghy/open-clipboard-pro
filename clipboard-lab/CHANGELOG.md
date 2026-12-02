@@ -1,3 +1,6 @@
+# macOS — reusable sequential paste queues
+- Add persistent ordered queue and named reusable queue sets, drag reordering, individual removal without deleting history, and clipping labels. Protect referenced history items from automatic pruning; explicit deletion removes references. Queue mode is opt-in per session and turns off when empty. Cmd+V forwards the original key event after staging the next item; direct-paste synthetic events are excluded. Direct queue paste consumes only after sending the command (target acceptance cannot be confirmed). Requires Accessibility and possibly Input Monitoring; native interaction tests pending. Add storage/reorder/restore regression tests. Stable unchanged.
+
 # macOS — quiet login startup
 - Detect login launch via the launch Apple event, with a fallback for eventless SMAppService launches. Do not open the main window or restore floating notes at login; keep clipboard capture, menu icon, hotkeys, sync and storage monitoring running. Manual opening and temporary preview launch still reveal the window. Add startup-policy regression assertions. Real macOS login/reboot verification pending.
 
