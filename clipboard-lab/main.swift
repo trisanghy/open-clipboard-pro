@@ -606,7 +606,7 @@ final class Store: ObservableObject {
         var c = Clip(items: result, app: front?.localizedName ?? "Unknown", bundle: bundle)
         let fp = c.fingerprint
         if let id = fingerprints[fp], let i = clips.firstIndex(where: { $0.id == id }) { c = clips.remove(at: i); c.date = Date(); c.updated = Date(); c.app = front?.localizedName ?? c.app; c.bundle = bundle }
-        clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy)
+        clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy); offerLive(c)
     }
     func prune() { if limit > 0 { var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
     func save() {
@@ -645,7 +645,7 @@ final class Store: ObservableObject {
             let objects = c.items.map { p -> NSPasteboardItem in let item = NSPasteboardItem(); for (type, data) in p.formats { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }; return item }
             ok = pb.writeObjects(objects)
         }
-        lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok && feedback { playCue(.copy) }; return ok
+        lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok && feedback { playCue(.copy); if !usePlain {offerLive(c)} else if let text=pb.string(forType:.string){let item=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(text.utf8)])],app:"Open Clipboard Pro",bundle:"");offerLive(item)} }; return ok
     }
     func paste(_ c: Clip, forcePlain: Bool = false) { if copy(c, forcePlain: forcePlain, feedback: false) { controller?.directPaste() } }
     func next() { while let id = queue.first { if let c = clips.first(where: { $0.id == id }) { if copy(c, feedback: false) { queue.removeFirst(); controller?.directPaste() }; return }; queue.removeFirst() }; status = "Queue is empty" }
@@ -666,6 +666,59 @@ final class Store: ObservableObject {
     func portableKey() {
         do { try PortableSync.createKey() } catch { self.error = error.localizedDescription }
     }
+    @Published private(set) var livePaired=false
+    @Published private(set) var liveStatus=0
+    @Published var liveNotice=""
+    private var liveTimer:Timer?
+    private var trustURL:URL {dir.appendingPathComponent("lan-trust-v2.dat")}
+    func startLive(){
+        guard let data=try? PortableSync.read(trustURL,max:33),data.count==33 else{return}
+        let ok=data.withUnsafeBytes{ocp_live_start($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
+        if ok != 0 {livePaired=true;ocp_live_pause(paused ? 1:0);startLiveTimer()}
+    }
+    func persistPairing(_ bytes:Data) throws {
+        guard bytes.count==33,bytes.first==1||bytes.first==2 else{throw CocoaError(.fileReadCorruptFile)}
+        // Create in a private directory, set permissions before atomic rename.
+        let temporary=dir.appendingPathComponent(".lan-"+UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:temporary)}
+        guard FileManager.default.createFile(atPath:temporary.path,contents:bytes,attributes:[.posixPermissions:0o600]) else{throw CocoaError(.fileWriteUnknown)}
+        if FileManager.default.fileExists(atPath:trustURL.path){_ = try FileManager.default.replaceItemAt(trustURL,withItemAt:temporary)}
+        else{try FileManager.default.moveItem(at:temporary,to:trustURL)}
+        startLive()
+    }
+    func forgetPairing(){
+        do{if FileManager.default.fileExists(atPath:trustURL.path){try FileManager.default.removeItem(at:trustURL)};ocp_live_stop();livePaired=false;liveStatus=0;liveTimer?.invalidate();liveTimer=nil;liveNotice=""}
+        catch{liveNotice=error.localizedDescription}
+    }
+    private func startLiveTimer(){
+        liveTimer?.invalidate();liveTimer=Timer.scheduledTimer(withTimeInterval:0.2,repeats:true){[weak self]_ in self?.liveTick()}
+    }
+    func offerLive(_ c:Clip){
+        guard livePaired,!paused,c.kind=="Text",!c.text.isEmpty,
+              let data=try? PortableSync.encode([c.text]),data.count<=1024*1024 else{return}
+        let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
+        if ok==0{liveNotice=language=="vi" ? "Hàng đợi LAN đầy hoặc kết nối chưa sẵn sàng.":"LAN queue full or link unavailable."}
+    }
+    func liveTick(){
+        let nstatus=Int(ocp_live_status());if liveStatus != nstatus {liveStatus=nstatus}
+        ocp_live_pause(paused ? 1:0)
+        guard livePaired,!paused,historyReadable else{return}
+        // Capture local clipboard changes first and never echo imported data.
+        poll()
+        let n=ocp_live_take(nil,0);guard n>0,n<=1024*1024 else{return}
+        var data=[UInt8](repeating:0,count:Int(n))
+        guard data.withUnsafeMutableBufferPointer({ocp_live_take($0.baseAddress,Int32($0.count))})==n,
+              let texts=try? PortableSync.decode(Data(data)),texts.count==1,let t=texts.first else{return}
+        let pb=NSPasteboard.general
+        // Do not overwrite another local copy that happened during processing.
+        guard pb.changeCount==lastChange else{return}
+        var c=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(t.utf8)])],app:"Open Clipboard LAN",bundle:"")
+        if let i=clips.firstIndex(where:{$0.kind=="Text" && $0.text==t}){c=clips.remove(at:i);c.date=Date();c.updated=Date()}
+        clips.insert(c,at:0);fingerprints[c.fingerprint]=c.id;prune();save()
+        pb.clearContents();let ok=pb.setString(t,forType:.string);lastChange=pb.changeCount
+        status=ok ? "LAN clipboard received":"LAN history received; clipboard write failed"
+    }
+    func stopLive(){liveTimer?.invalidate();liveTimer=nil;ocp_live_stop()}
     func mergeLANFavorites(_ texts:[String]) throws {
         guard historyReadable else {throw CocoaError(.fileWriteUnknown)}
         for t in texts {
@@ -795,7 +848,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button { button.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Open Clipboard Pro"); button.image?.isTemplate = true; button.target = self; button.action = #selector(statusClick); button.sendAction(on: [.leftMouseUp, .rightMouseUp]); button.toolTip = "Open Clipboard Pro" }
         updateMenuBarVisibility()
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); store.startLive(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -868,7 +921,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
     func handleKey(_ id: UInt32) { if id == 1 { toggle() } else if id == 2 { store.plain.toggle() } else if id == 3 { store.next() } else if (10...29).contains(id) { let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips; let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) } } }
-    func applicationWillTerminate(_ notification: Notification) { ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
+    func applicationWillTerminate(_ notification: Notification) { store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
 
@@ -1508,12 +1561,14 @@ struct LANPairView: View {
         let seconds=Int(ocp_lan_remaining()), message=read(ocp_lan_text), token=read(ocp_lan_code)
         if state != next {state=next};if remaining != seconds {remaining=seconds};if info != message {info=message};if code != token {code=token}
         if state==9 {
+            var trust=[UInt8](repeating:0,count:33)
+            let trusted=trust.withUnsafeMutableBufferPointer{ocp_lan_trust($0.baseAddress,Int32($0.count))}
             let n=ocp_lan_take(nil,0)
             guard n>=0 && n<=PortableSync.maxBytes else{return}
             var b=[UInt8](repeating:0,count:max(1,Int(n)))
             let got=b.withUnsafeMutableBufferPointer { ocp_lan_take($0.baseAddress,Int32($0.count)) }
             guard got==n else{return}
-            do { let texts = n==0 ? []:try PortableSync.decode(Data(b.prefix(Int(n)))); try store.mergeLANFavorites(texts); result=tr("Đã nhận \(texts.count) mục yêu thích. Phiên đã đóng.","Received \(texts.count) favorites. Session closed.") }
+            do { let texts = n==0 ? []:try PortableSync.decode(Data(b.prefix(Int(n)))); try store.mergeLANFavorites(texts); guard trusted==33 else{throw CocoaError(.fileReadCorruptFile)};try store.persistPairing(Data(trust)); result=tr("Đã ghép đôi. Tự kết nối và đồng bộ văn bản mới.","Paired. Auto reconnect and sync new text.") }
             catch {result=tr("Không nhập được dữ liệu.","Could not import data.")}
             state=0
         }
@@ -1521,10 +1576,11 @@ struct LANPairView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(tr("Ghép đôi qua Wi-Fi / LAN","Pair over Wi-Fi / LAN")).font(.headline)
-            Text(tr("Hai máy cùng mạng. Mỗi phiên tối đa 2 phút, 3 lần sai; chỉ trao đổi văn bản yêu thích (tối đa 4 MB). Không gửi lịch sử tự động.","Same network. 2-minute session, 3 failed attempts; favorite plain text only (up to 4 MB). No automatic history upload.")).font(.caption)
+            Text(tr("Ghép đôi một lần: 2 phút, 3 lần sai. Sau khi duyệt, hai máy tự kết nối và chia sẻ văn bản clipboard mới (tối đa 1 MB mỗi mục). Văn bản yêu thích cũ chỉ trao đổi lúc ghép đôi. Tạm dừng ghi nhận cũng tạm dừng chia sẻ.","Pair once: 2 minutes, 3 attempts. After approval, both devices reconnect and share new clipboard text (up to 1 MB per item). Existing favorites are exchanged only at pairing. Pausing capture pauses sharing.")).font(.caption)
+            if store.livePaired {Text(store.liveStatus==2 ? tr("Đã kết nối · Đồng bộ trực tiếp","Connected · Live sync") : store.liveStatus==3 ? tr("Không mở được cổng LAN","LAN port unavailable") : tr("Đã ghép đôi · Đang tự kết nối","Paired · Reconnecting")).foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Button(tr("Quên thiết bị","Forget device")){store.forgetPairing()};if !store.liveNotice.isEmpty{Text(store.liveNotice).font(.caption)}}
             HStack {
-                Button(tr("Cho phép ghép đôi","Allow pairing")) {start(true)}.disabled(![0,3,10].contains(state))
-                Button(tr("Quét thiết bị","Scan devices")) {result=""; _=ocp_lan_scan()}.disabled(![0,3,10].contains(state))
+                Button(tr("Cho phép ghép đôi","Allow pairing")) {start(true)}.disabled(store.livePaired || ![0,3,10].contains(state))
+                Button(tr("Quét thiết bị","Scan devices")) {result=""; _=ocp_lan_scan()}.disabled(store.livePaired || ![0,3,10].contains(state))
                 Button(tr("Hủy","Cancel")) {ocp_lan_stop(); state=0; result=""}
             }
             if [1,4,5,6,7,8].contains(state) { Text(tr("Thời gian còn lại: ","Time remaining: ")+String(format:"%02d:%02d",remaining/60,remaining%60)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
@@ -1532,7 +1588,7 @@ struct LANPairView: View {
                 ForEach(info.split(separator:"\n").map(String.init),id:\.self) { peer in Button(peer) {ip=peer;start(false)} }
                 if info.isEmpty {Text(tr("Không thấy thiết bị. Có thể nhập IP nội bộ bên dưới.","No devices found. Enter local IP below.")).font(.caption)}
             }
-            if [0,3,10].contains(state) { HStack { TextField(tr("IP nội bộ của máy kia","Peer local IP"),text:$ip);Button(tr("Kết nối","Connect")){start(false)}.disabled(ip.isEmpty) } }
+            if !store.livePaired && [0,3,10].contains(state) { HStack { TextField(tr("IP nội bộ của máy kia","Peer local IP"),text:$ip);Button(tr("Kết nối","Connect")){start(false)}.disabled(ip.isEmpty) } }
             if state==1 {Text(tr("Đang chờ máy kia quét và chọn thiết bị. Còn \(info) lượt kết nối.","Waiting for peer to scan and connect. \(info) connection attempts left."))}
             if state==2 {ProgressView(tr("Đang quét…","Scanning…"))}
             if state==4 || state==8 {ProgressView(tr("Đang kết nối / trao đổi…","Connecting / exchanging…"))}

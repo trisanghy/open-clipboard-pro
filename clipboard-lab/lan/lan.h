@@ -16,6 +16,14 @@ int ocp_lan_submit(const char*);
 int ocp_lan_approve(void);
 int ocp_lan_take(uint8_t*,int);
 void ocp_lan_stop(void);
+// A new, separate authenticated link after the user approves pairing.
+int ocp_lan_trust(uint8_t*,int);
+int ocp_live_start(const uint8_t*,int);
+void ocp_live_stop(void);
+int ocp_live_status(void);
+void ocp_live_pause(int);
+int ocp_live_offer(const uint8_t*,int);
+int ocp_live_take(uint8_t*,int);
 // Platform crypto bridge. ECDH public keys: 65-byte uncompressed P256.
 // Context is private ephemeral key. Returned shared secret: 32-byte big endian.
 void* ocp_crypto_generate(uint8_t*);

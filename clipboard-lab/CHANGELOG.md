@@ -1,3 +1,6 @@
+# Persistent LAN live sync (experimental)
+- One trusted peer, save a separate 256-bit secret after confirmed pairing. Mac stores in private user app directory with 0600 file permissions; Windows DPAPI. Automatically reconnect via authenticated IPv4 LAN discovery, fresh session nonces and mutual encrypted proof. New text only (1 MB encoded per item), bounded RAM queue of 16 items while disconnected, no old history broadcast beyond initial favorites exchange. Received text updates history and system clipboard without echo. Capture pause also pauses transfer; forget removes local credential. Both endpoints must forget/re-pair to revoke the pair completely. No cloud or internet sync, no images/files yet. LAN live transport and security not independently tested; CI pending.
+
 # macOS settings responsiveness
 - Render only the active settings pane; leaving LAN closes the pairing session as before. Prevent unchanged LAN timer state from triggering redraws. Avoid unnecessary shortcut re-registration when no key capture is active.
 - All five appearance/audio sliders use local drag values, save on release, and debounce keyboard adjustments. Keep native controls and visible live value labels.
