@@ -223,12 +223,12 @@ struct PinnedNote: Codable, Identifiable {
 // Original synthesized UI cues. No external sound files, downloads, or licensed samples.
 enum ClipboardCue: Int, CaseIterable { case copy, paste, direct, selectAll, cut }
 enum ClipboardSound {
-    static let themes = ["Minimal","Mechanical","Digital","Water","Bell","Wood","Glass","Bubble","Retro 8-bit","Soft Piano","Marimba","Crystal","Space","Zen","Typewriter","Camera","Rubber Pop","Cyber","Soft Chime","Bamboo"]
+    static let themes = ["Minimal","Mechanical","Digital","Water","Bell","Wood","Glass","Bubble","Retro 8-bit","Soft Piano","Marimba","Crystal","Space","Zen","Typewriter","Camera","Rubber Pop","Cyber","Soft Chime","Bamboo","Starship Console","Warp Jump","Hologram","Alien Signal","Neon Grid","Arcade Coin","Pixel Quest","Combo Bonus","Tiny Robot","Synth Bass","Mechanical Keyboard","Film Shutter","Clockwork","Magnetic Snap","Ceramic Tap","Paper Fold","Rain on Glass","Deep Ocean","Bamboo Forest","Firefly","Velvet Rhodes","Kalimba","Harp Glissando","Music Box","Temple Bowl","Steel Tongue Drum","Luxury Chime","Magic Spark","Cartoon Bounce","Jelly Pop"]
     static func wave(theme: Int, cue: ClipboardCue, volume: Double) -> Data {
         let t = min(themes.count-1, max(0, theme)), e = cue.rawValue
-        let rate = 22050, durations = [0.085,0.07,0.115,0.14,0.19,0.09,0.13,0.11,0.105,0.23,0.14,0.22,0.2,0.24,0.065,0.095,0.1,0.13,0.25,0.12]
+        let rate = 22050, durations = [0.085,0.07,0.115,0.14,0.19,0.09,0.13,0.11,0.105,0.23,0.14,0.22,0.2,0.24,0.065,0.095,0.1,0.13,0.25,0.12,0.160,0.220,0.180,0.190,0.130,0.130,0.190,0.200,0.140,0.160,0.075,0.120,0.120,0.085,0.140,0.100,0.200,0.230,0.170,0.190,0.230,0.200,0.240,0.240,0.250,0.220,0.220,0.190,0.170,0.100]
         let n = Int(durations[t] * Double(rate)), level = min(1,max(0,volume))
-        let base = [620.0,190.0,760.0,490.0,880.0,280.0,1100.0,340.0,520.0,440.0,540.0,1280.0,360.0,220.0,240.0,170.0,270.0,680.0,740.0,310.0][t]
+        let base = [620.0,190.0,760.0,490.0,880.0,280.0,1100.0,340.0,520.0,440.0,540.0,1280.0,360.0,220.0,240.0,170.0,270.0,680.0,740.0,310.0,720.0,310.0,880.0,440.0,560.0,990.0,520.0,660.0,290.0,115.0,210.0,180.0,260.0,150.0,980.0,190.0,830.0,190.0,390.0,1150.0,330.0,740.0,440.0,1040.0,290.0,490.0,780.0,900.0,280.0,360.0][t]
         let ratios = [1.0,1.25,1.5,1.8,0.78]
         var data = Data()
         func bytes(_ s: String) { data.append(contentsOf: s.utf8) }
@@ -236,6 +236,9 @@ enum ClipboardSound {
         func u32(_ v: UInt32) { u16(UInt16(truncatingIfNeeded:v)); u16(UInt16(truncatingIfNeeded:v >> 16)) }
         bytes("RIFF"); u32(UInt32(36+n*2)); bytes("WAVEfmt "); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate*2)); u16(2); u16(16); bytes("data"); u32(UInt32(n*2))
         var seed: UInt32 = 1234567
+        var prevNoise = 0.0
+        let pi = Double.pi
+        func pulse(_ u: Double, _ center: Double, _ width: Double) -> Double { let z = (u-center)/width; return exp(-z*z) }
         for i in 0..<n {
             let time = Double(i)/Double(rate), u = Double(i)/Double(n)
             let f = base * ratios[e], phase = 2*Double.pi*f*time
@@ -263,9 +266,46 @@ enum ClipboardSound {
             case 17: x = 0.70*sin(phase+0.55*sin(phase*2))*exp(-u*1.2)+0.16*sin(phase*1.5)
             case 18: x = 0.55*sin(phase)+0.24*sin(phase*1.25)+0.12*sin(phase*1.5)
             case 19: x = 0.73*sin(phase)*exp(-u*2)+0.18*sin(phase*2.8)*exp(-u*8)
+            case 20: x = 0.58*sin(phase+2.2*sin(phase*0.65))+0.24*sin(phase*2.4)*pulse(u,0.48,0.17)
+            case 21: x = 0.68*sin(phase*(0.45+1.4*u))+0.22*sin(phase*3.1)*pulse(u,0.72,0.16)
+            case 22: x = 0.48*sin(phase)*sin(phase*0.13)+0.38*sin(phase*1.503)*pulse(u,0.40,0.28)
+            case 23: x = 0.64*sin(phase+3.4*sin(phase*0.41))*(0.35+0.65*pulse(u,0.47,0.18))+0.18*sin(phase*2.9)
+            case 24: x = 0.45*sin(phase)+0.24*sin(phase*3)*exp(-u*4)+0.23*sin(phase*5)*pulse(u,0.31,0.12)
+            case 25: x = 0.55*sin(phase)+0.32*sin(phase*1.5)*pulse(u,0.55,0.26)
+            case 26: x = 0.52*sin(phase*(1+0.3*u))+0.25*sin(phase*3)*pulse(u,0.30,0.13)+0.15*sin(phase*4)*pulse(u,0.68,0.12)
+            case 27: x = 0.48*sin(phase)*pulse(u,0.17,0.18)+0.42*sin(phase*1.5)*pulse(u,0.52,0.20)+0.30*sin(phase*2)*pulse(u,0.78,0.13)
+            case 28: x = 0.65*sin(phase+2.0*sin(phase*1.3))+0.16*noise*pulse(u,0.15,0.09)
+            case 29: x = 0.64*sin(phase*(1.25-0.42*u))+0.24*sin(phase*2)*exp(-u*5)
+            case 30: x = 0.55*noise*pulse(u,0.09,0.065)+0.30*sin(phase)*exp(-u*10)+0.23*noise*pulse(u,0.42,0.075)
+            case 31: x = 0.50*noise*pulse(u,0.11,0.08)+0.38*noise*pulse(u,0.49,0.08)+0.18*sin(phase)*exp(-u*7)
+            case 32: x = 0.42*sin(phase*2.17)*pulse(u,0.12,0.10)+0.42*noise*pulse(u,0.34,0.06)+0.20*sin(phase*3.4)*pulse(u,0.58,0.10)
+            case 33: x = 0.72*sin(phase*(1.6-0.9*u))*exp(-u*4)+0.28*noise*pulse(u,0.08,0.045)
+            case 34: x = 0.48*sin(phase)*exp(-u*3)+0.30*sin(phase*2.71)*exp(-u*8)+0.13*sin(phase*4.12)*exp(-u*10)
+            case 35: x = 0.45*(noise-prevNoise)*pulse(u,0.22,0.14)+0.18*sin(phase)*pulse(u,0.55,0.13)
+            case 36: x = 0.55*sin(phase*(1-0.28*u))*pulse(u,0.12,0.16)+0.24*sin(phase*1.38)*pulse(u,0.62,0.11)+0.10*noise*exp(-u*4)
+            case 37: x = 0.65*sin(phase+1.8*sin(phase*0.29))*(0.55+0.45*sin(pi*u))+0.18*sin(phase*0.52)
+            case 38: x = 0.48*sin(phase)*exp(-u*3)+0.30*sin(phase*2.37)*exp(-u*8)+0.15*noise*pulse(u,0.08,0.04)
+            case 39: x = 0.46*sin(phase*(0.85+0.35*u))*pulse(u,0.35,0.25)+0.30*sin(phase*1.7)*pulse(u,0.65,0.16)
+            case 40: x = 0.66*sin(phase+0.65*exp(-u*4)*sin(phase*2))+0.19*sin(phase*2.003)*exp(-u*3)
+            case 41: x = 0.60*sin(phase)*exp(-u*2)+0.23*sin(phase*2.76)*exp(-u*7)+0.10*sin(phase*5.2)*exp(-u*12)
+            case 42: x = 0.46*sin(phase)*pulse(u,0.14,0.20)+0.36*sin(phase*1.25)*pulse(u,0.43,0.23)+0.30*sin(phase*1.67)*pulse(u,0.72,0.23)
+            case 43: x = 0.50*sin(phase)+0.23*sin(phase*2.01)*exp(-u*3)+0.19*sin(phase*1.5)*pulse(u,0.57,0.24)
+            case 44: x = 0.54*sin(phase)+0.26*sin(phase*1.58)*exp(-u*2)+0.15*sin(phase*2.34)*exp(-u*5)
+            case 45: x = 0.56*sin(phase)*exp(-u*1.5)+0.24*sin(phase*1.99)*exp(-u*4)+0.13*sin(phase*3.02)*exp(-u*8)
+            case 46: x = 0.47*sin(phase)+0.30*sin(phase*1.498)*pulse(u,0.35,0.28)+0.14*sin(phase*2.4)*exp(-u*4)
+            case 47: x = 0.45*sin(phase*(0.75+0.48*u))+0.26*sin(phase*2.63)*pulse(u,0.25,0.22)+0.18*noise*pulse(u,0.56,0.16)
+            case 48: x = 0.72*sin(phase*(1.55-0.8*u)+0.5*sin(phase*0.6))+0.15*sin(phase*2)*exp(-u*4)
+            case 49: x = 0.75*sin(phase*(1.3-0.7*u))*exp(-u*2)+0.18*noise*pulse(u,0.11,0.08)
             default: x = 0.86*sin(phase)+0.1*sin(phase*2)
             }
-            if e == 2 { x *= 0.72+0.28*cos(2*Double.pi*12*time) }
+            prevNoise = noise
+            if t >= 20 {
+                if e == 0 { x *= 0.64+0.36*exp(-u*5) }
+                else if e == 1 { x *= 0.72+0.28*sin(pi*u) }
+                else if e == 2 { x *= 0.40+0.55*pulse(u,0.57,0.15)+0.45*pulse(u,0.12,0.12) }
+                else if e == 3 { x = 0.76*x+0.18*sin(phase*1.5)*pulse(u,0.40,0.24) }
+                else { x = 0.72*x+0.23*noise*pulse(u,0.19,0.10) }
+            } else if e == 2 { x *= 0.72+0.28*cos(2*Double.pi*12*time) }
             let sample = Int16(max(-32767,min(32767,x*env*level*16000)))
             u16(UInt16(bitPattern:sample))
         }
@@ -399,6 +439,36 @@ final class Store: ObservableObject {
         "Cyber": "Cyber",
         "Soft Chime": "Chuông gió",
         "Bamboo": "Ống tre",
+        "Starship Console": "Bảng điều khiển tàu vũ trụ",
+        "Warp Jump": "Nhảy siêu không gian",
+        "Hologram": "Hologram",
+        "Alien Signal": "Tín hiệu ngoài hành tinh",
+        "Neon Grid": "Lưới neon",
+        "Arcade Coin": "Xu arcade",
+        "Pixel Quest": "Phiêu lưu pixel",
+        "Combo Bonus": "Thưởng combo",
+        "Tiny Robot": "Robot tí hon",
+        "Synth Bass": "Bass điện tử",
+        "Mechanical Keyboard": "Bàn phím cơ",
+        "Film Shutter": "Màn trập phim",
+        "Clockwork": "Bánh răng đồng hồ",
+        "Magnetic Snap": "Chốt nam châm",
+        "Ceramic Tap": "Gõ gốm",
+        "Paper Fold": "Gấp giấy",
+        "Rain on Glass": "Mưa trên kính",
+        "Deep Ocean": "Đại dương sâu",
+        "Bamboo Forest": "Rừng tre",
+        "Firefly": "Đom đóm",
+        "Velvet Rhodes": "Piano điện Rhodes",
+        "Kalimba": "Đàn ngón Kalimba",
+        "Harp Glissando": "Đàn hạc lướt",
+        "Music Box": "Hộp nhạc",
+        "Temple Bowl": "Chuông thiền",
+        "Steel Tongue Drum": "Trống thép",
+        "Luxury Chime": "Chuông sang trọng",
+        "Magic Spark": "Tia phép thuật",
+        "Cartoon Bounce": "Nảy hoạt hình",
+        "Jelly Pop": "Thạch bật nảy",
         "Notes": "Ghi chú",
         "Pin note": "Ghim lên đầu",
         "Unpin": "Bỏ ghim",
@@ -2119,16 +2189,19 @@ func runStorageSelfTest() throws {
     broken.flush()
     let remaining = try Data(contentsOf: corrupt)
     try verify(remaining == bytes, "corrupt history preserved")
+    try verify(ClipboardSound.themes.count == 50, "50 sound themes")
+    var uniqueWaves = Set<Data>()
     for theme in ClipboardSound.themes.indices {
         for cue in ClipboardCue.allCases {
             let wav = ClipboardSound.wave(theme:theme,cue:cue,volume:0.35)
             try verify(wav.count > 44 && String(data:wav.prefix(4),encoding:.ascii) == "RIFF", "sound wave header")
             try verify(NSSound(data:wav) != nil, "sound decode")
+            try verify(uniqueWaves.insert(wav).inserted, "distinct sound waveform")
             let silent = ClipboardSound.wave(theme:theme,cue:cue,volume:0)
             try verify(silent.dropFirst(44).allSatisfy { $0 == 0 }, "sound mute")
         }
     }
-    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 100 synthesized sound cues")
+    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 250 synthesized sound cues")
 }
 if CommandLine.arguments.contains("--self-test") {
     do { try runStorageSelfTest(); exit(0) }

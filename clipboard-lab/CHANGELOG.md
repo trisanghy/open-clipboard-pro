@@ -1,3 +1,6 @@
+# Expanded sound library — 50 themes, 250 cues
+- Add 30 original offline synthesized sound themes covering sci-fi, arcade, mechanical, ASMR, nature, instruments and playful effects. Each new theme has independent wave shaping and event-specific articulation for all five cues. Preserve old theme indices and saved choices. Vietnamese labels and English names on both platforms. Extend native self-tests to all 250 unique waveforms; listening and platform CI still required.
+
 # Cut sound and right-aligned row time
 - Add independent enabled-by-default Cut cue (Cmd+X / Ctrl+X), local and global shortcut observation, Listen and saved setting. Suppress the subsequent clipboard capture's copy sound for 600 ms after a cut cue to avoid double feedback. macOS history timestamps now sit in a trailing column above favorite/pin actions. Native interaction and audio testing pending.
 
