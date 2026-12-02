@@ -1,3 +1,6 @@
+# Multi-selection interaction fix
+- macOS uses explicit row selection with the modifiers captured from the original mouse event, stable range anchor, visible selection highlighting, Cmd+A and batch paste. Modified clicks never copy or paste; existing multi-selection is retained when clicking a selected row. Windows remembers Ctrl/Shift from mouse-down through mouse-up to avoid accidental copy/paste if a modifier is released early. Native interaction verification is still required.
+
 # Select All sound — macOS and Windows
 - Add a distinct fourth cue to all 20 sound themes (80 effects), with its own enabled-by-default preference and Listen button. Observe exact Cmd+A on macOS and Ctrl+A on Windows, inside or outside the app; never swallow shortcuts, retain keys or capture selected text. Ignore held-key repeats and injected Windows events. macOS global shortcuts require Accessibility and possibly Input Monitoring. Existing master mute is unchanged. Native self-tests cover synthesis of all 80 cues; audible interaction tests remain required.
 
