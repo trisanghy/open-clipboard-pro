@@ -164,6 +164,43 @@ enum BatchClipboard {
     enum NativeStep {
         case text(String)
         case picture(Data, NSPasteboard.PasteboardType)
+        case rich(Payload, Int, Int)
+    }
+    // Small, bounded rich batches for Word; never split an individual clip.
+    // Other editors use the native path because their rich import varies.
+    static func hybridSteps(_ clips:[Clip],failure:((String,String)->Void)?=nil)->[NativeStep]? {
+        guard nativeSteps(clips,failure:failure) != nil else{return nil}
+        let budget=4*1024*1024
+        var groups:[[Clip]]=[],group:[Clip]=[],total=0
+        for clip in clips {
+            let isImage=clip.files.isEmpty && clip.kind=="Image"
+            let size=isImage ? (clip.first(.png)?.count ?? clip.first(.tiff)?.count ?? clip.first(NSPasteboard.PasteboardType("public.jpeg"))?.count ?? 0) : (clip.files.isEmpty ? clip.text.utf8.count : clip.files.map(\.path).joined(separator:"\n").utf8.count)
+            if !group.isEmpty && (group.count>=8 || size>budget-total) {groups.append(group);group=[];total=0}
+            group.append(clip);total+=size
+            if total>=budget {groups.append(group);group=[];total=0}
+        }
+        if !group.isEmpty {groups.append(group)}
+        var steps:[NativeStep]=[]
+        for group in groups {
+            let pictures=group.filter{$0.files.isEmpty && $0.kind=="Image"}.count
+            if pictures==0 {steps.append(.text(group.map{$0.files.isEmpty ? $0.text : $0.files.map(\.path).joined(separator:"\n")}.joined(separator:"\n")+"\n"))}
+            else if group.count>1,let payload=compose(group,failure:failure),let rtf=payload.formats[NSPasteboard.PasteboardType.rtf.rawValue],rtf.count<=12*1024*1024 {
+                // Finish each rich chunk with a paragraph after its final image.
+                var terminated=rtf
+                terminated.removeLast()
+                terminated.append(contentsOf:"\\par\n}".utf8)
+                steps.append(.rich(Payload(formats:[NSPasteboard.PasteboardType.rtf.rawValue:terminated]),group.count,pictures))
+            } else {
+                for clip in group {
+                    if clip.files.isEmpty && clip.kind=="Image" {
+                        let types:[NSPasteboard.PasteboardType]=[.png,.tiff,NSPasteboard.PasteboardType("public.jpeg")]
+                        guard let type=types.first(where:{clip.first($0) != nil}),let data=clip.first(type) else{return nil}
+                        steps.append(.picture(data,type))
+                    } else {steps.append(.text((clip.files.isEmpty ? clip.text : clip.files.map(\.path).joined(separator:"\n"))+"\n"))}
+                }
+            }
+        }
+        return steps
     }
     // Native one-picture paste avoids Word dropping pictures when importing one huge rich document.
     // Validate the entire selection before sending any events; keep the visible order.
@@ -179,9 +216,7 @@ enum BatchClipboard {
                 guard bytes.count<=maxBytes-size else{return fail("Nhóm vượt 1.024 MiB.","Batch exceeds 1,024 MiB.")}
                 size+=bytes.count
                 flush()
-                if i>0 {steps.append(.text("\n"))}
                 steps.append(.picture(bytes,type))
-                if i+1<clips.count && !(clips[i+1].files.isEmpty && clips[i+1].kind=="Image") {steps.append(.text("\n"))}
             } else {
                 let value=c.files.isEmpty ? c.text : c.files.map(\.path).joined(separator:"\n")
                 guard !value.isEmpty else{return fail("Mục \(i+1) không đọc được.","Item \(i+1) is unreadable.")}
@@ -1048,7 +1083,9 @@ final class Store: ObservableObject {
                 error=local("Hãy mở tài liệu đích, gọi Clipboard bằng phím tắt rồi bấm Dán tất cả.","Open the destination document, summon Clipboard, then choose Paste all.")
                 return false
             }
-            guard let steps=BatchClipboard.nativeSteps(items,failure:{vi,en in self.error=self.local(vi,en)}) else{return false}
+            let word=target.bundleIdentifier?.lowercased()=="com.microsoft.word"
+            let failure:(String,String)->Void={vi,en in self.error=self.local(vi,en)}
+            guard let steps=word ? BatchClipboard.hybridSteps(items,failure:failure) : BatchClipboard.nativeSteps(items,failure:failure) else{return false}
             return controller.pasteNativeBatch(steps,to:target)
         }
         guard let payload=BatchClipboard.compose(items,failure:{vi,en in self.error=self.local(vi,en)}) else{return false}
@@ -1453,7 +1490,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !steps.isEmpty,!target.isTerminated else{return false}
         nativeBatchRunning=true
         nativeBatchLog=[]
-        let pictures=steps.reduce(0){ count,step in if case .picture = step {return count+1};return count }
+        let pictures=steps.reduce(0){ count,step in
+            switch step {case .picture:return count+1;case .rich(_,_,let n):return count+n;case .text:return count}
+        }
         batchTrace("build="+BuildInfo.label+" target="+(target.bundleIdentifier ?? "unknown")+" steps=\(steps.count) images=\(pictures)")
         let expected=NSPasteboard.general.changeCount
         window.orderOut(nil);target.activate(options:[.activateIgnoringOtherApps])
@@ -1479,19 +1518,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             stopNativeBatch(store.local("Đã gửi toàn bộ ảnh và chữ.","All image and text paste events sent."));store.playCue(.direct);return
         }
         let item=NSPasteboardItem()
-        var delay=0.7
+        var delay=0.45
         var detail=""
+        var pictureStep=false
         switch steps[index] {
         case .text(let value):
             guard item.setString(value,forType:.string) else{stopNativeBatch("Clipboard write failed");return}
             detail="text bytes=\(value.utf8.count)"
-            delay=min(4.0,1.0+Double(value.utf8.count)/400_000)
+            delay=min(2.5,0.45+Double(value.utf8.count)/500_000)
+        case .rich(let payload,let count,let pictures):
+            guard let data=payload.formats[NSPasteboard.PasteboardType.rtf.rawValue],item.setData(data,forType:.rtf) else{stopNativeBatch("Rich clipboard write failed");return}
+            detail="rich items=\(count) images=\(pictures) bytes=\(data.count)"
+            delay=min(5.0,0.7+Double(data.count)/2_000_000)
         case .picture(let bytes,let type):
             guard let image=NSImage(data:bytes),item.setData(bytes,forType:type) else{stopNativeBatch("Image clipboard write failed");return}
             // Native TIFF is a widely accepted Mac Word image clipboard representation.
             if type != .tiff,let tiff=image.tiffRepresentation { _=item.setData(tiff,forType:.tiff) }
             detail="image bytes=\(bytes.count) type=\(type.rawValue)"
-            delay=min(12.0,2.0+Double(bytes.count)/1_000_000)
+            pictureStep=true
+            delay=min(5.0,0.75+Double(bytes.count)/2_000_000)
         }
         pb.clearContents()
         guard pb.writeObjects([item]) else{store.lastChange=pb.changeCount;stopNativeBatch("Clipboard write failed");return}
@@ -1505,9 +1550,42 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         down.flags = .maskCommand;up.flags = .maskCommand
         down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap)
         store.status=store.local("Đang dán bước \(index+1)/\(steps.count)…","Pasting step \(index+1)/\(steps.count)…")
+        let advancePicture=pictureStep && index+1<steps.count
         DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
-            self?.sendNativeStep(steps,index:index+1,target:target,targetWindow:targetWindow,expected:nextExpected)
+            guard let self=self,self.nativeBatchRunning else{return}
+            if advancePicture {
+                // Move off the selected picture before pasting the next item.
+                // Never send navigation to another app/document or changed clipboard.
+                guard !target.isTerminated,NSWorkspace.shared.frontmostApplication?.processIdentifier==target.processIdentifier,NSPasteboard.general.changeCount==nextExpected else{
+                    self.stopNativeBatch("Batch stopped before image cursor advance");return
+                }
+                if let original=targetWindow {
+                    guard let current=self.focusedWindow(target),CFEqual(original,current) else{self.stopNativeBatch("Batch stopped: document changed");return}
+                }
+                guard self.postBatchKey(CGKeyCode(kVK_RightArrow)) else{self.stopNativeBatch("Could not advance after image");return}
+                self.batchTrace("advance after image: right arrow")
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.14){[weak self] in
+                    guard let self=self,self.nativeBatchRunning else{return}
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier==target.processIdentifier,NSPasteboard.general.changeCount==nextExpected else{self.stopNativeBatch("Batch stopped before paragraph");return}
+                    if let original=targetWindow {
+                        guard let current=self.focusedWindow(target),CFEqual(original,current) else{self.stopNativeBatch("Batch stopped: document changed");return}
+                    }
+                    guard self.postBatchKey(CGKeyCode(kVK_Return)) else{self.stopNativeBatch("Could not insert paragraph after image");return}
+                    self.batchTrace("advance after image: return")
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.18){[weak self] in
+                        self?.sendNativeStep(steps,index:index+1,target:target,targetWindow:targetWindow,expected:nextExpected)
+                    }
+                }
+            } else {
+                self.sendNativeStep(steps,index:index+1,target:target,targetWindow:targetWindow,expected:nextExpected)
+            }
         }
+    }
+    private func postBatchKey(_ key:CGKeyCode)->Bool {
+        let source=CGEventSource(stateID:.hidSystemState)
+        guard let down=CGEvent(keyboardEventSource:source,virtualKey:key,keyDown:true),
+              let up=CGEvent(keyboardEventSource:source,virtualKey:key,keyDown:false) else{return false}
+        down.flags=[];up.flags=[];down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap);return true
     }
     func directPaste() {
         guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); return }
@@ -2432,9 +2510,20 @@ func runStorageSelfTest() throws {
             try verify(bytes==batchPNG && type == .png,"native picture preserves original bytes");nativePictures+=1
         case .text(let value):
             if value==a.text {nativeText+=1}
+        case .rich: throw NSError(domain:"OpenClipboardSelfTest",code:1,userInfo:[NSLocalizedDescriptionKey:"unexpected rich native step"])
         }
     }
-    try verify(nativePictures==35 && nativeText==35,"70 selected mixed items retain all native pictures and text")
+    try verify(nativePictures==35 && nativeText==35 && native.count==70,"70 selected mixed items retain all native pictures and text without separator pastes")
+    let hybrid=BatchClipboard.hybridSteps(mixed70) ?? []
+    var hybridItems=0,hybridPictures=0
+    for step in hybrid {
+        if case .rich(let payload,let count,let pictures)=step {
+            hybridItems+=count;hybridPictures+=pictures
+            let doc=String(data:payload.formats[NSPasteboard.PasteboardType.rtf.rawValue] ?? Data(),encoding:.ascii) ?? ""
+            try verify(count<=8 && doc.components(separatedBy:"\\pngblip").count==pictures+1 && doc.hasSuffix("\\par\n}"),"bounded hybrid chunk retains pictures and ends in paragraph")
+        }
+    }
+    try verify(hybrid.count==9 && hybridItems==70 && hybridPictures==35,"70 mixed items in nine bounded Word chunks")
     store.clips = [a,b]; store.rebuildIndex()
     store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")
     try verify(!store.editText(a.id,"second"), "duplicate edit rejected")
