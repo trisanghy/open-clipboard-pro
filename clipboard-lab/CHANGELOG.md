@@ -1,3 +1,9 @@
+# Vietnamese default and paste sound hotfix
+- Keep Vietnamese as the fresh-install language on both platforms and preserve a valid saved choice; macOS also falls back to Vietnamese for unsupported language codes.
+- Enable manual paste sounds by default, with a one-time migration of the old paste-only setting (the master sound switch is unchanged). Later manual mute choices remain saved.
+- Separate copy/paste/direct-paste cue debounce so a rapid copy does not suppress paste; macOS retains playback independently for each cue. Windows retains its single audio channel.
+- macOS rechecks the shortcut observer on app activation and provides Accessibility/Input Monitoring guidance in sound settings. Windows retries failed observer installation. The cue indicates a shortcut, not confirmed paste completion; no key contents are stored. Native CI and audible device verification required.
+
 # v0.2.7 release candidate — multilingual core UI
 - Eight language choices on both platforms: Vietnamese, English, Simplified Chinese, Japanese, Korean, Russian, Spanish and French. Translate 134 common labels and controls; untranslated long/dynamic messages fall back to English. Windows persists language selection separately and migrates old preferences. No claim of full localization.
 - Includes multi-selection, batch text/image paste, smart search, 60 sound cues, wallpaper, storage footer and one-peer live LAN sync with configurable auto-send size. Deferred large files and multi-peer remain incomplete.

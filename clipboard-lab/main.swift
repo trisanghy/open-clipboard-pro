@@ -273,26 +273,35 @@ enum ClipboardSound {
     }
 }
 final class Store: ObservableObject {
-    @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); if !soundEnabled { activeSound?.stop() }; controller?.configurePasteMonitor() } }
+    @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); if !soundEnabled { activeSounds.values.forEach { $0.stop() }; activeSounds.removeAll() }; controller?.configurePasteMonitor() } }
     @Published var soundTheme = UserDefaults.standard.string(forKey:"soundTheme") ?? "Minimal" { didSet { defaults.set(soundTheme,forKey:"soundTheme") } }
     @Published var soundVolume = UserDefaults.standard.object(forKey:"soundVolume") as? Double ?? 0.35 { didSet { defaults.set(soundVolume,forKey:"soundVolume") } }
     @Published var soundCopy = UserDefaults.standard.object(forKey:"soundCopy") as? Bool ?? true { didSet { defaults.set(soundCopy,forKey:"soundCopy") } }
-    @Published var soundPaste = UserDefaults.standard.bool(forKey:"soundPaste") { didSet { defaults.set(soundPaste,forKey:"soundPaste"); controller?.configurePasteMonitor() } }
+    @Published var soundPaste = UserDefaults.standard.object(forKey:"soundPaste") as? Bool ?? true { didSet { defaults.set(soundPaste,forKey:"soundPaste"); controller?.configurePasteMonitor() } }
     @Published var soundDirect = UserDefaults.standard.object(forKey:"soundDirect") as? Bool ?? true { didSet { defaults.set(soundDirect,forKey:"soundDirect") } }
-    private var activeSound: NSSound?
-    private var lastSoundTime = 0.0
+    @Published var pasteMonitorNotice = ""
+    private var activeSounds: [ClipboardCue: NSSound] = [:]
+    private var lastSoundTimes: [ClipboardCue: Double] = [:]
+    static func migratePasteSoundDefaults(_ prefs: UserDefaults) {
+        // Previous releases defaulted to off. Apply the new default once; later choices persist.
+        guard !prefs.bool(forKey:"pasteSoundDefaultsV2") else { return }
+        prefs.set(true,forKey:"soundPaste")
+        prefs.set(true,forKey:"pasteSoundDefaultsV2")
+    }
     func playCue(_ cue: ClipboardCue, preview: Bool = false) {
         if !preview {
             guard soundEnabled, (cue == .copy ? soundCopy : cue == .paste ? soundPaste : soundDirect) else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            guard now-lastSoundTime > 0.065 else { return }
-            lastSoundTime = now
+            guard now-(lastSoundTimes[cue] ?? -1) > 0.065 else { return }
+            lastSoundTimes[cue] = now
         }
         let theme = ClipboardSound.themes.firstIndex(of:soundTheme) ?? 0
         let data = ClipboardSound.wave(theme:theme,cue:cue,volume:soundVolume)
-        activeSound?.stop()
-        activeSound = NSSound(data:data)
-        activeSound?.play()
+        activeSounds[cue]?.stop()
+        if let sound = NSSound(data:data) {
+            activeSounds[cue] = sound
+            sound.play()
+        }
     }
     @Published var notes: [PinnedNote] = []
     var notesURL: URL { dir.appendingPathComponent("notes.json") }
@@ -353,7 +362,7 @@ final class Store: ObservableObject {
             let pb = NSPasteboard.general; pb.clearContents(); let ok = pb.writeObjects([image]); lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok { playCue(.copy) }
         } else { copyTransformed(n.text) }
     }
-    @Published var language = UserDefaults.standard.string(forKey: "language") ?? "vi" { didSet { defaults.set(language, forKey: "language") } }
+    @Published var language = Store.initialLanguage(UserDefaults.standard.string(forKey: "language")) { didSet { defaults.set(language, forKey: "language") } }
     @Published var globalShortcuts = GlobalShortcut.load() { didSet { if let data = try? JSONEncoder().encode(globalShortcuts) { defaults.set(data, forKey: "globalShortcuts") } } }
     @Published var disabledShortcuts = Set(UserDefaults.standard.stringArray(forKey: "disabledShortcuts") ?? []) { didSet { defaults.set(Array(disabledShortcuts), forKey: "disabledShortcuts") } }
     var windowShortcutLabel: String { disabledShortcuts.contains("window") ? "—" : (globalShortcuts["window"]?.label ?? "⌃⌥V") }
@@ -527,6 +536,7 @@ final class Store: ObservableObject {
         "Open Clipboard Pro 0.2.0 • Native macOS • All features unlocked": "Open Clipboard Pro 0.2.0 • Native macOS • Mở toàn bộ tính năng"
     ]
     static let localeNames=[("vi","Tiếng Việt"),("en","English"),("zh-CN","简体中文"),("ja","日本語"),("ko","한국어"),("ru","Русский"),("es","Español"),("fr","Français")]
+    static func initialLanguage(_ saved: String?) -> String { localeNames.contains { $0.0 == saved } ? (saved ?? "vi") : "vi" }
     private static let extraLanguages=["zh-CN","ja","ko","ru","es","fr"]
     private static let localizedCore:[String:[String]]=[
         "All": ["全部","すべて","전체","Все","Todos","Tout"],
@@ -1159,9 +1169,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var ignoreManualPasteUntil = 0.0
     func configurePasteMonitor() {
         if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }
+        store.pasteMonitorNotice = ""
         guard store.soundEnabled, store.soundPaste else { return }
-        // Passive opt-in shortcut observation; do not retain keys, text or event contents.
-        guard AXIsProcessTrusted() else { store.status = store.language == "vi" ? "Cần quyền Trợ năng để nhận biết phím tắt dán." : "Accessibility permission needed to observe paste shortcuts."; return }
+        // Passive shortcut observation while enabled; never retain keys, text or event contents.
+        guard AXIsProcessTrusted() else { store.pasteMonitorNotice = store.local("Cần cấp lại quyền Trợ năng để phát âm khi dán.", "Grant Accessibility again to hear paste shortcuts."); return }
         pasteMonitor = NSEvent.addGlobalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard let self = self, !event.isARepeat, event.keyCode == 9 else { return }
             let flags = event.modifierFlags.intersection([.command,.control,.option,.shift])
@@ -1169,7 +1180,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   ProcessInfo.processInfo.systemUptime > self.ignoreManualPasteUntil else { return }
             self.store.playCue(.paste)
         }
+        if pasteMonitor == nil || !CGPreflightListenEventAccess() {
+            store.pasteMonitorNotice = store.local("Nếu chưa có âm khi dán, hãy cấp quyền Giám sát đầu vào và kiểm tra lại.", "If paste is silent, allow Input Monitoring and retry.")
+        }
     }
+    func applicationDidBecomeActive(_ notification: Notification) { configurePasteMonitor() }
     func directPaste() {
         guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); return }
         let front = NSWorkspace.shared.frontmostApplication; let own = ProcessInfo.processInfo.processIdentifier; let target = front?.processIdentifier == own ? previous : front
@@ -1849,7 +1864,9 @@ struct SettingsView: View {
                     Button(store.local("Mở cài đặt âm thanh","Open Sound settings")){if let u=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(u)}}
                     if !store.systemEffectsNotice.isEmpty {Text(store.systemEffectsNotice).font(.caption).foregroundStyle(.secondary)}
                     Button(store.tr("Open Accessibility settings")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
+                    Button(store.local("Mở Giám sát đầu vào","Open Input Monitoring")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") { NSWorkspace.shared.open(url) } }
                     Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
+                    if !store.pasteMonitorNotice.isEmpty { Text(store.pasteMonitorNotice).font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
             }
           case "Shortcuts":
@@ -1986,6 +2003,16 @@ func runStorageSelfTest() throws {
     try verify((try? PortableSync.open(tampered,key:testKey)) == nil, "portable tamper rejection")
     let store = Store(directory: root)
     defer { store.timer?.invalidate(); store.syncTimer?.invalidate() }
+    try verify(Store.initialLanguage(nil) == "vi" && Store.initialLanguage("invalid") == "vi" && Store.initialLanguage("en") == "en", "Vietnamese default and saved language")
+    let prefsName = "ocp-test-prefs-" + UUID().uuidString
+    guard let prefs = UserDefaults(suiteName:prefsName) else { throw CocoaError(.fileReadCorruptFile) }
+    defer { prefs.removePersistentDomain(forName:prefsName) }
+    prefs.set(false,forKey:"soundPaste")
+    Store.migratePasteSoundDefaults(prefs)
+    try verify(prefs.bool(forKey:"soundPaste"), "paste sound migration")
+    prefs.set(false,forKey:"soundPaste")
+    Store.migratePasteSoundDefaults(prefs)
+    try verify(!prefs.bool(forKey:"soundPaste"), "paste mute preserved after migration")
     let originalLanguage=store.language
     for (code,_) in Store.localeNames {store.language=code;try verify(!store.tr("Copy").isEmpty && (code=="en" || store.tr("Copy") != "Copy"),"localized core copy "+code)}
     store.language=originalLanguage
@@ -2026,6 +2053,7 @@ if CommandLine.arguments.contains("--self-test") {
     do { try runStorageSelfTest(); exit(0) }
     catch { fputs("FAIL macOS self-test: \(error)\n", stderr); exit(1) }
 }
+Store.migratePasteSoundDefaults(UserDefaults.standard)
 let application = NSApplication.shared
 let controller = Controller()
 application.delegate = controller
