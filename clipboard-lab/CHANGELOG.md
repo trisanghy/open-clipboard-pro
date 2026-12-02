@@ -1,3 +1,9 @@
+# Reliability audit
+- Separate Windows CI history and notes per architecture; test corrupt-file preservation on both systems.
+- Prevent writing an empty history over unreadable data; retain original archive. Avoid direct paste into this app or after clipboard changes; keep queued item if copying fails.
+- macOS storage self-test covers pins, edit, duplicate rejection, note persistence and unreadable archive protection. Windows note copy ignores global plain-text mode.
+- Verification pending CI; no Stable release.
+
 # Documentation and CI audit
 - Rename Windows shortcut dialog control IDs to avoid SDK symbol collisions (SC_ACTION, SC_CLOSE).
 - Add separate localized READMEs; make platform parity, preview provenance and release limitations explicit.

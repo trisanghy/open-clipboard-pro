@@ -364,7 +364,8 @@ final class Store: ObservableObject {
     @Published var syncPath = UserDefaults.standard.string(forKey: "syncPath") ?? "" { didSet { defaults.set(syncPath, forKey: "syncPath") } }
     @Published var syncAll = UserDefaults.standard.bool(forKey: "syncAll") { didSet { defaults.set(syncAll, forKey: "syncAll") } }
     let defaults = UserDefaults.standard
-    let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Open Clipboard Pro", isDirectory: true)
+    let dir: URL
+    private var historyReadable = true
     var archiveURL: URL { dir.appendingPathComponent("history.json") }
     var tombstones: [UUID: Date] = [:]
     var fingerprints: [String: UUID] = [:]
@@ -374,8 +375,9 @@ final class Store: ObservableObject {
     var pendingSave: DispatchWorkItem?
     let disk = DispatchQueue(label: "openclipboard.disk")
     weak var controller: Controller?
-    init() {
-        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted } } catch { self.error = "Could not read local history: \(error.localizedDescription)" }
+    init(directory: URL? = nil) {
+        dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Open Clipboard Pro", isDirectory: true)
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted } } catch { historyReadable = false; self.error = "Original history retained; could not read local history: \(error.localizedDescription)" }
         loadNotes(); rebuildIndex(); prune()
         timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in self?.poll() }
         syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.sync() }
@@ -384,7 +386,7 @@ final class Store: ObservableObject {
     func poll() {
         let pb = NSPasteboard.general; let count = pb.changeCount
         guard count != lastChange else { return }; lastChange = count
-        guard !paused else { return }
+        guard !paused, historyReadable else { return }
         let front = NSWorkspace.shared.frontmostApplication
         let bundle = front?.bundleIdentifier ?? ""
         let blocked = ignored.split(whereSeparator: { $0 == "," || $0 == "\n" }).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -410,11 +412,12 @@ final class Store: ObservableObject {
     }
     func prune() { if limit > 0 { var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
     func save() {
+        guard historyReadable else { return }
         pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL
         let work = DispatchWorkItem { do { let data = try JSONEncoder().encode(a); try data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } catch { DispatchQueue.main.async { [weak self] in self?.error = "Save failed: \(error.localizedDescription)" } } }
         pendingSave = work; disk.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
-    func flush() { pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL; disk.sync { if let data = try? JSONEncoder().encode(a) { try? data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } } }
+    func flush() { guard historyReadable else { return }; pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL; disk.sync { if let data = try? JSONEncoder().encode(a) { try? data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } } }
     func favorite(_ ids: Set<UUID>) { let target = !clips.filter { ids.contains($0.id) }.allSatisfy(\.favorite); for i in clips.indices where ids.contains(clips[i].id) { clips[i].favorite = target; clips[i].updated = Date() }; prune(); save() }
     func togglePin(_ id: UUID) {
         guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
@@ -447,19 +450,24 @@ final class Store: ObservableObject {
         lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; return ok
     }
     func paste(_ c: Clip, forcePlain: Bool = false) { if copy(c, forcePlain: forcePlain) { controller?.directPaste() } }
-    func next() { while !queue.isEmpty { let id = queue.removeFirst(); if let c = clips.first(where: { $0.id == id }) { paste(c); return } }; status = "Queue is empty" }
+    func next() { while let id = queue.first { if let c = clips.first(where: { $0.id == id }) { if copy(c) { queue.removeFirst(); controller?.directPaste() }; return }; queue.removeFirst() }; status = "Queue is empty" }
     func exportArchive() { let panel = NSSavePanel(); panel.nameFieldStringValue = "OpenClipboard-backup.json"; panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { try JSONEncoder().encode(Archive(clips: clips, deleted: tombstones)).write(to: url, options: .atomic); status = "Backup exported" } catch { self.error = error.localizedDescription } } }
     func merge(_ a: Archive, favoritesOnly: Bool = false) {
+        guard historyReadable else { return }
         for (id, date) in a.deleted { if date > (tombstones[id] ?? .distantPast) { tombstones[id] = date } }
         var map = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { $0.updated > $1.updated ? $0 : $1 })
         for c in a.clips where !favoritesOnly || c.favorite { if c.updated > (map[c.id]?.updated ?? .distantPast) { map[c.id] = c } }
-        let valid = map.values.filter { $0.updated > (tombstones[$0.id] ?? .distantPast) }.sorted { $0.date > $1.date }
-        var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }; rebuildIndex(); prune(); save()
+        let valid = map.values.filter { $0.updated > (tombstones[$0.id] ?? .distantPast) }.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.favorite != rhs.favorite { return lhs.favorite }
+            return lhs.date > rhs.date
+        }
+        var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }.sorted { $0.date > $1.date }; rebuildIndex(); prune(); save()
     }
     func importArchive() { let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { merge(try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url))); status = "Backup imported" } catch { self.error = error.localizedDescription } } }
     func chooseSync() { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true; panel.prompt = "Choose sync folder"; if panel.runModal() == .OK, let url = panel.url { syncPath = url.path; sync() } }
     func sync() {
-        guard !syncPath.isEmpty else { return }; let folder = URL(fileURLWithPath: syncPath); let url = folder.appendingPathComponent(syncAll ? "OpenClipboard-history-sync.json" : "OpenClipboard-favorites-sync.json")
+        guard historyReadable, !syncPath.isEmpty else { return }; let folder = URL(fileURLWithPath: syncPath); let url = folder.appendingPathComponent(syncAll ? "OpenClipboard-history-sync.json" : "OpenClipboard-favorites-sync.json")
         do { if FileManager.default.fileExists(atPath: url.path) { merge(try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url)), favoritesOnly: !syncAll) }; let a = Archive(clips: syncAll ? clips : clips.filter(\.favorite), deleted: tombstones); let data = try JSONEncoder().encode(a); if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }; status = "Synced \(Date().formatted(date: .omitted, time: .shortened))" } catch { status = "Sync failed: \(error.localizedDescription)" }
     }
 }
@@ -523,9 +531,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; return }
         let front = NSWorkspace.shared.frontmostApplication; let own = ProcessInfo.processInfo.processIdentifier; let target = front?.processIdentifier == own ? previous : front
         guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; return }
+        let expectedClipboard = NSPasteboard.general.changeCount
         window.orderOut(nil); target.activate(options: [.activateIgnoringOtherApps])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; return }
+            guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; return }
             let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); down?.flags = .maskCommand; up?.flags = .maskCommand; down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap); self?.store.status = "Paste sent"
         }
     }
@@ -967,6 +976,41 @@ struct SettingsView: View {
         }.frame(height: 310)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
     }.padding(20).frame(width: 520, height: 400) }
+}
+func runStorageSelfTest() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-test-" + UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func verify(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        if !condition() { throw NSError(domain: "OpenClipboardSelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    }
+    let store = Store(directory: root)
+    defer { store.timer?.invalidate(); store.syncTimer?.invalidate() }
+    let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
+    let b = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("second".utf8)])], app: "CI", bundle: "test")
+    store.clips = [a,b]; store.rebuildIndex()
+    store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")
+    try verify(!store.editText(a.id,"second"), "duplicate edit rejected")
+    try verify(store.editText(a.id,"edited"), "edit")
+    try verify(store.clips.first(where: { $0.id == a.id })?.text == "edited", "edited payload")
+    store.newNote(store.clips.first(where: { $0.id == a.id })); try verify(store.notes.count == 1, "note create")
+    store.flush(); store.flushNotes()
+    let loaded = Store(directory: root)
+    defer { loaded.timer?.invalidate(); loaded.syncTimer?.invalidate() }
+    try verify(loaded.clips.contains(where: { $0.id == a.id && $0.isPinned && $0.text == "edited" }), "pin and edited history persistence")
+    try verify(loaded.notes.first?.text == "edited", "note persistence")
+    let corrupt = root.appendingPathComponent("history.json")
+    let bytes = Data("not json".utf8); try bytes.write(to: corrupt)
+    let broken = Store(directory: root)
+    defer { broken.timer?.invalidate(); broken.syncTimer?.invalidate() }
+    broken.flush()
+    let remaining = try Data(contentsOf: corrupt)
+    try verify(remaining == bytes, "corrupt history preserved")
+    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection")
+}
+if CommandLine.arguments.contains("--self-test") {
+    do { try runStorageSelfTest(); exit(0) }
+    catch { fputs("FAIL macOS self-test: \(error)\n", stderr); exit(1) }
 }
 let application = NSApplication.shared
 let controller = Controller()

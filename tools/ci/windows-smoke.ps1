@@ -49,6 +49,8 @@ function Capture-Window([IntPtr]$h,[string]$name) {
   } catch { Write-Warning "Screenshot $name unavailable: $_" }
 }
 foreach ($arch in @('i686','x86_64')) {
+  $env:OCP_CI_DATA_DIR = Join-Path $env:RUNNER_TEMP ('ocp-' + $arch + '-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $env:OCP_CI_DATA_DIR | Out-Null
   $exe=(Resolve-Path "dist/OpenClipboardPro-$arch.exe").Path
   $test=Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
   if ($test.ExitCode -ne 0) { throw "Serialization/DPAPI test failed for $arch : $($test.ExitCode)" }
@@ -57,6 +59,7 @@ foreach ($arch in @('i686','x86_64')) {
     $p=Start-Process -FilePath $exe -PassThru
     Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value) -ne [IntPtr]::Zero } "launch $arch"
     $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
+    Wait-For { (Count-Items $h) -eq 0 } "isolated empty history $arch"
     $initial=Count-Items $h
     $token=[Guid]::NewGuid().ToString('N')
     $a="OCP $arch pinned $token — tiếng Việt"
@@ -96,7 +99,16 @@ foreach ($arch in @('i686','x86_64')) {
     $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
     Cmd $h 500
     Wait-For { $p.HasExited } "second clean shutdown $arch"
-    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore"
+    $historyFile=Join-Path $env:OCP_CI_DATA_DIR "history.dat"
+    $broken=[byte[]](1,2,3,4,5)
+    [System.IO.File]::WriteAllBytes($historyFile,$broken)
+    $p=Start-Process -FilePath $exe -PassThru
+    Wait-For { [OCPTest]::FindWindow("OpenClipboardProWin32",[NullString]::Value) -ne [IntPtr]::Zero } "corrupt history launch $arch"
+    $h=[OCPTest]::FindWindow("OpenClipboardProWin32",[NullString]::Value)
+    Cmd $h 500
+    Wait-For { $p.HasExited } "corrupt history clean exit $arch"
+    if ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($historyFile)) -ne [Convert]::ToBase64String($broken)) { throw "Corrupt history overwritten $arch" }
+    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection"
   } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
   }

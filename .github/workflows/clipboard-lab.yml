@@ -47,6 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           app="$PWD/dist/stage/Open Clipboard Pro.app"
+          "$app/Contents/MacOS/OpenClipboardPro" --self-test | tee dist/self-test.log
           "$app/Contents/MacOS/OpenClipboardPro" --temporary >dist/launch.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -97,6 +98,7 @@ jobs:
             dist/OpenClipboardPro-universal.dmg
             dist/OpenClipboardPro-universal.dmg.sha256
             dist/launch.log
+            dist/self-test.log
             dist/screenshot.png
       - name: Publish tested DMG to preview branch before release
         shell: bash
