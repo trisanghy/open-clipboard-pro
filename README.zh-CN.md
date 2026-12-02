@@ -26,20 +26,20 @@
 
 macOS 13 或更高版本：打开 DMG，将应用拖入 Applications 后运行。Intel 和 Apple Silicon 共用一个安装包。预览版采用临时签名，未经公证；验证来源后，如被阻止，可在隐私与安全性中选择仍要打开。直接粘贴需要辅助功能权限。不要以 root 运行。
 
-Windows：从成功的 CI 工件下载相应架构的 EXE，必要时解压后以普通用户运行。不需要安装程序、Electron 或 .NET。Windows 7 SP1 仅为 API 目标，尚未在实际旧系统验证。EXE 未经 Authenticode 签名。
+Windows：正式版发布后，从 Releases 下载相应架构的 EXE，或使用下方安装命令。无需 Electron 或 .NET。Windows 7 SP1 仅为 API 目标，实际兼容性尚未验证。预览版 EXE 未经 Authenticode 签名。
 
 一条命令安装正式稳定版，无需管理员权限。安装器拒绝预览版；正式版发布前不会安装。
 
 **macOS — Terminal**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**
 
 ```powershell
-$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
+$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
 ## 功能与使用

@@ -26,20 +26,20 @@ Las descargas oficiales aparecerán en Releases. El README público no incluye e
 
 macOS 13+: abre el DMG, arrastra la app a Applications y ejecútala. Compatible con Intel y Apple Silicon. Firma ad-hoc sin notarización; verifica el origen antes de usar Abrir de todos modos en Privacidad y seguridad. La accesibilidad solo es necesaria para pegar directamente. No ejecutes como root.
 
-Windows: descarga el EXE de tu arquitectura desde un artefacto de CI correcto, extrae si hace falta y ejecuta como usuario normal. Sin instalador, Electron ni .NET. Windows 7 SP1 es un objetivo de API, no una compatibilidad comprobada. EXE sin firma Authenticode.
+Windows: cuando se publique la versión oficial, descarga el EXE adecuado desde Releases o usa el comando de instalación de abajo. No requiere Electron ni .NET. Windows 7 SP1 es un objetivo de API, no una compatibilidad comprobada. Las vistas previas no tienen firma Authenticode.
 
 Instala la versión estable oficial con un comando, sin permisos de administrador. No instala versiones preliminares; se detiene si no hay una versión estable.
 
 **macOS — Terminal**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**
 
 ```powershell
-$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
+$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
 ## Funciones y uso

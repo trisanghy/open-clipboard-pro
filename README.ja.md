@@ -26,20 +26,20 @@
 
 macOS 13 以上：DMG を開き、アプリを Applications に移動して起動します。Intel と Apple Silicon に対応。プレビューは ad-hoc 署名のみで公証されていません。出所を確認したうえで、必要ならプライバシーとセキュリティから「このまま開く」を選びます。直接貼り付けにはアクセシビリティ権限が必要です。root では実行しないでください。
 
-Windows：成功した CI 成果物から適切な EXE を取得し、必要なら展開して一般ユーザーとして実行。インストーラー、Electron、.NET は不要。Windows 7 SP1 は API の目標で、実機互換性は未確認。Authenticode 署名はありません。
+Windows：正式版公開後、Releases から適切な EXE を取得するか、下のインストールコマンドを使用してください。Electron と .NET は不要。Windows 7 SP1 は API の目標で、実機互換性は未確認。プレビュー EXE は Authenticode 未署名です。
 
 管理者権限なしで正式安定版を1コマンドでインストールします。プレビュー版は対象外で、安定版がない場合は停止します。
 
 **macOS — Terminal**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**
 
 ```powershell
-$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
+$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
 ## 機能と使い方

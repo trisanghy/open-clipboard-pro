@@ -26,20 +26,20 @@ Bộ tải chính thức sẽ xuất hiện tại trang Release sau khi phát h�
 
 macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản thử ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
 
-Windows: tải EXE đúng kiến trúc từ artifact CI thành công, giải nén nếu cần rồi chạy với quyền người dùng thường. Không cần cài đặt, Electron hoặc .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE chưa ký Authenticode.
+Windows: tải EXE đúng kiến trúc từ trang Release chính thức khi có, hoặc dùng lệnh cài đặt bên dưới. Không cần Electron hay .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE bản thử chưa ký Authenticode.
 
 Cài bản Stable chính thức bằng một lệnh (không cần quyền admin). Lệnh chỉ lấy Release chính thức; khi chưa có Stable, lệnh sẽ báo và không cài bản thử.
 
 **macOS — Terminal**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**
 
 ```powershell
-$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
+$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
 ## Tính năng và cách sử dụng

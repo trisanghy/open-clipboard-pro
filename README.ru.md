@@ -26,20 +26,20 @@
 
 macOS 13+: откройте DMG, перенесите приложение в Applications и запустите. Один файл для Intel и Apple Silicon. Подпись ad-hoc, нотарификация отсутствует. После проверки источника при необходимости разрешите запуск в настройках конфиденциальности и безопасности. Для прямой вставки требуется доступ Accessibility. Не запускайте от root.
 
-Windows: скачайте EXE для нужной архитектуры из успешного CI, при необходимости распакуйте и запустите обычным пользователем. Установщик, Electron и .NET не нужны. Windows 7 SP1 — целевой API, реальная совместимость не проверена. EXE без подписи Authenticode.
+Windows: после публикации скачайте EXE нужной архитектуры из Releases или используйте команду установки ниже. Electron и .NET не нужны. Windows 7 SP1 — целевой API, реальная совместимость не проверена. Предварительные EXE без подписи Authenticode.
 
 Установка официальной стабильной версии одной командой без прав администратора. Предварительные сборки исключены; при отсутствии стабильной версии установка прекращается.
 
 **macOS — Terminal**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o /tmp/open-clipboard-install.sh && /bin/bash /tmp/open-clipboard-install.sh
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
 ```
 
 **Windows — PowerShell**
 
 ```powershell
-$p=Join-Path $env:TEMP "open-clipboard-install.ps1"; Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; if ($?) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p }
+$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
 ## Возможности и использование
