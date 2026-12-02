@@ -48,18 +48,30 @@ jobs:
           set -euo pipefail
           app="$PWD/dist/stage/Open Clipboard Pro.app"
           "$app/Contents/MacOS/OpenClipboardPro" --self-test | tee dist/self-test.log
+          export OCP_CI_DATA_DIR="$(mktemp -d "$RUNNER_TEMP/ocp-macos.XXXXXX")"
           "$app/Contents/MacOS/OpenClipboardPro" --temporary >dist/launch.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           sleep 10
           kill -0 "$pid" || { cat dist/launch.log; exit 1; }
-          printf 'OCP CI clipboard fixture — tiếng Việt' | pbcopy
-          sleep 4
           python3 - <<'PY'
-          import json,base64,pathlib
-          p=pathlib.Path.home()/'Library/Application Support/Open Clipboard Pro/history.json'
-          d=json.loads(p.read_text())
-          assert any('OCP CI clipboard fixture' in base64.b64decode(v).decode('utf-8',errors='ignore') for c in d['clips'] for item in c['items'] for v in item['formats'].values()), 'Clipboard fixture not captured'
+          import json,base64,pathlib,subprocess,os,time,uuid
+          p=pathlib.Path(os.environ['OCP_CI_DATA_DIR'])/'history.json'
+          fixture='OCP CI clipboard fixture '+uuid.uuid4().hex+' — tiếng Việt'
+          def captured():
+              try:
+                  d=json.loads(p.read_text())
+                  return any(fixture in base64.b64decode(v).decode('utf-8',errors='ignore') for c in d['clips'] for item in c['items'] for v in item['formats'].values())
+              except (OSError,ValueError,KeyError):
+                  return False
+          for attempt in range(6):
+              subprocess.run(['pbcopy'],input=(fixture+' '+str(attempt)).encode('utf-8'),check=True,timeout=10)
+              for _ in range(12):
+                  if captured():
+                      print('PASS macOS real clipboard capture')
+                      raise SystemExit(0)
+                  time.sleep(.5)
+          raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
           cat > /tmp/ocp-window.swift <<'SWIFT'
           import Foundation

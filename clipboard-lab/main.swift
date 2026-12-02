@@ -480,7 +480,13 @@ private let handler: EventHandlerUPP = { _, event, userData in
     DispatchQueue.main.async { controller.handleKey(number) }; return noErr
 }
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let store = Store()
+    let store: Store = {
+        let env = ProcessInfo.processInfo.environment
+        if env["GITHUB_ACTIONS"] == "true", let path = env["OCP_CI_DATA_DIR"], !path.isEmpty {
+            return Store(directory: URL(fileURLWithPath: path, isDirectory: true))
+        }
+        return Store()
+    }()
     var window: NSWindow!
     var statusItem: NSStatusItem!
     var previous: NSRunningApplication?

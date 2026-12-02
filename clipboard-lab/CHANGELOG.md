@@ -1,3 +1,6 @@
+# macOS CI isolation
+- Use a fresh test-only history directory for the real clipboard capture smoke test. Poll for a unique fixture, retry clipboard writes within a bounded interval, and fail if capture is not observed. Previous flaky missing-history failure was not treated as a pass.
+
 # Expanded Windows release checks
 - Verify actual queue window count, reordering and removal in x86/x64 native UI smoke tests; capture queue screenshots.
 - Self-test writes and reloads an isolated encrypted backup file, including pin and favorite metadata. UI file-dialog and cross-account restore remain untested.
