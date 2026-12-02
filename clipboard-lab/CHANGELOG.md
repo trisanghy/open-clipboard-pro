@@ -1,3 +1,6 @@
+# Configurable automatic media size (preview)
+- Both platforms expose a persisted 1/2/5/10/20 MB automatic image/file send threshold, default 5 MB (MiB internally). Small regular files and PNG images use encrypted LAN frames; files are copied to unique local receive folders with path/name checks. Text retains its 1 MB encoded limit. Bound network queues by count and total bytes. Larger files are not sent automatically; deferred paste and multiple peers remain unimplemented. Native builds and cross-platform clipboard/file tests pending.
+
 # Storage indicator and simplified sync settings
 - Both platforms display LAN status and app data file size in the main footer, with a background scan every 3 seconds (no RAM measurement; skips symlinks/reparse points).
 - Remove manual encrypted file exchange UI; keep transport cryptography and backup/folder sync.

@@ -50,6 +50,9 @@ static const size_t cap=128*1024*1024,partCap=24*1024*1024;
 static HWND window,searchBox,listbox,preview,status,storageStatus=nullptr,previous=nullptr,target=nullptr;
 static bool paused=false,favorites=false,plain=false, vietnamese=true;
 static bool singleClickPaste=false,showTrayIcon=true;
+static int liveLimitMB=5;
+static const int transferChoices[]={1,2,5,10,20};
+static size_t liveLimitBytes(){return (size_t)liveLimitMB*1024*1024;}
 static bool soundEnabled=true,soundCopy=true,soundPaste=false,soundDirect=true;
 static constexpr int soundThemeCount=20;
 static int soundTheme=0,soundVolume=35;
@@ -224,7 +227,7 @@ static LRESULT borderHit(HWND h,LPARAM l,int titleHeight){POINT p{(short)LOWORD(
 }
 static void readSoundPrefs(HKEY k){auto read=[&](const wchar_t* name,DWORD fallback){DWORD n=4,v=fallback,type=0;if(RegQueryValueExW(k,name,nullptr,&type,(BYTE*)&v,&n)!=ERROR_SUCCESS||type!=REG_DWORD||n!=4)return fallback;return v;};soundEnabled=read(L"SoundEnabled",1)!=0;soundCopy=read(L"SoundCopy",1)!=0;soundPaste=read(L"SoundPaste",0)!=0;soundDirect=read(L"SoundDirect",1)!=0;soundTheme=(int)min((unsigned)(soundThemeCount-1),(unsigned)read(L"SoundTheme",0));soundVolume=(int)min(100u,(unsigned)read(L"SoundVolume",35));}
 static void writeSoundPrefs(HKEY k){auto write=[&](const wchar_t* name,DWORD v){RegSetValueExW(k,name,0,REG_DWORD,(BYTE*)&v,4);};write(L"SoundEnabled",soundEnabled);write(L"SoundCopy",soundCopy);write(L"SoundPaste",soundPaste);write(L"SoundDirect",soundDirect);write(L"SoundTheme",soundTheme);write(L"SoundVolume",soundVolume);}
-static void readPrefs(){HKEY k;if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,KEY_READ,&k)==ERROR_SUCCESS){DWORD n=4,v=1;if(RegQueryValueExW(k,L"Language",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)vietnamese=v!=0;n=4;if(RegQueryValueExW(k,L"Theme",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS&&v<=2)theme=v;n=4;v=0;if(RegQueryValueExW(k,L"SingleClickPaste",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)singleClickPaste=v!=0;readSoundPrefs(k);n=4;v=1;if(RegQueryValueExW(k,L"ShowTrayIcon",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)showTrayIcon=v!=0;n=4;RegQueryValueExW(k,L"CustomAccent",nullptr,nullptr,(BYTE*)&customAccent,&n);RegCloseKey(k);}}
+static void readPrefs(){HKEY k;if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,KEY_READ,&k)==ERROR_SUCCESS){DWORD n=4,v=1;if(RegQueryValueExW(k,L"Language",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)vietnamese=v!=0;n=4;if(RegQueryValueExW(k,L"Theme",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS&&v<=2)theme=v;n=4;v=0;if(RegQueryValueExW(k,L"SingleClickPaste",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)singleClickPaste=v!=0;readSoundPrefs(k);n=4;v=1;if(RegQueryValueExW(k,L"ShowTrayIcon",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)showTrayIcon=v!=0;n=4;RegQueryValueExW(k,L"CustomAccent",nullptr,nullptr,(BYTE*)&customAccent,&n);n=4;v=5;if(RegQueryValueExW(k,L"LiveLimitMB",nullptr,nullptr,(BYTE*)&v,&n)==ERROR_SUCCESS)for(int choice:transferChoices)if((DWORD)choice==v)liveLimitMB=choice;RegCloseKey(k);}}
 static vector<Shortcut> defaultShortcuts(){vector<Shortcut> v={{1,MOD_CONTROL|MOD_ALT,'V',true},{2,MOD_CONTROL|MOD_ALT,'T',true},{3,MOD_CONTROL|MOD_ALT,'N',true}};for(UINT i=0;i<10;i++){UINT key=i==9?'0':'1'+i;v.push_back({10+i,MOD_CONTROL|MOD_ALT,key,true});v.push_back({20+i,MOD_CONTROL|MOD_ALT|MOD_SHIFT,key,true});}return v;}
 static wstring keyName(UINT k){if(k>='A'&&k<='Z'||k>='0'&&k<='9')return wstring(1,(wchar_t)k);if(k>=VK_F1&&k<=VK_F24)return L"F"+to_wstring(k-VK_F1+1);switch(k){case VK_SPACE:return L"Space";case VK_RETURN:return L"Enter";case VK_TAB:return L"Tab";case VK_ESCAPE:return L"Esc";case VK_BACK:return L"Backspace";case VK_DELETE:return L"Delete";case VK_INSERT:return L"Insert";case VK_HOME:return L"Home";case VK_END:return L"End";case VK_PRIOR:return L"Page Up";case VK_NEXT:return L"Page Down";case VK_LEFT:return L"Left";case VK_RIGHT:return L"Right";case VK_UP:return L"Up";case VK_DOWN:return L"Down";case VK_OEM_MINUS:return L"-";case VK_OEM_PLUS:return L"=";case VK_OEM_COMMA:return L",";case VK_OEM_PERIOD:return L".";case VK_OEM_1:return L";";case VK_OEM_2:return L"/";case VK_OEM_3:return L"`";case VK_OEM_4:return L"[";case VK_OEM_5:return L"Backslash";case VK_OEM_6:return L"]";case VK_OEM_7:return L"'";}if(k>=VK_NUMPAD0&&k<=VK_NUMPAD9)return L"Numpad "+to_wstring(k-VK_NUMPAD0);return L"Key "+to_wstring(k);}
 static bool validShortcut(const Shortcut& s){return s.key&&((s.mods&(MOD_CONTROL|MOD_ALT|MOD_WIN))||(s.key>=VK_F1&&s.key<=VK_F24));}
@@ -234,7 +237,7 @@ static void saveShortcuts(){HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Softwa
 static void suspendShortcuts(){for(const auto& s:shortcuts)UnregisterHotKey(window,s.id);}
 static bool registerShortcuts(){suspendShortcuts();bool ok=true;for(const auto& s:shortcuts)if(s.enabled&&!RegisterHotKey(window,s.id,s.mods|MOD_NOREPEAT,s.key))ok=false;return ok;}
 static bool applyShortcut(size_t n,Shortcut next){if(n>=shortcuts.size()||!validShortcut(next))return false;for(size_t i=0;i<shortcuts.size();i++)if(i!=n&&next.enabled&&shortcuts[i].enabled&&next.mods==shortcuts[i].mods&&next.key==shortcuts[i].key)return false;auto old=shortcuts[n];UnregisterHotKey(window,old.id);if(next.enabled&&!RegisterHotKey(window,next.id,next.mods|MOD_NOREPEAT,next.key)){if(old.enabled)RegisterHotKey(window,old.id,old.mods|MOD_NOREPEAT,old.key);return false;}shortcuts[n]=next;saveShortcuts();return true;}
-static void writePrefs(){HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)==ERROR_SUCCESS){DWORD v=vietnamese?1:0;RegSetValueExW(k,L"Language",0,REG_DWORD,(BYTE*)&v,4);v=theme;RegSetValueExW(k,L"Theme",0,REG_DWORD,(BYTE*)&v,4);v=singleClickPaste?1:0;RegSetValueExW(k,L"SingleClickPaste",0,REG_DWORD,(BYTE*)&v,4);writeSoundPrefs(k);v=showTrayIcon?1:0;RegSetValueExW(k,L"ShowTrayIcon",0,REG_DWORD,(BYTE*)&v,4);RegSetValueExW(k,L"CustomAccent",0,REG_DWORD,(BYTE*)&customAccent,4);RegCloseKey(k);}}
+static void writePrefs(){HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)==ERROR_SUCCESS){DWORD v=vietnamese?1:0;RegSetValueExW(k,L"Language",0,REG_DWORD,(BYTE*)&v,4);v=theme;RegSetValueExW(k,L"Theme",0,REG_DWORD,(BYTE*)&v,4);v=singleClickPaste?1:0;RegSetValueExW(k,L"SingleClickPaste",0,REG_DWORD,(BYTE*)&v,4);writeSoundPrefs(k);v=showTrayIcon?1:0;RegSetValueExW(k,L"ShowTrayIcon",0,REG_DWORD,(BYTE*)&v,4);RegSetValueExW(k,L"CustomAccent",0,REG_DWORD,(BYTE*)&customAccent,4);v=liveLimitMB;RegSetValueExW(k,L"LiveLimitMB",0,REG_DWORD,(BYTE*)&v,4);RegCloseKey(k);}}
 static DWORD sequence=0;
 static wstring path;
 static volatile LONG storageBusy=0;
@@ -544,10 +547,10 @@ static LRESULT CALLBACK soundProc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
 static void openSounds(){if(soundWindow){SetForegroundWindow(soundWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=soundProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPSoundSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);soundWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,vietnamese?L"Âm thanh":L"Sounds",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,455,405,window,nullptr,wc.hInstance,nullptr);if(soundWindow)ShowWindow(soundWindow,SW_SHOW);}
 
 static constexpr size_t syncCap=4*1024*1024;
-static bool syncGcm(const Bytes& key,const Bytes& in,Bytes& out,bool encrypting){
- if(key.size()!=32||in.empty()||in.size()>syncCap+32)return false;
+static bool syncGcm(const Bytes& key,const Bytes& in,Bytes& out,bool encrypting,size_t limit=syncCap){
+ if(key.size()!=32||in.empty()||in.size()>limit+32)return false;
  Bytes magic={79,67,80,49},nonce(12),tag(16),body;
- if(encrypting){if(in.size()>syncCap||BCryptGenRandom(nullptr,nonce.data(),12,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return false;body=in;}
+ if(encrypting){if(in.size()>limit||BCryptGenRandom(nullptr,nonce.data(),12,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return false;body=in;}
  else {if(in.size()<=32||!equal(magic.begin(),magic.end(),in.begin()))return false;copy(in.begin()+4,in.begin()+16,nonce.begin());copy(in.end()-16,in.end(),tag.begin());body.assign(in.begin()+16,in.end()-16);}
  BCRYPT_ALG_HANDLE alg=nullptr;BCRYPT_KEY_HANDLE handle=nullptr;Bytes object,result(body.size()),secret=key;DWORD n=0,got=0;bool ok=false;
  if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_AES_ALGORITHM,nullptr,0)>=0){
@@ -639,19 +642,78 @@ extern "C" int ocp_crypto_hash(const uint8_t* p,int n,uint8_t* out){
  if(h)BCryptDestroyHash(h);if(a)BCryptCloseAlgorithmProvider(a,0);return ok?1:0;
 }
 extern "C" int ocp_crypto_random(uint8_t* p,int n){return BCryptGenRandom(nullptr,p,n,BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0?1:0;}
-extern "C" int ocp_crypto_box(int enc,const uint8_t* key,const uint8_t* p,int n,uint8_t* out,int cap){Bytes d;if(!syncGcm(Bytes(key,key+32),Bytes(p,p+n),d,enc!=0)||d.size()>(size_t)cap)return 0;memcpy(out,d.data(),d.size());return (int)d.size();}
+extern "C" int ocp_crypto_box(int enc,const uint8_t* key,const uint8_t* p,int n,uint8_t* out,int cap){Bytes d;if(!syncGcm(Bytes(key,key+32),Bytes(p,p+n),d,enc!=0,21*1024*1024)||d.size()>(size_t)cap)return 0;memcpy(out,d.data(),d.size());return (int)d.size();}
 static bool livePaired=false;
 static wstring livePath(){return path.empty()?L"":path.substr(0,path.find_last_of(L"\\")+1)+L"lan-trust-v2.dat";}
 static void startLive(){Bytes encrypted,record;if(syncRead(livePath(),4096,encrypted)&&crypt(encrypted,record,false)&&record.size()==33&&ocp_live_start(record.data(),(int)record.size())){livePaired=true;ocp_live_pause(paused?1:0);}if(!record.empty())SecureZeroMemory(record.data(),record.size());}
 static bool persistLive(Bytes& record){if(record.size()!=33||!writeEncrypted(livePath(),record))return false;startLive();return livePaired;}
 static bool forgetLive(){auto p=livePath();if(!DeleteFileW(p.c_str())&&GetLastError()!=ERROR_FILE_NOT_FOUND)return false;ocp_live_stop();livePaired=false;return true;}
-static void offerLive(const Clip& c){if(!livePaired||paused||any_of(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"files"||p.name==L"dib"||p.name==L"dibv5"||p.name==L"PNG";}))return;auto item=find_if(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"text";});if(item==c.parts.end())return;wstring t=asText(item->data);Bytes b;if(!t.empty()&&syncEncode({t},b)&&b.size()<=1024*1024){if(!ocp_live_offer(b.data(),(int)b.size()))SetWindowTextW(status,vietnamese?L"Hàng đợi LAN đầy hoặc chưa sẵn sàng":L"LAN queue full or unavailable");}}
+static constexpr size_t liveWireLimit=20*1024*1024+65536;
+static bool validLANName(const wstring& s){
+ if(s.empty()||s.size()>120||s==L"."||s==L".."||s.back()==L'.'||s.back()==L' ')return false;
+ for(wchar_t c:s)if(c<32||wcschr(L"/\\:*?\"<>|",c))return false;
+ auto b=lower(s.substr(0,s.find(L'.')));if(b==L"con"||b==L"prn"||b==L"aux"||b==L"nul"||b==L"conin$"||b==L"conout$")return false;
+ if(b.size()==4&&(b.substr(0,3)==L"com"||b.substr(0,3)==L"lpt")&&wcschr(L"123456789¹²³",b[3]))return false;return true;
+}
+static bool validLANPNG(const Bytes& b){
+ const BYTE sig[]={137,80,78,71,13,10,26,10};if(b.size()<33||memcmp(b.data(),sig,8)||memcmp(b.data()+12,"IHDR",4))return false;
+ auto n=[&](int i){return (uint32_t(b[i])<<24)|(uint32_t(b[i+1])<<16)|(uint32_t(b[i+2])<<8)|b[i+3];};uint32_t width=n(16),height=n(20);
+ return width&&height&&width<=8192&&height<=8192&&uint64_t(width)*height<=16000000;
+}
+static bool pngFromPart(const Part& p,Bytes& png){
+ if(p.name==L"PNG"){png=p.data;return validLANPNG(png);}
+ if(p.data.size()<sizeof(BITMAPINFOHEADER))return false;BITMAPINFOHEADER bh{};memcpy(&bh,p.data.data(),sizeof(bh));
+ if(bh.biSize<sizeof(bh)||bh.biSize>p.data.size()||bh.biWidth<=0||bh.biWidth>8192||bh.biHeight==0||bh.biHeight>8192||bh.biHeight<-8192||bh.biPlanes!=1)return false;
+ size_t colors=bh.biClrUsed?bh.biClrUsed:(bh.biBitCount<=8?(1u<<bh.biBitCount):0u),off=bh.biSize+colors*4+(bh.biSize==40&&bh.biCompression==BI_BITFIELDS?12:0);
+ if(off>=p.data.size())return false;BITMAPFILEHEADER f{};f.bfType=0x4d42;f.bfSize=(DWORD)(sizeof(f)+p.data.size());f.bfOffBits=(DWORD)(sizeof(f)+off);
+ Bytes bmp(sizeof(f));memcpy(bmp.data(),&f,sizeof(f));bmp.insert(bmp.end(),p.data.begin(),p.data.end());
+ HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,bmp.size());if(!h)return false;void* ptr=GlobalLock(h);if(!ptr){GlobalFree(h);return false;}memcpy(ptr,bmp.data(),bmp.size());GlobalUnlock(h);IStream* in=nullptr;if(FAILED(CreateStreamOnHGlobal(h,TRUE,&in))){GlobalFree(h);return false;}
+ bool ok=false;
+ {Gdiplus::Bitmap image(in);if(image.GetLastStatus()==Gdiplus::Ok&&uint64_t(image.GetWidth())*image.GetHeight()<=16000000){
+ UINT count=0,size=0;Gdiplus::GetImageEncodersSize(&count,&size);if(count&&size){Bytes enc(size);auto* codecs=(Gdiplus::ImageCodecInfo*)enc.data();if(Gdiplus::GetImageEncoders(count,size,codecs)==Gdiplus::Ok)for(UINT i=0;i<count;i++)if(wcscmp(codecs[i].MimeType,L"image/png")==0){IStream* out=nullptr;if(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&out))){if(image.Save(out,&codecs[i].Clsid,nullptr)==Gdiplus::Ok){STATSTG st{};LARGE_INTEGER zero{};if(SUCCEEDED(out->Stat(&st,STATFLAG_NONAME))&&st.cbSize.QuadPart>0&&st.cbSize.QuadPart<=liveLimitBytes()&&SUCCEEDED(out->Seek(zero,STREAM_SEEK_SET,nullptr))){png.resize((size_t)st.cbSize.QuadPart);ULONG read=0;ok=SUCCEEDED(out->Read(png.data(),(ULONG)png.size(),&read))&&read==png.size()&&validLANPNG(png);}}out->Release();}break;}}}}
+ in->Release();return ok;
+}
+static bool smallFilePacket(const Part& p,Bytes& b){
+ if(p.data.size()<sizeof(DROPFILES))return false;HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,p.data.size());if(!mem)return false;void* q=GlobalLock(mem);if(!q){GlobalFree(mem);return false;}memcpy(q,p.data.data(),p.data.size());GlobalUnlock(mem);HDROP drop=(HDROP)mem;
+ UINT count=DragQueryFileW(drop,0xFFFFFFFF,nullptr,0);bool ok=count>0&&count<=32;size_t total=0;b={79,67,80,77,2};
+ for(UINT i=0;ok&&i<count;i++){
+ UINT n=DragQueryFileW(drop,i,nullptr,0);if(!n||n>=32767){ok=false;break;}vector<wchar_t> pathBuffer(n+1);DragQueryFileW(drop,i,pathBuffer.data(),n+1);wstring file=pathBuffer.data(),name=file.substr(file.find_last_of(L"\\/")+1);
+ DWORD attr=GetFileAttributesW(file.c_str());if(!validLANName(name)||attr==INVALID_FILE_ATTRIBUTES||(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))){ok=false;break;}
+ HANDLE f=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);if(f==INVALID_HANDLE_VALUE){ok=false;break;}LARGE_INTEGER size{};BY_HANDLE_FILE_INFORMATION info{};
+ ok=GetFileInformationByHandle(f,&info)&&!(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&GetFileSizeEx(f,&size)&&size.QuadPart>=0&&(uint64_t)size.QuadPart<=liveLimitBytes()-total;
+ Bytes data;if(ok){data.resize((size_t)size.QuadPart);DWORD got=0;ok=data.empty()||(ReadFile(f,data.data(),(DWORD)data.size(),&got,nullptr)&&got==data.size());}CloseHandle(f);
+ if(ok){total+=data.size();putText(b,name);putBytes(b,data);}
+ }GlobalFree(mem);return ok&&b.size()<=liveWireLimit;
+}
+static bool receiveMedia(const Bytes& b,Clip& c){
+ if(b.size()<=5||memcmp(b.data(),"OCPM",4))return false;
+ if(b[4]==1){Bytes png(b.begin()+5,b.end());if(!validLANPNG(png))return false;c.parts={{L"PNG",std::move(png)}};return true;}
+ if(b[4]!=2)return false;
+ Reader rd{b};rd.i=5;vector<pair<wstring,Bytes>> files;while(rd.i<b.size()){
+ if(files.size()>=32)return false;Bytes raw=rd.data(240);if(!rd.ok||raw.empty()||raw.size()%2)return false;wstring name=asText(raw);if(name.size()*2!=raw.size()||!validLANName(name))return false;Bytes bytes=rd.data(liveWireLimit);if(!rd.ok)return false;files.push_back({std::move(name),std::move(bytes)});
+ }
+ if(files.empty()||path.empty())return false;
+ wstring root=path.substr(0,path.find_last_of(L"\\")+1)+L"LAN Received";CreateDirectoryW(root.c_str(),nullptr);
+ DWORD attrs=GetFileAttributesW(root.c_str());if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+ BYTE id[16];if(BCryptGenRandom(nullptr,id,sizeof(id),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return false;wstring folder=root+L"\\";for(BYTE x:id){const wchar_t* hex=L"0123456789abcdef";folder+=hex[x>>4];folder+=hex[x&15];}if(!CreateDirectoryW(folder.c_str(),nullptr))return false;
+ vector<wstring> saved;
+ for(auto& file:files){wstring target=folder+L"\\"+file.first;
+ if(!syncWriteNew(target,file.second)){for(auto& s:saved)DeleteFileW(s.c_str());RemoveDirectoryW(folder.c_str());return false;}saved.push_back(target);}
+ DROPFILES df{};df.pFiles=sizeof(df);df.fWide=TRUE;Bytes drop(sizeof(df));memcpy(drop.data(),&df,sizeof(df));for(auto& s:saved){for(wchar_t ch:s){drop.push_back(BYTE(ch));drop.push_back(BYTE(ch>>8));}drop.push_back(0);drop.push_back(0);}drop.push_back(0);drop.push_back(0);c.parts={{L"files",std::move(drop)}};return true;
+}
+static void offerLive(const Clip& c){
+ if(!livePaired||paused)return;Bytes b;bool media=false,ok=false;
+ for(const auto& p:c.parts)if(p.name==L"files"){media=true;ok=smallFilePacket(p,b);break;}
+ if(!media)if(auto p=imagePart(c)){media=true;Bytes png;ok=pngFromPart(*p,png)&&png.size()<=liveLimitBytes();if(ok){b={79,67,80,77,1};b.insert(b.end(),png.begin(),png.end());}}
+ if(!media){auto item=find_if(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"text";});if(item==c.parts.end())return;wstring t=asText(item->data);ok=!t.empty()&&syncEncode({t},b)&&b.size()<=1024*1024;}
+ if(!ok){if(media)SetWindowTextW(status,vietnamese?L"Ảnh/tệp vượt ngưỡng hoặc chưa đọc được":L"Image/file exceeds limit or cannot be read");return;}
+ if(!ocp_live_offer(b.data(),(int)b.size()))SetWindowTextW(status,vietnamese?L"Hàng đợi LAN đầy hoặc chưa sẵn sàng":L"LAN queue full or unavailable");
+}
 static void liveTick(){
  if(!livePaired)return;ocp_live_pause(paused?1:0);if(paused||!historyReadable)return;
- int n=ocp_live_take(nullptr,0);if(n<=0||n>1024*1024)return;Bytes b(n);
- if(ocp_live_take(b.data(),n)!=n)return;vector<wstring> texts;if(!syncDecode(b,texts)||texts.size()!=1)return;
- bool canReplace=GetClipboardSequenceNumber()==sequence;
- Clip c;c.source=L"Open Clipboard LAN";c.parts={textPart(texts[0])};
+ int n=ocp_live_take(nullptr,0);if(n<=0||n>(int)liveWireLimit)return;Bytes b(n);
+ if(ocp_live_take(b.data(),n)!=n)return;bool canReplace=GetClipboardSequenceNumber()==sequence;
+ Clip c;c.source=L"Open Clipboard LAN";if(!receiveMedia(b,c)){vector<wstring> texts;if(!syncDecode(b,texts)||texts.size()!=1)return;c.parts={textPart(texts[0])};}
  auto found=find_if(history.begin(),history.end(),[&](const Clip& x){return equal(x,c);});if(found!=history.end()){c.fav=found->fav;c.pin=found->pin;history.erase(found);}
  history.insert(history.begin(),c);
  while(history.size()>10000||encode(history).size()>cap){auto x=find_if(history.rbegin(),history.rend(),[](const Clip& a){return !a.fav&&!a.pin;});if(x==history.rend())break;history.erase(next(x).base());}
@@ -659,7 +721,7 @@ static void liveTick(){
  SetWindowTextW(status,copied?(vietnamese?L"Đã nhận clipboard LAN":L"LAN clipboard received"):(vietnamese?L"Đã lưu lịch sử LAN; giữ clipboard cục bộ":L"LAN history saved; local clipboard kept"));
 }
 static HWND lanWindow=nullptr;
-enum{ LAN_HOST=960,LAN_SCAN,LAN_IP,LAN_CONNECT,LAN_CODE,LAN_SUBMIT,LAN_APPROVE,LAN_CANCEL,LAN_INFO,LAN_PEERS,LAN_FORGET };
+enum{ LAN_HOST=960,LAN_SCAN,LAN_IP,LAN_CONNECT,LAN_CODE,LAN_SUBMIT,LAN_APPROVE,LAN_CANCEL,LAN_INFO,LAN_PEERS,LAN_FORGET,LAN_LIMIT };
 static wstring lanString(int (*f)(char*,int)){char b[1024]{};f(b,sizeof(b));wstring s;for(char* p=b;*p;p++)s+=(wchar_t)(unsigned char)*p;return s;}
 static bool lanPayload(Bytes& b){vector<wstring> texts;for(const auto& c:history)if(c.fav&&c.parts.size()==1&&c.parts[0].name==L"text"){auto t=asText(c.parts[0].data);if(!t.empty())texts.push_back(t);}return texts.empty()||syncEncode(texts,b);}
 static bool lanMerge(const Bytes& data){if(!historyReadable)return false;if(data.empty())return true;vector<wstring> texts;if(!syncDecode(data,texts))return false;auto merged=history;for(const auto& t:texts){auto found=find_if(merged.begin(),merged.end(),[&](const Clip& c){return c.parts.size()==1&&c.parts[0].name==L"text"&&asText(c.parts[0].data)==t;});if(found!=merged.end())found->fav=true;else{Clip c;c.fav=true;c.source=L"Open Clipboard LAN";c.parts={textPart(t)};merged.push_back(move(c));}}if(merged.size()>10000||encode(merged).size()>cap||!writeEncrypted(path,encode(merged)))return false;history.swap(merged);refresh();return true;}
@@ -685,7 +747,7 @@ static void lanTick(HWND h){
 static LRESULT CALLBACK lanProc(HWND h,UINT m,WPARAM w,LPARAM l){
  switch(m){
  case WM_CREATE:
- scControl(h,L"STATIC",lanTr(L"Cùng Wi-Fi/LAN • ghép đôi 2 phút, 3 lần sai • tự đồng bộ văn bản mới (1 MB)",L"Same LAN • 2 min, 3 attempts • auto-sync new text (1 MB)"),0,0,12,12,430,40);
+ scControl(h,L"STATIC",lanTr(L"Cùng LAN • tự đồng bộ văn bản, PNG và tệp nhỏ. Tệp lớn chưa tự gửi.",L"Same LAN • sync text, PNG and small files. Large files not sent yet."),0,0,12,12,430,40);
  scControl(h,L"BUTTON",lanTr(L"Cho phép ghép đôi",L"Allow pairing"),BS_PUSHBUTTON,LAN_HOST,12,56,190,30);
  scControl(h,L"BUTTON",lanTr(L"Quét thiết bị",L"Scan devices"),BS_PUSHBUTTON,LAN_SCAN,210,56,190,30);
  scControl(h,L"LISTBOX",L"",LBS_NOTIFY|WS_BORDER|WS_VSCROLL,LAN_PEERS,12,94,388,70);
@@ -695,9 +757,9 @@ static LRESULT CALLBACK lanProc(HWND h,UINT m,WPARAM w,LPARAM l){
  scControl(h,L"EDIT",L"",WS_BORDER|ES_NUMBER,LAN_CODE,12,284,110,28);SendDlgItemMessageW(h,LAN_CODE,EM_SETLIMITTEXT,6,0);
  scControl(h,L"BUTTON",lanTr(L"Xác nhận mã",L"Confirm code"),BS_PUSHBUTTON,LAN_SUBMIT,130,284,140,28);
  scControl(h,L"BUTTON",lanTr(L"Đồng ý trao đổi",L"Approve exchange"),BS_PUSHBUTTON,LAN_APPROVE,12,322,245,30);
- scControl(h,L"BUTTON",lanTr(L"Hủy",L"Cancel"),BS_PUSHBUTTON,LAN_CANCEL,270,322,130,30);scControl(h,L"BUTTON",lanTr(L"Quên thiết bị",L"Forget device"),BS_PUSHBUTTON,LAN_FORGET,12,358,180,28);SetTimer(h,1,250,nullptr);lanTick(h);return 0;
+ scControl(h,L"BUTTON",lanTr(L"Hủy",L"Cancel"),BS_PUSHBUTTON,LAN_CANCEL,270,322,130,30);scControl(h,L"BUTTON",lanTr(L"Quên thiết bị",L"Forget device"),BS_PUSHBUTTON,LAN_FORGET,12,358,180,28);scControl(h,L"STATIC",lanTr(L"Ngưỡng tự gửi ảnh/tệp:",L"Automatic image/file limit:"),0,0,12,400,230,24);{HWND cb=scControl(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL,LAN_LIMIT,245,396,155,180);int i=0;for(int v:transferChoices){wstring name=to_wstring(v)+L" MB";SendMessageW(cb,CB_ADDSTRING,0,(LPARAM)name.c_str());if(v==liveLimitMB)SendMessageW(cb,CB_SETCURSEL,i,0);i++;}}SetTimer(h,1,250,nullptr);lanTick(h);return 0;
  case WM_TIMER:lanTick(h);return 0;
- case WM_COMMAND:{int id=LOWORD(w);if(id==LAN_PEERS&&HIWORD(w)==LBN_SELCHANGE){HWND list=GetDlgItem(h,LAN_PEERS);int i=(int)SendMessageW(list,LB_GETCURSEL,0,0);if(i>=0){wchar_t ip[64]{};SendMessageW(list,LB_GETTEXT,i,(LPARAM)ip);SetDlgItemTextW(h,LAN_IP,ip);}}
+ case WM_COMMAND:{int id=LOWORD(w);if(id==LAN_LIMIT&&HIWORD(w)==CBN_SELCHANGE){int i=(int)SendDlgItemMessageW(h,LAN_LIMIT,CB_GETCURSEL,0,0);if(i>=0&&i<5){liveLimitMB=transferChoices[i];writePrefs();}return 0;}if(id==LAN_PEERS&&HIWORD(w)==LBN_SELCHANGE){HWND list=GetDlgItem(h,LAN_PEERS);int i=(int)SendMessageW(list,LB_GETCURSEL,0,0);if(i>=0){wchar_t ip[64]{};SendMessageW(list,LB_GETTEXT,i,(LPARAM)ip);SetDlgItemTextW(h,LAN_IP,ip);}}
  if(id==LAN_FORGET){if(forgetLive())SetDlgItemTextW(h,LAN_INFO,L"");else SetDlgItemTextW(h,LAN_INFO,lanTr(L"Không xóa được khóa",L"Could not delete key"));}
  if(id==LAN_SCAN&&!livePaired){SendDlgItemMessageW(h,LAN_PEERS,LB_RESETCONTENT,0,0);ocp_lan_scan();}
  if(!livePaired&&(id==LAN_HOST||id==LAN_CONNECT)){Bytes b;if(!historyReadable||!lanPayload(b)){SetDlgItemTextW(h,LAN_INFO,lanTr(L"Không đọc được lịch sử hoặc dữ liệu quá lớn.",L"History unavailable or data too large."));return 0;}if(id==LAN_HOST)ocp_lan_host(b.data(),(int)b.size());else{auto p=input(GetDlgItem(h,LAN_IP));std::string ip(p.begin(),p.end());ocp_lan_connect(ip.c_str(),b.data(),(int)b.size());}}
@@ -706,7 +768,7 @@ static LRESULT CALLBACK lanProc(HWND h,UINT m,WPARAM w,LPARAM l){
  case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:KillTimer(h,1);ocp_lan_stop();lanWindow=nullptr;return 0;
  }return DefWindowProcW(h,m,w,l);
 }
-static void openLAN(){if(lanWindow){SetForegroundWindow(lanWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=lanProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCP-LAN-Pair";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);lanWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,lanTr(L"Ghép đôi LAN",L"LAN pairing"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,438,445,window,nullptr,wc.hInstance,nullptr);if(lanWindow)ShowWindow(lanWindow,SW_SHOW);}
+static void openLAN(){if(lanWindow){SetForegroundWindow(lanWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=lanProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCP-LAN-Pair";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);lanWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,lanTr(L"Ghép đôi LAN",L"LAN pairing"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,438,485,window,nullptr,wc.hInstance,nullptr);if(lanWindow)ShowWindow(lanWindow,SW_SHOW);}
 
 static HWND ctrl(const wchar_t* k,const wchar_t* t,DWORD style,int id){HWND h=CreateWindowExW(0,k,t,WS_CHILD|WS_VISIBLE|style,0,0,100,25,window,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);SendMessageW(h,WM_SETFONT,(WPARAM)uiFont,TRUE);return h;}
 static LRESULT CALLBACK searchPaint(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){

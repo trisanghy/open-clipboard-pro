@@ -213,7 +213,7 @@ extern "C" int ocp_lan_trust(uint8_t* out,int cap){
 namespace {
 // Persistent link is separate from the short pairing session. Only a previously
 // confirmed 256-bit trust secret can authenticate discovery and reconnect.
-constexpr int LIVE_UDP=43873,LIVE_TCP=43874,LIVE_CAP=1024*1024,LIVE_QUEUE=16;
+constexpr int LIVE_UDP=43873,LIVE_TCP=43874,LIVE_CAP=20*1024*1024+65536,LIVE_QUEUE=16;
 struct LiveState{
  std::mutex mu;std::thread worker;std::atomic<bool> stop{false};
  std::atomic<int> status{0};bool paused=false;std::deque<B> outgoing,incoming,seen;
@@ -243,7 +243,7 @@ static bool acceptLive(const B& p){
  B id(p.begin(),p.begin()+16);std::lock_guard<std::mutex> g(L.mu);
  if(L.paused)return true;
  for(const auto& x:L.seen)if(equal(x,id))return true;
- if(L.incoming.size()>=LIVE_QUEUE)return false; // retry rather than silently discard
+ size_t used=0;for(const auto& b:L.incoming)used+=b.size();if(L.incoming.size()>=LIVE_QUEUE||used+p.size()>64*1024*1024)return false; // retry rather than silently discard
  L.seen.push_back(id);if(L.seen.size()>256)L.seen.pop_front();L.incoming.emplace_back(p.begin()+16,p.end());return true;
 }
 static bool liveSession(Sock s,bool host,const B& trust){
@@ -343,7 +343,7 @@ extern "C" int ocp_live_status(){return L.status;}
 extern "C" void ocp_live_pause(int pause){std::lock_guard<std::mutex> g(L.mu);L.paused=pause!=0;if(L.paused){L.outgoing.clear();L.incoming.clear();}}
 extern "C" int ocp_live_offer(const uint8_t* p,int n){
  if(!p||n<=0||n>LIVE_CAP||L.status==0)return 0;B msg(16);if(!ocp_crypto_random(msg.data(),16))return 0;msg.insert(msg.end(),p,p+n);
- std::lock_guard<std::mutex> g(L.mu);if(L.paused||L.outgoing.size()>=LIVE_QUEUE)return 0;L.outgoing.push_back(std::move(msg));return 1;
+ std::lock_guard<std::mutex> g(L.mu);size_t used=0;for(const auto& b:L.outgoing)used+=b.size();if(L.paused||L.outgoing.size()>=LIVE_QUEUE||used+msg.size()>64*1024*1024)return 0;L.outgoing.push_back(std::move(msg));return 1;
 }
 extern "C" int ocp_live_take(uint8_t* p,int n){
  std::lock_guard<std::mutex> g(L.mu);if(L.paused||L.incoming.empty())return 0;auto& b=L.incoming.front();if(!p)return (int)b.size();if(n<(int)b.size())return -1;int size=(int)b.size();memcpy(p,b.data(),size);L.incoming.pop_front();return size;

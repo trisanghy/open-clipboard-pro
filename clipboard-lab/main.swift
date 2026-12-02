@@ -122,14 +122,14 @@ struct Archive: Codable { var clips: [Clip]; var deleted: [UUID: Date] = [:] }
 enum PortableSync {
     static let magic = Data([79,67,80,49])
     static let maxBytes = 4 * 1024 * 1024
-    static func seal(_ plain: Data, key: Data) throws -> Data {
-        guard key.count == 32, !plain.isEmpty, plain.count <= maxBytes else { throw CocoaError(.fileWriteUnknown) }
+    static func seal(_ plain: Data, key: Data, limit:Int = maxBytes) throws -> Data {
+        guard key.count == 32, !plain.isEmpty, plain.count <= limit else { throw CocoaError(.fileWriteUnknown) }
         let box = try AES.GCM.seal(plain, using: SymmetricKey(data: key), authenticating: magic)
         guard let combined = box.combined else { throw CocoaError(.fileWriteUnknown) }
         return magic + combined
     }
-    static func open(_ packet: Data, key: Data) throws -> Data {
-        guard key.count == 32, packet.count > 32, packet.count <= maxBytes + 32, packet.prefix(4) == magic else { throw CocoaError(.fileReadCorruptFile) }
+    static func open(_ packet: Data, key: Data, limit:Int = maxBytes) throws -> Data {
+        guard key.count == 32, packet.count > 32, packet.count <= limit + 32, packet.prefix(4) == magic else { throw CocoaError(.fileReadCorruptFile) }
         return try AES.GCM.open(AES.GCM.SealedBox(combined: Data(packet.dropFirst(4))), using: SymmetricKey(data: key), authenticating: magic)
     }
     static func read(_ url: URL, max: Int) throws -> Data {
@@ -695,6 +695,74 @@ final class Store: ObservableObject {
     @Published private(set) var livePaired=false
     @Published private(set) var liveStatus=0
     @Published var liveNotice=""
+    static let transferChoices=[1,2,5,10,20]
+    @Published var liveLimitMB=UserDefaults.standard.object(forKey:"liveLimitMB") as? Int ?? 5 {
+        didSet {defaults.set(liveLimitMB,forKey:"liveLimitMB")}
+    }
+    var liveLimitBytes:Int { (Self.transferChoices.contains(liveLimitMB) ? liveLimitMB:5)*1024*1024 }
+    private let liveWireLimit=20*1024*1024+65536
+    private static func validLANName(_ name:String)->Bool {
+        guard !name.isEmpty,name != ".",name != "..",name.utf16.count<=120,!name.hasSuffix("."),!name.hasSuffix(" "),!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || "/\\:*?\"<>|".unicodeScalars.contains($0)}) else{return false}
+        let base=String(name.split(separator:".",omittingEmptySubsequences:false).first ?? "").uppercased()
+        return !["CON","PRN","AUX","NUL","CONIN$","CONOUT$"].contains(base) && !(base.hasPrefix("COM") || base.hasPrefix("LPT") ? base.count==4 && "123456789¹²³".contains(base.last!) : false)
+    }
+    private static func validLANPNG(_ d:Data)->Bool {
+        guard d.count>=33,d.prefix(8)==Data([137,80,78,71,13,10,26,10]),d[12..<16]==Data([73,72,68,82]) else{return false}
+        func n(_ i:Int)->Int { Int(d[i])<<24 | Int(d[i+1])<<16 | Int(d[i+2])<<8 | Int(d[i+3]) }
+        let w=n(16),h=n(20);return w>0 && h>0 && w<=8192 && h<=8192 && w*h<=16_000_000
+    }
+    private func sendLivePacket(_ data:Data){
+        guard livePaired,!paused,data.count<=liveWireLimit else{return}
+        let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
+        if ok==0{liveNotice=language=="vi" ? "Hàng đợi LAN đầy hoặc kết nối chưa sẵn sàng.":"LAN queue full or link unavailable."}
+    }
+    private func mediaFiles(_ urls:[URL])->Data? {
+        guard !urls.isEmpty,urls.count<=32 else{return nil}
+        var packet=Data([79,67,80,77,2]),total=0
+        func append(_ d:Data){var n=UInt32(d.count).littleEndian;withUnsafeBytes(of:&n){packet.append(contentsOf:$0)};packet.append(d)}
+        for url in urls {
+            guard url.isFileURL,Self.validLANName(url.lastPathComponent),let name=url.lastPathComponent.data(using:.utf16LittleEndian),
+                  let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),v.isRegularFile==true,v.isSymbolicLink != true,let size=v.fileSize,size>=0,size<=liveLimitBytes-total,
+                  let handle=try? FileHandle(forReadingFrom:url) else{return nil}
+            defer{try? handle.close()}
+            let data:Data
+            do{data=try handle.read(upToCount:size+1) ?? Data()}catch{return nil}
+            guard data.count==size else{return nil}
+            total+=data.count;append(name);append(data)
+        }
+        return packet.count<=liveWireLimit ? packet:nil
+    }
+    private func receiveLiveMedia(_ data:Data)->Clip? {
+        guard data.count>5,data.prefix(4)==Data([79,67,80,77]) else{return nil}
+        if data[4]==1 {
+            let png=Data(data.dropFirst(5));guard Self.validLANPNG(png) else{return nil}
+            return Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:png])],app:"Open Clipboard LAN",bundle:"")
+        }
+        guard data[4]==2 else{return nil}
+        var i=5,items:[(String,Data)]=[]
+        func read(_ limit:Int)->Data?{
+            guard i+4<=data.count else{return nil}
+            let n=Int(data[i])|Int(data[i+1])<<8|Int(data[i+2])<<16|Int(data[i+3])<<24;i+=4
+            guard n<=limit,n<=data.count-i else{return nil};let b=data.subdata(in:i..<i+n);i+=n;return b
+        }
+        while i<data.count {
+            guard items.count<32,let nameBytes=read(240),nameBytes.count%2==0,let name=String(data:nameBytes,encoding:.utf16LittleEndian),Self.validLANName(name),let bytes=read(liveWireLimit) else{return nil}
+            items.append((name,bytes))
+        }
+        guard !items.isEmpty else{return nil}
+        let folder=dir.appendingPathComponent("LAN Received",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            var payloads:[Payload]=[]
+            for (name,bytes) in items {
+                let url=folder.appendingPathComponent(name,isDirectory:false)
+                try bytes.write(to:url,options:.withoutOverwriting)
+                try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+                payloads.append(Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(url.absoluteString.utf8)]))
+            }
+            return Clip(items:payloads,app:"Open Clipboard LAN",bundle:"")
+        }catch{try? FileManager.default.removeItem(at:folder);return nil}
+    }
     private var liveTimer:Timer?
     private var trustURL:URL {dir.appendingPathComponent("lan-trust-v2.dat")}
     func startLive(){
@@ -720,30 +788,40 @@ final class Store: ObservableObject {
         liveTimer?.invalidate();liveTimer=Timer.scheduledTimer(withTimeInterval:0.2,repeats:true){[weak self]_ in self?.liveTick()}
     }
     func offerLive(_ c:Clip){
-        guard livePaired,!paused,c.files.isEmpty,c.first(.png)==nil,c.first(.tiff)==nil,c.first(NSPasteboard.PasteboardType("public.jpeg"))==nil,
-              let plain=c.first(.string),let t=String(data:plain,encoding:.utf8),!t.isEmpty,
-              let data=try? PortableSync.encode([t]),data.count<=1024*1024 else{return}
-        let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
-        if ok==0{liveNotice=language=="vi" ? "Hàng đợi LAN đầy hoặc kết nối chưa sẵn sàng.":"LAN queue full or link unavailable."}
+        guard livePaired,!paused else{return}
+        if !c.files.isEmpty {
+            if let packet=mediaFiles(c.files){sendLivePacket(packet)}
+            else{liveNotice=language=="vi" ? "Tệp vượt ngưỡng tự gửi hoặc không đọc được; chưa truyền.":"File exceeds automatic limit or cannot be read; not sent."}
+            return
+        }
+        if c.kind=="Image" {
+            var png=c.first(.png)
+            if png==nil,let tiff=c.image?.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff){png=bitmap.representation(using:.png,properties:[:])}
+            if let png=png,png.count<=liveLimitBytes,Self.validLANPNG(png){sendLivePacket(Data([79,67,80,77,1])+png)}
+            else{liveNotice=language=="vi" ? "Ảnh vượt ngưỡng hoặc không đọc được; chưa truyền.":"Image exceeds limit or cannot be decoded; not sent."}
+            return
+        }
+        guard let plain=c.first(.string),let t=String(data:plain,encoding:.utf8),!t.isEmpty,let data=try? PortableSync.encode([t]),data.count<=1024*1024 else{return}
+        sendLivePacket(data)
     }
     func liveTick(){
         let nstatus=Int(ocp_live_status());if liveStatus != nstatus {liveStatus=nstatus}
         ocp_live_pause(paused ? 1:0)
         guard livePaired,!paused,historyReadable else{return}
-        // Capture local clipboard changes first and never echo imported data.
         poll()
-        let n=ocp_live_take(nil,0);guard n>0,n<=1024*1024 else{return}
+        let n=ocp_live_take(nil,0);guard n>0,n<=liveWireLimit else{return}
         var data=[UInt8](repeating:0,count:Int(n))
-        guard data.withUnsafeMutableBufferPointer({ocp_live_take($0.baseAddress,Int32($0.count))})==n,
-              let texts=try? PortableSync.decode(Data(data)),texts.count==1,let t=texts.first else{return}
-        let pb=NSPasteboard.general
-        // Do not overwrite another local copy that happened during processing.
-        let canReplace=pb.changeCount==lastChange
-        var c=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(t.utf8)])],app:"Open Clipboard LAN",bundle:"")
-        if let i=clips.firstIndex(where:{$0.kind=="Text" && $0.text==t}){c=clips.remove(at:i);c.date=Date();c.updated=Date()}
+        guard data.withUnsafeMutableBufferPointer({ocp_live_take($0.baseAddress,Int32($0.count))})==n else{return}
+        let pb=NSPasteboard.general,canReplace=pb.changeCount==lastChange
+        var c:Clip
+        if let media=receiveLiveMedia(Data(data)){c=media}
+        else if let texts=try? PortableSync.decode(Data(data)),texts.count==1,let t=texts.first {c=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(t.utf8)])],app:"Open Clipboard LAN",bundle:"")}
+        else{return}
+        if let i=clips.firstIndex(where:{$0.fingerprint==c.fingerprint}){c=clips.remove(at:i);c.date=Date();c.updated=Date()}
         clips.insert(c,at:0);fingerprints[c.fingerprint]=c.id;prune();save()
         guard canReplace,pb.changeCount==lastChange else{status="LAN history received; newer local clipboard kept";return}
-        pb.clearContents();let ok=pb.setString(t,forType:.string);lastChange=pb.changeCount
+        let objects=c.items.map{p -> NSPasteboardItem in let item=NSPasteboardItem();for(type,bytes) in p.formats{item.setData(bytes,forType:NSPasteboard.PasteboardType(type))};return item}
+        pb.clearContents();let ok=pb.writeObjects(objects);lastChange=pb.changeCount
         status=ok ? "LAN clipboard received":"LAN history received; clipboard write failed"
     }
     func stopLive(){liveTimer?.invalidate();liveTimer=nil;ocp_live_stop()}
@@ -1558,7 +1636,7 @@ private final class LANKey { let key = P256.KeyAgreement.PrivateKey() }
 }
 @_cdecl("ocp_crypto_random") func lanCryptoRandom(_ out:UnsafeMutablePointer<UInt8>,_ n:Int32) -> Int32 { SecRandomCopyBytes(kSecRandomDefault,Int(n),out) == errSecSuccess ? 1:0 }
 @_cdecl("ocp_crypto_box") func lanCryptoBox(_ enc:Int32,_ key:UnsafePointer<UInt8>,_ p:UnsafePointer<UInt8>,_ n:Int32,_ out:UnsafeMutablePointer<UInt8>,_ cap:Int32) -> Int32 {
-    do { let k=Data(bytes:key,count:32), d=Data(bytes:p,count:Int(n)); let result = try enc != 0 ? PortableSync.seal(d,key:k) : PortableSync.open(d,key:k); guard result.count <= Int(cap) else { return 0 }; result.copyBytes(to:out,count:result.count); return Int32(result.count) } catch { return 0 }
+    do { let k=Data(bytes:key,count:32), d=Data(bytes:p,count:Int(n)); let result = try enc != 0 ? PortableSync.seal(d,key:k,limit:21*1024*1024) : PortableSync.open(d,key:k,limit:21*1024*1024); guard result.count <= Int(cap) else { return 0 }; result.copyBytes(to:out,count:result.count); return Int32(result.count) } catch { return 0 }
 }
 struct LANPairView: View {
     @ObservedObject var store: Store
@@ -1604,7 +1682,9 @@ struct LANPairView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(tr("Ghép đôi qua Wi-Fi / LAN","Pair over Wi-Fi / LAN")).font(.headline)
-            Text(tr("Ghép đôi một lần: 2 phút, 3 lần sai. Sau khi duyệt, hai máy tự kết nối và chia sẻ văn bản clipboard mới (tối đa 1 MB mỗi mục). Văn bản yêu thích cũ chỉ trao đổi lúc ghép đôi. Tạm dừng ghi nhận cũng tạm dừng chia sẻ.","Pair once: 2 minutes, 3 attempts. After approval, both devices reconnect and share new clipboard text (up to 1 MB per item). Existing favorites are exchanged only at pairing. Pausing capture pauses sharing.")).font(.caption)
+            Text(tr("Ghép đôi một lần; hai máy tự kết nối lại. Đồng bộ văn bản, ảnh PNG và tệp nhỏ. Tạm dừng ghi nhận cũng tạm dừng chia sẻ.","Pair once; both devices reconnect. Sync text, PNG images and small files. Pausing capture also pauses sharing.")).font(.caption)
+            Picker(tr("Ngưỡng tự gửi ảnh/tệp","Automatic image/file limit"),selection:$store.liveLimitMB){ForEach(Store.transferChoices,id:\.self){Text("\($0) MB").tag($0)}}
+            Text(tr("Mặc định 5 MB; giới hạn tổng dung lượng mỗi lần sao chép. Tệp lớn hơn ngưỡng chưa tự truyền; tải theo nhu cầu đang phát triển.","Default 5 MB; total size per copy. Larger files are not sent yet; on-demand delivery is in development.")).font(.caption).foregroundStyle(.secondary)
             if store.livePaired {Text(store.liveStatus==2 ? tr("Đã kết nối · Đồng bộ trực tiếp","Connected · Live sync") : store.liveStatus==3 ? tr("Không mở được cổng LAN","LAN port unavailable") : tr("Đã ghép đôi · Đang tự kết nối","Paired · Reconnecting")).foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Button(tr("Quên thiết bị","Forget device")){store.forgetPairing()};if !store.liveNotice.isEmpty{Text(store.liveNotice).font(.caption)}}
             HStack {
                 Button(tr("Cho phép ghép đôi","Allow pairing")) {start(true)}.disabled(store.livePaired || ![0,3,10].contains(state))
