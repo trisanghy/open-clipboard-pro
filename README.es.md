@@ -65,7 +65,7 @@ Búsqueda aproximada, selección múltiple y pegado de texto/imágenes, fijados,
 
 macOS 13+: abre el DMG, arrastra la app a Applications y ejecútala. Compatible con Intel y Apple Silicon. Firma ad-hoc sin notarización; verifica el origen antes de usar Abrir de todos modos en Privacidad y seguridad. La accesibilidad solo es necesaria para pegar directamente. No ejecutes como root.
 
-Windows: cuando se publique la versión oficial, descarga el EXE adecuado desde Releases o usa el comando de instalación de abajo. No requiere Electron ni .NET. Windows 7 SP1 es un objetivo de API, no una compatibilidad comprobada. Las vistas previas no tienen firma Authenticode.
+Windows: descarga el EXE adecuado desde Releases o usa el comando de instalación de abajo. No requiere Electron ni .NET. Windows 7 SP1 es un objetivo de API, no una compatibilidad comprobada. Los EXE de la versión estable no tienen firma Authenticode.
 
 Instala la versión estable oficial con un comando, sin permisos de administrador. No instala versiones preliminares; se detiene si no hay una versión estable.
 

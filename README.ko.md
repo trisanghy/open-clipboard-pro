@@ -63,9 +63,9 @@
 
 ## 설치 및 업데이트
 
-macOS 13 이상: DMG를 열어 앱을 Applications에 옮긴 뒤 실행합니다. Intel 및 Apple Silicon 지원. 임시 서명만 되어 있으며 공증되지 않았습니다. 출처를 확인한 뒤 필요한 경우 개인정보 보호 및 보안에서 확인 없이 열기를 선택하세요. 직접 붙여넣기에만 손쉬운 사용 권한이 필요합니다. root로 실행하지 마세요.
+macOS 13 이상: DMG를 열어 앱을 Applications에 옮긴 뒤 실행합니다. Intel 및 Apple Silicon 지원. 안정판은 ad-hoc 서명만 되어 있으며 공증되지 않았습니다. 출처를 확인한 뒤 필요한 경우 개인정보 보호 및 보안에서 확인 없이 열기를 선택하세요. 직접 붙여넣기에만 손쉬운 사용 권한이 필요합니다. root로 실행하지 마세요.
 
-Windows: 정식 버전 공개 후 Releases에서 해당 아키텍처의 EXE를 다운로드하거나 아래 설치 명령을 사용하세요. Electron과 .NET은 필요 없습니다. Windows 7 SP1은 API 목표이며 실제 호환성은 미검증입니다. 프리뷰 EXE는 Authenticode 서명이 없습니다.
+Windows: Releases에서 해당 아키텍처의 EXE를 다운로드하거나 아래 설치 명령을 사용하세요. Electron과 .NET은 필요 없습니다. Windows 7 SP1은 API 목표이며 실제 호환성은 미검증입니다. 안정판 EXE는 Authenticode 서명이 없습니다.
 
 관리자 권한 없이 한 명령으로 공식 안정 버전을 설치합니다. 프리뷰는 거부하며 안정 버전이 없으면 설치하지 않습니다.
 

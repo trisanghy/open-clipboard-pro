@@ -63,7 +63,7 @@ Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复
 
 ## 安装与更新
 
-macOS 13 或更高版本：打开 DMG，将应用拖入 Applications 后运行。Intel 和 Apple Silicon 共用一个安装包。预览版采用临时签名，未经公证；验证来源后，如被阻止，可在隐私与安全性中选择仍要打开。直接粘贴需要辅助功能权限。不要以 root 运行。
+macOS 13 或更高版本：打开 DMG，将应用拖入 Applications 后运行。Intel 和 Apple Silicon 共用一个安装包。稳定版采用临时签名，未经公证；验证来源后，如被阻止，可在隐私与安全性中选择仍要打开。直接粘贴需要辅助功能权限。不要以 root 运行。
 
 Windows：从 Releases 下载相应架构的 EXE，或使用下方安装命令。无需 Electron 或 .NET。Windows 7 SP1 仅为 API 目标，实际兼容性尚未验证。稳定版 EXE 未经 Authenticode 签名。
 

@@ -65,7 +65,7 @@ Recherche approximative, sélection et collage groupé texte/images, épingles, 
 
 macOS 13+ : ouvrez le DMG, glissez l'application dans Applications et lancez-la. Compatible Intel et Apple Silicon. Signature ad-hoc sans notarisation ; vérifiez la provenance avant d'utiliser Ouvrir quand même dans Confidentialité et sécurité. Autorisez l'accessibilité uniquement pour le collage direct. N'exécutez pas en root.
 
-Windows : téléchargez l'EXE adapté depuis un artefact CI réussi, décompressez si nécessaire, puis exécutez en utilisateur normal. Aucun installateur, Electron ou .NET requis. Windows 7 SP1 est une cible API, pas une compatibilité validée. EXE non signé Authenticode.
+Windows : téléchargez l'EXE adapté depuis la page officielle Releases, décompressez si nécessaire, puis exécutez en utilisateur normal. Aucun installateur, Electron ou .NET requis. Windows 7 SP1 est une cible API, pas une compatibilité validée. EXE non signé Authenticode.
 
 Installez la version stable officielle avec une seule commande, sans droits administrateur. Les préversions sont exclues ; sans version stable, l'installation s'arrête.
 
