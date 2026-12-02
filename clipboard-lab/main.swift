@@ -6,6 +6,7 @@ import ServiceManagement
 import CryptoKit
 import Security
 import Combine
+import ImageIO
 import UniformTypeIdentifiers
 
 enum BuildInfo {
@@ -490,7 +491,29 @@ final class Store: ObservableObject {
     func copyTransformed(_ value: String) {
         let pb = NSPasteboard.general; pb.clearContents(); let ok = pb.setString(value, forType: .string); lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok { playCue(.copy) }
     }
+    @Published var customRGB = UserDefaults.standard.array(forKey:"customRGB") as? [Double] ?? [0.737,0.486,1] { didSet { defaults.set(customRGB,forKey:"customRGB") } }
+    @Published var wallpaperImage: NSImage?
+    @Published var wallpaperOpacity = UserDefaults.standard.object(forKey:"wallpaperOpacity") as? Double ?? 0.22 {didSet{defaults.set(wallpaperOpacity,forKey:"wallpaperOpacity")}}
+    var wallpaperURL: URL {dir.appendingPathComponent("wallpaper.jpg")}
+    func loadWallpaper(){wallpaperImage=NSImage(contentsOf:wallpaperURL)}
+    func chooseWallpaper(){
+        let p=NSOpenPanel();p.allowedContentTypes=[.image];p.allowsMultipleSelection=false
+        guard p.runModal() == .OK, let url=p.url else{return}
+        do {
+            let size=(try url.resourceValues(forKeys:[.fileSizeKey])).fileSize ?? 0
+            guard size>0,size<=40*1024*1024,let src=CGImageSourceCreateWithURL(url as CFURL,nil),
+                  let img=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1800] as CFDictionary),
+                  let data=NSBitmapImageRep(cgImage:img).representation(using:.jpeg,properties:[.compressionFactor:0.85]) else{throw CocoaError(.fileReadCorruptFile)}
+            try data.write(to:wallpaperURL,options:.atomic);loadWallpaper()
+        } catch {self.error=error.localizedDescription}
+    }
+    func removeWallpaper(){do {if FileManager.default.fileExists(atPath:wallpaperURL.path){try FileManager.default.removeItem(at:wallpaperURL)};wallpaperImage=nil}catch{self.error=error.localizedDescription}}
+    func changeSystemEffects(_ enabled:Bool){
+        let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/defaults");p.arguments=["write","com.apple.systemsound","com.apple.sound.uiaudio.enabled","-int",enabled ? "1":"0"]
+        do {try p.run();p.waitUntilExit();status=p.terminationStatus==0 ? (language=="vi" ? "Đã ghi tùy chọn âm giao diện; kiểm tra trong cài đặt hệ thống.":"Interface sound preference saved; check System Settings."):"Could not change system effects"}catch{self.error=error.localizedDescription}
+    }
     var themeAccent: Color {
+        if accentName=="Custom", customRGB.count==3 {return Color(red:customRGB[0],green:customRGB[1],blue:customRGB[2])}
         switch accentName {
         case "Purple": return Color(red: 0.737, green: 0.486, blue: 1)
         case "Blue": return .blue
@@ -818,6 +841,38 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) { ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
+
+enum SmartFind {
+    static func normalize(_ s:String)->String {
+        s.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"vi")).lowercased().replacingOccurrences(of:"đ",with:"d")
+    }
+    static func words(_ s:String)->[String] { s.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init) }
+    static func near(_ a:String,_ b:String)->Bool {
+        let x=Array(a), y=Array(b), limit=x.count>=7 ? 2:1
+        guard x.count>=3, x.count<=40, abs(x.count-y.count)<=limit else{return false}
+        var prev=Array(0...y.count), older=prev
+        for i in 1...x.count {
+            var row=[i]+Array(repeating:0,count:y.count)
+            if !y.isEmpty { for j in 1...y.count {
+                row[j]=min(prev[j]+1,row[j-1]+1,prev[j-1]+(x[i-1]==y[j-1] ? 0:1))
+                if i>1 && j>1 && x[i-1]==y[j-2] && x[i-2]==y[j-1] {row[j]=min(row[j],older[j-2]+1)}
+            }}
+            older=prev;prev=row
+        }
+        return prev[y.count]<=limit
+    }
+    static func score(_ query:String,_ fields:[String])->Int? {
+        let q=normalize(query.trimmingCharacters(in:.whitespacesAndNewlines));if q.isEmpty{return 0}
+        let f=fields.map{normalize($0)}
+        if f.contains(where:{$0.contains(q)}){return 0}
+        let qs=words(q);guard !qs.isEmpty,qs.count<=12 else{return nil}
+        let hay=f.joined(separator:" ");let ws=Array(words(String(hay.prefix(24000))).prefix(1500))
+        var rank=1
+        for t in qs {if hay.contains(t){continue};guard ws.contains(where:{near(t,$0)}) else{return nil};rank+=2}
+        return rank
+    }
+}
+
 struct MainView: View {
     @ObservedObject var store: Store
     @State private var search = ""
@@ -838,12 +893,15 @@ struct MainView: View {
     @FocusState private var searchFocused: Bool
     var results: [Clip] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matching = store.clips.filter { c in
-            (sourceFilter.isEmpty || c.app == sourceFilter) && (dateFilter == "Any time" || (dateFilter == "Today" && Calendar.current.isDateInToday(c.date)) || (dateFilter == "Last 7 days" && c.date >= Date().addingTimeInterval(-7 * 86400))) && (tab == "All" || (tab == "Favorites" && c.favorite) || (tab == "Queue" && store.queue.contains(c.id))) && (filter == "All types" || c.kind == filter) && (q.isEmpty || [c.title,c.text,c.app,c.summary,c.kind].contains(where: { $0.range(of: q, options: [.caseInsensitive,.diacriticInsensitive]) != nil }))
+        let candidates = store.clips.filter { c in
+            (sourceFilter.isEmpty || c.app == sourceFilter) && (dateFilter == "Any time" || (dateFilter == "Today" && Calendar.current.isDateInToday(c.date)) || (dateFilter == "Last 7 days" && c.date >= Date().addingTimeInterval(-7 * 86400))) && (tab == "All" || (tab == "Favorites" && c.favorite) || (tab == "Queue" && store.queue.contains(c.id))) && (filter == "All types" || c.kind == filter)
         }
+        let scored = candidates.compactMap { c -> (Clip,Int)? in guard let score = SmartFind.score(q,[c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
+        let matching = scored.map{$0.0}
         if tab == "Queue" { return matching.sorted { (store.queue.firstIndex(of: $0.id) ?? Int.max) < (store.queue.firstIndex(of: $1.id) ?? Int.max) } }
         let pinned = matching.filter(\.isPinned).sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
         let normal = matching.filter { !$0.isPinned }
+        if !q.isEmpty && sortOrder == "Newest" { return pinned + scored.filter{!$0.0.isPinned}.enumerated().sorted{ $0.element.1 == $1.element.1 ? $0.offset < $1.offset : $0.element.1 < $1.element.1 }.map{$0.element.0} }
         if sortOrder == "Oldest" { return pinned + normal.sorted { $0.date < $1.date } }
         if sortOrder == "A–Z" { return pinned + normal.sorted { $0.summary.localizedStandardCompare($1.summary) == .orderedAscending } }
         return pinned + normal
@@ -906,7 +964,7 @@ struct MainView: View {
             } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { if current != nil { confirm = true } } }
             Divider()
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(); Menu { Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.tr("Delete selected"), role: .destructive) { confirm = true }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
-        }.frame(minWidth: 420, minHeight: 460).background(backgroundColor).tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
+        }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { if let c = current { store.paste(c) } }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
 
         .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
@@ -1212,6 +1270,11 @@ struct ShortcutSettings: View {
                     Button(store.language == "vi" ? "Mở cài đặt âm thanh hệ thống" : "Open system sound settings") {
                         if let url = URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension") { NSWorkspace.shared.open(url) }
                     }
+                    Divider()
+                    Text(store.language=="vi" ? "Âm thanh hệ thống":"System interface sounds").font(.headline)
+                    Text(store.language=="vi" ? "Tắt hiệu ứng giao diện macOS nói chung, không riêng copy/paste. Âm của ứng dụng khác có thể vẫn phát.":"Changes general macOS interface effects, not just copy/paste. Other apps may still play sounds.").font(.caption).foregroundStyle(.secondary)
+                    HStack {Button(store.language=="vi" ? "Tắt âm giao diện":"Disable interface sounds"){store.changeSystemEffects(false)};Button(store.language=="vi" ? "Bật lại":"Enable again"){store.changeSystemEffects(true)}}
+                    Button(store.language=="vi" ? "Mở cài đặt âm thanh":"Open Sound settings"){if let u=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(u)}}
                     Button(store.tr("Open Accessibility settings")) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
                     Text(store.tr("Accessibility is only required for direct paste.")).font(.caption).foregroundStyle(.secondary)
                 }.padding(.trailing, 6)
@@ -1227,7 +1290,22 @@ struct SettingsView: View {
         HStack { Text(store.tr("Settings")).font(.title2.bold()); Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }
         TabView {
             Form { Picker(store.tr("Language"), selection: $store.language) { Text("Tiếng Việt").tag("vi"); Text("English").tag("en") }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.language == "vi" ? "Bấm một lần để dán trực tiếp" : "Single click to paste directly", isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Toggle(store.tr("Keep window on top"), isOn: $store.floating); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).tabItem { Label(store.tr("General"), systemImage: "gear") }
-            Form { Picker(store.tr("Theme"), selection: $store.theme) { ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"], id: \.self) { Text(store.tr($0)).tag($0) } }; Picker(store.tr("Custom accent"), selection: $store.accentName) { ForEach(["Theme","Purple","Blue","Green","Pink","Orange"], id: \.self) { Text(store.tr($0)).tag($0) } }; Slider(value: $store.fontSize, in: 11...20, step: 1) { Text("Text size: \(Int(store.fontSize))") }; Slider(value: $store.rowSize, in: 52...110, step: 2) { Text(store.tr("Row height")) }; Slider(value: $store.opacity, in: 0.6...1, step: 0.05) { Text(store.tr("Window opacity")) } }.padding(16).tabItem { Label(store.tr("Appearance"), systemImage: "paintpalette") }
+            ScrollView { VStack(alignment:.leading,spacing:12) {
+                Picker(store.tr("Theme"),selection:$store.theme){ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"],id:\.self){Text(store.tr($0)).tag($0)}}
+                Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
+                ColorPicker(store.language=="vi" ? "Vòng màu tự do":"Custom color",selection:Binding(get:{store.themeAccent},set:{color in if let c=NSColor(color).usingColorSpace(.sRGB){store.customRGB=[Double(c.redComponent),Double(c.greenComponent),Double(c.blueComponent)];store.accentName="Custom"}}),supportsOpacity:false)
+                    .onAppear{NSColorPanel.shared.mode = .wheel}
+                Divider()
+                Text(store.language=="vi" ? "Hình nền cá nhân":"Personal wallpaper").font(.headline)
+                HStack {Button(store.language=="vi" ? "Chọn ảnh…":"Choose image…"){store.chooseWallpaper()};Button(store.language=="vi" ? "Xóa ảnh":"Remove image"){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
+                Slider(value:$store.wallpaperOpacity,in:0...0.65,step:0.05){Text((store.language=="vi" ? "Độ hiện hình nền: ":"Wallpaper visibility: ")+String(Int(store.wallpaperOpacity*100))+"%")}
+                if let image=store.wallpaperImage{Image(nsImage:image).resizable().scaledToFit().frame(maxHeight:100)}
+                Divider()
+                Slider(value:$store.fontSize,in:11...20,step:1){Text((store.language=="vi" ? "Cỡ chữ: ":"Text size: ")+"\(Int(store.fontSize))")}
+                Slider(value:$store.rowSize,in:52...110,step:2){Text(store.tr("Row height"))}
+                Slider(value:$store.opacity,in:0.6...1,step:0.05){Text(store.tr("Window opacity"))}
+            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.tabItem {Label(store.tr("Appearance"),systemImage:"paintpalette")}
+
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
                     Toggle(store.tr("Enable sounds"),isOn:$store.soundEnabled)
@@ -1331,6 +1409,7 @@ struct LANPairView: View {
 }
 
 func runStorageSelfTest() throws {
+    guard SmartFind.score("dien thoai",["Điện thoại"])==0, SmartFind.score("clibpoard",["clipboard"]) != nil, SmartFind.score("zzzzz",["clipboard"]) == nil else{throw CocoaError(.fileReadCorruptFile)}
     guard ocp_lan_selftest() == 0 else { throw CocoaError(.fileReadCorruptFile) }
     print("PASS LAN native ECDH, directional keys, AES-GCM and tamper rejection")
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-test-" + UUID().uuidString, isDirectory: true)

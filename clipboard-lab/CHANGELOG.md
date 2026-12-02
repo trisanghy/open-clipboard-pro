@@ -1,3 +1,8 @@
+# Search, appearance and sound controls
+- Accent-insensitive search including Vietnamese đ, word matching and bounded typo/transposition matching on Mac and Windows. Exact matches preferred while preserving pins and queue order.
+- Mac custom color picker, local wallpaper import with downsampling, opacity and removal; Windows native color dialog and local wallpaper on main header and list rows. Windows wallpaper opacity currently fixed, empty list background remains solid.
+- Mac explicit system interface sounds off/on controls and settings shortcut; Windows Sound settings accessible in menu. No claim of copy/paste-specific global mute. New builds and real interaction testing pending.
+
 # LAN pairing follow-up
 - Add live session countdown and native ECDH / directional key / AES-GCM / tamper self-tests on both OSes. These tests do not replace real network and adversarial testing.
 - Fix Mac tab and toolbar hit regions: entire button surface is clickable, minimum height 44.
