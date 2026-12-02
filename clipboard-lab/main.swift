@@ -508,9 +508,10 @@ final class Store: ObservableObject {
         } catch {self.error=error.localizedDescription}
     }
     func removeWallpaper(){do {if FileManager.default.fileExists(atPath:wallpaperURL.path){try FileManager.default.removeItem(at:wallpaperURL)};wallpaperImage=nil}catch{self.error=error.localizedDescription}}
+    @Published var systemEffectsNotice = ""
     func changeSystemEffects(_ enabled:Bool){
         let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/defaults");p.arguments=["write","com.apple.systemsound","com.apple.sound.uiaudio.enabled","-int",enabled ? "1":"0"]
-        do {try p.run();p.waitUntilExit();status=p.terminationStatus==0 ? (language=="vi" ? "Đã ghi tùy chọn âm giao diện; kiểm tra trong cài đặt hệ thống.":"Interface sound preference saved; check System Settings."):"Could not change system effects"}catch{self.error=error.localizedDescription}
+        do {try p.run();p.waitUntilExit();systemEffectsNotice=p.terminationStatus==0 ? (language=="vi" ? "Đã ghi tùy chọn âm giao diện; kiểm tra trong cài đặt hệ thống.":"Interface sound preference saved; check System Settings."):"Could not change system effects"}catch{self.error=error.localizedDescription}
     }
     var themeAccent: Color {
         if accentName=="Custom", customRGB.count==3 {return Color(red:customRGB[0],green:customRGB[1],blue:customRGB[2])}
@@ -1264,17 +1265,6 @@ struct ShortcutSettings: View {
                         ForEach(0..<10, id: \.self) { i in row("favorite\(i)", store.language == "vi" ? "Dán mục yêu thích \(i+1)" : "Paste favorite \(i+1)") }
                     }
                     Divider()
-                    Divider()
-                    Text(store.language == "vi" ? "Tránh âm kép" : "Avoid duplicate sounds").font(.headline)
-                    Text(store.language == "vi" ? "Open Clipboard Pro chỉ phát một âm cho thao tác do app xử lý. Không có công tắc hệ thống riêng để tắt âm sao chép/dán của mọi ứng dụng. Nếu nghe hai âm, hãy tắt âm trong ứng dụng nguồn hoặc trình quản lý clipboard khác. Bạn cũng có thể tự chọn tắt hiệu ứng giao diện trong Cài đặt hệ thống (ảnh hưởng các hiệu ứng khác). App không tự tắt cảnh báo hay âm lượng máy." : "Open Clipboard Pro plays one cue for actions it handles. There is no universal copy/paste-only mute. Disable sounds in another clipboard manager or source app. You may manually disable interface effects in System Settings, which affects other effects. The app does not automatically mute alerts or system volume.").font(.caption).foregroundStyle(.secondary)
-                    Button(store.language == "vi" ? "Mở cài đặt âm thanh hệ thống" : "Open system sound settings") {
-                        if let url = URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension") { NSWorkspace.shared.open(url) }
-                    }
-                    Divider()
-                    Text(store.language=="vi" ? "Âm thanh hệ thống":"System interface sounds").font(.headline)
-                    Text(store.language=="vi" ? "Tắt hiệu ứng giao diện macOS nói chung, không riêng copy/paste. Âm của ứng dụng khác có thể vẫn phát.":"Changes general macOS interface effects, not just copy/paste. Other apps may still play sounds.").font(.caption).foregroundStyle(.secondary)
-                    HStack {Button(store.language=="vi" ? "Tắt âm giao diện":"Disable interface sounds"){store.changeSystemEffects(false)};Button(store.language=="vi" ? "Bật lại":"Enable again"){store.changeSystemEffects(true)}}
-                    Button(store.language=="vi" ? "Mở cài đặt âm thanh":"Open Sound settings"){if let u=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(u)}}
                     Button(store.tr("Open Accessibility settings")) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
                     Text(store.tr("Accessibility is only required for direct paste.")).font(.caption).foregroundStyle(.secondary)
                 }.padding(.trailing, 6)
@@ -1316,6 +1306,12 @@ struct SettingsView: View {
                     HStack { Toggle(store.tr("Paste shortcut sound"),isOn:$store.soundPaste); Spacer(); Button(store.tr("Listen")) { store.playCue(.paste,preview:true) } }
                     HStack { Toggle(store.tr("Direct paste sound"),isOn:$store.soundDirect); Spacer(); Button(store.tr("Listen")) { store.playCue(.direct,preview:true) } }
                     Text(store.language == "vi" ? "Âm dán thường nhận biết Cmd+V/Cmd+Shift+V bên ngoài app, không xác nhận nội dung đã dán. Cần quyền Trợ năng và có thể cần Giám sát đầu vào; không lưu phím hay văn bản. Âm tự tổng hợp, không tải mạng." : "Manual paste cue observes Cmd+V/Cmd+Shift+V outside the app, not paste completion. Accessibility and possibly Input Monitoring are required; no keys or text are stored. Original offline synthesized sounds.").font(.caption).foregroundStyle(.secondary)
+                    Divider()
+                    Text(store.language=="vi" ? "Âm thanh hệ thống":"System interface sounds").font(.headline)
+                    Text(store.language=="vi" ? "Tắt hiệu ứng giao diện macOS nói chung, không riêng copy/paste. Âm do ứng dụng khác phát có thể vẫn còn.":"Changes general macOS interface effects, not only copy/paste. Other apps may still play sounds.").font(.caption).foregroundStyle(.secondary)
+                    HStack {Button(store.language=="vi" ? "Tắt âm giao diện":"Disable interface sounds"){store.changeSystemEffects(false)};Button(store.language=="vi" ? "Bật lại":"Enable again"){store.changeSystemEffects(true)}}
+                    Button(store.language=="vi" ? "Mở cài đặt âm thanh":"Open Sound settings"){if let u=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(u)}}
+                    if !store.systemEffectsNotice.isEmpty {Text(store.systemEffectsNotice).font(.caption).foregroundStyle(.secondary)}
                     Button(store.tr("Open Accessibility settings")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
                     Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
@@ -1325,7 +1321,7 @@ struct SettingsView: View {
             ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.language == "vi" ? "Trao đổi mã hóa Mac / Windows" : "Encrypted Mac / Windows exchange").font(.headline); Text(store.language == "vi" ? "Chỉ văn bản yêu thích. Chọn cùng khóa riêng trên hai máy; không đặt khóa trong thư mục chia sẻ. Chọn tệp trên LAN hoặc cloud; chưa tự đồng bộ." : "Favorite plain text only. Use the same private key on both devices; keep it outside the shared folder. Choose a LAN or cloud file; no automatic sync yet.").font(.caption); HStack { Button(store.language == "vi" ? "Tạo khóa" : "Create key") { store.portableKey() }; Button(store.language == "vi" ? "Gửi văn bản" : "Send text") { store.portableExchange(exporting:true) }; Button(store.language == "vi" ? "Nhận văn bản" : "Receive text") { store.portableExchange(exporting:false) } }; Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-    }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading) }
+    }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading).tint(store.themeAccent) }
 }
 
 // Platform crypto bridge for shared LAN transport. No private key or code is persisted.
