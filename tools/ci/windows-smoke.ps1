@@ -27,6 +27,16 @@ function Wait-For([scriptblock]$Condition,[string]$What) {
 function Cmd([IntPtr]$h,[int]$id) {
   if (![OCPTest]::PostMessage($h,0x111,[IntPtr]$id,[IntPtr]::Zero)) { throw "Post command $id failed" }
 }
+function Copy-Check([IntPtr]$h,[string]$Expected,[string]$What) {
+  # SendMessage is synchronous: the test must not read the clipboard before copy finishes.
+  [void][OCPTest]::SendMessage($h,0x111,[IntPtr]103,[IntPtr]::Zero)
+  try { Wait-For { (Get-Clipboard -Raw) -eq $Expected } $What }
+  catch {
+    $actual=Get-Clipboard -Raw
+    $sel=[OCPTest]::SendMessage([OCPTest]::GetDlgItem($h,101),0x188,[IntPtr]::Zero,[IntPtr]::Zero)
+    throw "$What failed. Selected row: $sel. Actual fixture: '$actual'. Expected fixture: '$Expected'."
+  }
+}
 function Count-Items([IntPtr]$h) { [OCPTest]::SendMessage([OCPTest]::GetDlgItem($h,101),0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() }
 function Editor-Window { [OCPTest]::FindWindow('OpenClipboardProEditor',[NullString]::Value) }
 function Capture-Window([IntPtr]$h,[string]$name) {
@@ -72,16 +82,14 @@ foreach ($arch in @('i686','x86_64')) {
     $n=Count-Items $h
     Set-Clipboard -Value $b
     Wait-For { (Count-Items $h) -gt $n } "second clipboard capture $arch"
-    Cmd $h 103
-    Wait-For { (Get-Clipboard -Raw) -eq $a } "pinned item remains first $arch"
+    Copy-Check $h $a "pinned item remains first $arch"
     Cmd $h 112
     Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "editor $arch"
     $editor=Editor-Window
     [void][OCPTest]::SendMessage([OCPTest]::GetDlgItem($editor,1),0xC,[IntPtr]::Zero,$edited)
     Cmd $editor 2
     Wait-For { (Editor-Window) -eq [IntPtr]::Zero } "save edited item $arch"
-    Cmd $h 103
-    Wait-For { (Get-Clipboard -Raw) -eq $edited } "edited clipboard payload $arch"
+    Copy-Check $h $edited "edited clipboard payload $arch"
     Capture-Window $h "windows-$arch"
     Cmd $h 113
     Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "floating note $arch"

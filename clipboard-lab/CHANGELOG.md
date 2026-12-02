@@ -1,3 +1,7 @@
+# Clipboard contention audit
+- Windows x64 reached edited-copy assertion after pin succeeded; x86 passed. Add bounded retry for clipboard ownership, preallocate formats before clearing, report failures, and synchronize copy commands in CI to avoid competing reads.
+- Re-run both architectures; no release until evidence passes.
+
 # Reliability audit
 - Separate Windows CI history and notes per architecture; test corrupt-file preservation on both systems.
 - Prevent writing an empty history over unreadable data; retain original archive. Avoid direct paste into this app or after clipboard changes; keep queued item if copying fails.
