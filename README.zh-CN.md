@@ -52,7 +52,7 @@ Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复
 
 ## 下载
 
-最近一致验证的提交：ffcb877。双平台 CI 通过后在 Releases 提供安装包及 SHA-256。
+最近一致验证的提交：fec8869。双平台 CI 通过后在 Releases 提供安装包及 SHA-256。
 
 正式下载将在发布页面提供，不在公开 README 中提供测试版下载或临时启动命令。
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## 截图与测试证据
 
-已测试构建（ffcb877）的真实 CI 窗口截图。全面交互验证尚未完成。
+已测试构建（fec8869）的真实 CI 窗口截图。全面交互验证尚未完成。
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

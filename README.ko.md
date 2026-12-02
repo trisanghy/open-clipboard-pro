@@ -52,7 +52,7 @@
 
 ## 다운로드
 
-최신 공통 검증 커밋: ffcb877. 두 CI가 통과하면 Releases에 패키지와 SHA-256을 제공합니다.
+최신 공통 검증 커밋: fec8869. 두 CI가 통과하면 Releases에 패키지와 SHA-256을 제공합니다.
 
 공식 다운로드는 릴리스 페이지에 제공됩니다. 공개 README에는 테스트 링크나 임시 실행 명령을 게시하지 않습니다.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## 스크린샷과 테스트
 
-테스트된 빌드(ffcb877)의 실제 CI 창 캡처입니다. 전체 조작 검증은 미완료입니다.
+테스트된 빌드(fec8869)의 실제 CI 창 캡처입니다. 전체 조작 검증은 미완료입니다.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

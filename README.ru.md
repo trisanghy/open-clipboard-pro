@@ -52,7 +52,7 @@
 
 ## Загрузки
 
-Последний общий проверенный коммит: ffcb877. Пакеты и SHA-256 публикуются в Releases после успешных CI обеих платформ.
+Последний общий проверенный коммит: fec8869. Пакеты и SHA-256 публикуются в Releases после успешных CI обеих платформ.
 
 Официальные загрузки появятся на странице релизов. Ссылки на тестовые сборки и временный запуск не публикуются в README.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Снимки экрана и тесты
 
-Реальные снимки окон CI проверенной сборки (ffcb877). Полная интерактивная проверка ещё не завершена.
+Реальные снимки окон CI проверенной сборки (fec8869). Полная интерактивная проверка ещё не завершена.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

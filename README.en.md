@@ -62,7 +62,7 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 
 ## Downloads
 
-Latest matching verified baseline: ffcb877. Release packages and checksums are listed on Releases after both native CI jobs pass.
+Latest matching verified baseline: fec8869. Release packages and checksums are listed on Releases after both native CI jobs pass.
 
 Official stable downloads will appear here when released. Preview download and temporary-run instructions are not included in the public README.
 
@@ -112,11 +112,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Screenshots and test evidence
 
-Real CI screenshots from the tested build (ffcb877). Full interactive verification remains pending.
+Real CI screenshots from the tested build (fec8869). Full interactive verification remains pending.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

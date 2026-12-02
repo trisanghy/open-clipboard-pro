@@ -52,7 +52,7 @@ Recherche approximative, sélection et collage groupé texte/images, épingles, 
 
 ## Téléchargements
 
-Dernier commit commun vérifié : ffcb877. Les paquets et SHA-256 seront disponibles dans Releases après réussite des deux CI.
+Dernier commit commun vérifié : fec8869. Les paquets et SHA-256 seront disponibles dans Releases après réussite des deux CI.
 
 Les téléchargements officiels seront disponibles dans Releases. Le README public ne contient pas de liens de test ni de commandes de lancement temporaire.
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## Captures d'écran et tests
 
-Captures réelles des fenêtres CI de la compilation testée (ffcb877). La validation interactive complète reste à faire.
+Captures réelles des fenêtres CI de la compilation testée (fec8869). La validation interactive complète reste à faire.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

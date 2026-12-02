@@ -62,7 +62,7 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 
 ## Tải xuống
 
-Mốc kiểm thử đồng nhất mới nhất: ffcb877. Bộ tải và SHA-256 xuất hiện trên Releases khi cả hai CI đạt.
+Mốc kiểm thử đồng nhất mới nhất: fec8869. Bộ tải và SHA-256 xuất hiện trên Releases khi cả hai CI đạt.
 
 Bộ tải chính thức sẽ xuất hiện tại trang Release sau khi phát hành. README công khai không chứa lệnh chạy tạm hay link tải bản kiểm thử.
 
@@ -116,11 +116,11 @@ Bản sửa mã nguồn `fec8869` bật mặc định âm sao chép, âm phím t
 
 ## Ảnh chụp và kết quả kiểm thử
 
-Ảnh chụp cửa sổ thật từ CI của bản đã kiểm thử (ffcb877). Kiểm thử tương tác toàn diện vẫn chưa hoàn tất.
+Ảnh chụp cửa sổ thật từ CI của bản đã kiểm thử (fec8869). Kiểm thử tương tác toàn diện vẫn chưa hoàn tất.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Danh sách kiểm thử](docs/TESTING.md)
 

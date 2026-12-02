@@ -52,7 +52,7 @@
 
 ## ダウンロード
 
-最新の一致する検証済みコミット：ffcb877。両 CI の成功後、Releases に配布物と SHA-256 を掲載します。
+最新の一致する検証済みコミット：fec8869。両 CI の成功後、Releases に配布物と SHA-256 を掲載します。
 
 正式版はリリースページで提供します。公開 README にプレビュー用リンクや一時実行コマンドは掲載しません。
 
@@ -96,11 +96,11 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ## スクリーンショットとテスト
 
-テスト済みビルド（ffcb877）の実際の CI ウィンドウ画像です。全操作の検証は未完了です。
+テスト済みビルド（fec8869）の実際の CI ウィンドウ画像です。全操作の検証は未完了です。
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/59f0d4b3945ea4f796acce90cf14964f900d7f96/macos/screenshot.png" width="320" alt="macOS tested baseline fec8869"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/522cbe03f923a42bf38b5ce3467eef3e3c291201/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 
