@@ -36,7 +36,8 @@ jobs:
           done
           iconutil -c icns ../dist/icon.iconset -o "$app/Contents/Resources/AppIcon.icns"
           for arch in arm64 x86_64; do
-            xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" main.swift -o "../dist/clipboard-$arch" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
+            xcrun clang++ -std=c++17 -O2 -target "$arch-apple-macos13.0" -c lan/lan.cpp -o "../dist/lan-$arch.o"
+            xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -import-objc-header lan/lan.h "../dist/lan-$arch.o" -Xlinker -lc++ main.swift -o "../dist/clipboard-$arch" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
           done
           lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
           lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64

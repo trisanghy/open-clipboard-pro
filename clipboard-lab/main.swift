@@ -4,6 +4,8 @@ import Carbon
 import ApplicationServices
 import ServiceManagement
 import CryptoKit
+import Security
+import Combine
 import UniformTypeIdentifiers
 
 enum BuildInfo {
@@ -622,6 +624,14 @@ final class Store: ObservableObject {
     func portableKey() {
         do { try PortableSync.createKey() } catch { self.error = error.localizedDescription }
     }
+    func mergeLANFavorites(_ texts:[String]) throws {
+        guard historyReadable else {throw CocoaError(.fileWriteUnknown)}
+        for t in texts {
+            if let i=clips.firstIndex(where:{$0.kind=="Text" && $0.text==t}) { if !clips[i].favorite { clips[i].favorite=true;clips[i].updated=Date() } }
+            else {var c=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(t.utf8)])],app:"Open Clipboard LAN",bundle:"");c.favorite=true;clips.append(c)}
+        }
+        rebuildIndex();prune();save()
+    }
     func portableExchange(exporting: Bool) {
         guard historyReadable else { return }
         do {
@@ -805,7 +815,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
     func handleKey(_ id: UInt32) { if id == 1 { toggle() } else if id == 2 { store.plain.toggle() } else if id == 3 { store.next() } else if (10...29).contains(id) { let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips; let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) } } }
-    func applicationWillTerminate(_ notification: Notification) { if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
+    func applicationWillTerminate(_ notification: Notification) { ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
 struct MainView: View {
@@ -1233,11 +1243,90 @@ struct SettingsView: View {
             }.tabItem { Label(store.tr("Sounds"),systemImage:"speaker.wave.2") }
             ShortcutSettings(store: store).padding(16).tabItem { Label(store.tr("Shortcuts"), systemImage: "keyboard") }
             ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Privacy"), systemImage: "lock.shield") }
-            ScrollView { VStack(alignment: .leading, spacing: 12) { Text(store.language == "vi" ? "Trao đổi mã hóa Mac / Windows" : "Encrypted Mac / Windows exchange").font(.headline); Text(store.language == "vi" ? "Chỉ văn bản yêu thích. Chọn cùng khóa riêng trên hai máy; không đặt khóa trong thư mục chia sẻ. Chọn tệp trên LAN hoặc cloud; chưa tự đồng bộ." : "Favorite plain text only. Use the same private key on both devices; keep it outside the shared folder. Choose a LAN or cloud file; no automatic sync yet.").font(.caption); HStack { Button(store.language == "vi" ? "Tạo khóa" : "Create key") { store.portableKey() }; Button(store.language == "vi" ? "Gửi văn bản" : "Send text") { store.portableExchange(exporting:true) }; Button(store.language == "vi" ? "Nhận văn bản" : "Receive text") { store.portableExchange(exporting:false) } }; Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
+            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.language == "vi" ? "Trao đổi mã hóa Mac / Windows" : "Encrypted Mac / Windows exchange").font(.headline); Text(store.language == "vi" ? "Chỉ văn bản yêu thích. Chọn cùng khóa riêng trên hai máy; không đặt khóa trong thư mục chia sẻ. Chọn tệp trên LAN hoặc cloud; chưa tự đồng bộ." : "Favorite plain text only. Use the same private key on both devices; keep it outside the shared folder. Choose a LAN or cloud file; no automatic sync yet.").font(.caption); HStack { Button(store.language == "vi" ? "Tạo khóa" : "Create key") { store.portableKey() }; Button(store.language == "vi" ? "Gửi văn bản" : "Send text") { store.portableExchange(exporting:true) }; Button(store.language == "vi" ? "Nhận văn bản" : "Receive text") { store.portableExchange(exporting:false) } }; Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
     }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading) }
 }
+
+// Platform crypto bridge for shared LAN transport. No private key or code is persisted.
+private final class LANKey { let key = P256.KeyAgreement.PrivateKey() }
+@_cdecl("ocp_crypto_generate") func lanCryptoGenerate(_ out: UnsafeMutablePointer<UInt8>) -> UnsafeMutableRawPointer? {
+    let k = LANKey(); let pub = k.key.publicKey.x963Representation
+    pub.copyBytes(to: out,count:65); return Unmanaged.passRetained(k).toOpaque()
+}
+@_cdecl("ocp_crypto_derive") func lanCryptoDerive(_ ctx: UnsafeMutableRawPointer,_ pub: UnsafePointer<UInt8>,_ out: UnsafeMutablePointer<UInt8>) -> Int32 {
+    do { let k = Unmanaged<LANKey>.fromOpaque(ctx).takeUnretainedValue(); let peer = try P256.KeyAgreement.PublicKey(x963Representation:Data(bytes:pub,count:65)); let secret = try k.key.sharedSecretFromKeyAgreement(with:peer); secret.withUnsafeBytes { out.update(from:$0.bindMemory(to:UInt8.self).baseAddress!,count:32) }; return 1 } catch { return 0 }
+}
+@_cdecl("ocp_crypto_free") func lanCryptoFree(_ ctx: UnsafeMutableRawPointer) { Unmanaged<LANKey>.fromOpaque(ctx).release() }
+@_cdecl("ocp_crypto_hash") func lanCryptoHash(_ p:UnsafePointer<UInt8>,_ n:Int32,_ out:UnsafeMutablePointer<UInt8>) -> Int32 {
+    guard n>0 else { return 0 }; Data(SHA256.hash(data:Data(bytes:p,count:Int(n)))).copyBytes(to:out,count:32); return 1
+}
+@_cdecl("ocp_crypto_random") func lanCryptoRandom(_ out:UnsafeMutablePointer<UInt8>,_ n:Int32) -> Int32 { SecRandomCopyBytes(kSecRandomDefault,Int(n),out) == errSecSuccess ? 1:0 }
+@_cdecl("ocp_crypto_box") func lanCryptoBox(_ enc:Int32,_ key:UnsafePointer<UInt8>,_ p:UnsafePointer<UInt8>,_ n:Int32,_ out:UnsafeMutablePointer<UInt8>,_ cap:Int32) -> Int32 {
+    do { let k=Data(bytes:key,count:32), d=Data(bytes:p,count:Int(n)); let result = try enc != 0 ? PortableSync.seal(d,key:k) : PortableSync.open(d,key:k); guard result.count <= Int(cap) else { return 0 }; result.copyBytes(to:out,count:result.count); return Int32(result.count) } catch { return 0 }
+}
+struct LANPairView: View {
+    @ObservedObject var store: Store
+    @State private var state = 0
+    @State private var info = ""
+    @State private var code = ""
+    @State private var ip = ""
+    @State private var entered = ""
+    @State private var result = ""
+    let clock = Timer.publish(every:0.25,on:.main,in:.common).autoconnect()
+    func tr(_ vi:String,_ en:String)->String { store.language == "vi" ? vi:en }
+    func read(_ f:(UnsafeMutablePointer<CChar>?,Int32)->Int32)->String {
+        var b=[CChar](repeating:0,count:1024); _=b.withUnsafeMutableBufferPointer { f($0.baseAddress,Int32($0.count)) }; return String(cString:b)
+    }
+    func payload()->Data? {
+        do { let texts=store.clips.filter{$0.favorite && $0.kind=="Text"}.map(\.text); return texts.isEmpty ? Data():try PortableSync.encode(texts) }
+        catch { result=tr("Văn bản vượt giới hạn trao đổi.","Text exceeds exchange limit."); return nil }
+    }
+    func start(_ host:Bool) {
+        guard let p=payload() else{return}; result=""; entered=""
+        let ok=p.withUnsafeBytes { b in host ? ocp_lan_host(b.bindMemory(to:UInt8.self).baseAddress,Int32(p.count)) : ip.withCString { ocp_lan_connect($0,b.bindMemory(to:UInt8.self).baseAddress,Int32(p.count)) } }
+        if ok==0 {result=tr("Không thể bắt đầu.","Could not start.")}
+    }
+    func tick() {
+        state=Int(ocp_lan_state()); info=read(ocp_lan_text); code=read(ocp_lan_code)
+        if state==9 {
+            let n=ocp_lan_take(nil,0)
+            guard n>=0 && n<=PortableSync.maxBytes else{return}
+            var b=[UInt8](repeating:0,count:max(1,Int(n)))
+            let got=b.withUnsafeMutableBufferPointer { ocp_lan_take($0.baseAddress,Int32($0.count)) }
+            guard got==n else{return}
+            do { let texts = n==0 ? []:try PortableSync.decode(Data(b.prefix(Int(n)))); try store.mergeLANFavorites(texts); result=tr("Đã nhận \(texts.count) mục yêu thích. Phiên đã đóng.","Received \(texts.count) favorites. Session closed.") }
+            catch {result=tr("Không nhập được dữ liệu.","Could not import data.")}
+            state=0
+        }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(tr("Ghép đôi qua Wi-Fi / LAN","Pair over Wi-Fi / LAN")).font(.headline)
+            Text(tr("Hai máy cùng mạng. Mỗi phiên tối đa 2 phút, 3 lần sai; chỉ trao đổi văn bản yêu thích (tối đa 4 MB). Không gửi lịch sử tự động.","Same network. 2-minute session, 3 failed attempts; favorite plain text only (up to 4 MB). No automatic history upload.")).font(.caption)
+            HStack {
+                Button(tr("Cho phép ghép đôi","Allow pairing")) {start(true)}.disabled(![0,3,10].contains(state))
+                Button(tr("Quét thiết bị","Scan devices")) {result=""; _=ocp_lan_scan()}.disabled(![0,3,10].contains(state))
+                Button(tr("Hủy","Cancel")) {ocp_lan_stop(); state=0; result=""}
+            }
+            if state==3 {
+                ForEach(info.split(separator:"\n").map(String.init),id:\.self) { peer in Button(peer) {ip=peer;start(false)} }
+                if info.isEmpty {Text(tr("Không thấy thiết bị. Có thể nhập IP nội bộ bên dưới.","No devices found. Enter local IP below.")).font(.caption)}
+            }
+            if [0,3,10].contains(state) { HStack { TextField(tr("IP nội bộ của máy kia","Peer local IP"),text:$ip);Button(tr("Kết nối","Connect")){start(false)}.disabled(ip.isEmpty) } }
+            if state==1 {Text(tr("Đang chờ máy kia quét và chọn thiết bị. Còn \(info) lượt kết nối.","Waiting for peer to scan and connect. \(info) connection attempts left."))}
+            if state==2 {ProgressView(tr("Đang quét…","Scanning…"))}
+            if state==4 || state==8 {ProgressView(tr("Đang kết nối / trao đổi…","Connecting / exchanging…"))}
+            if state==5 || state==7 {Text(code).font(.system(size:32,weight:.semibold,design:.monospaced)).textSelection(.disabled);Text(tr("Nhập mã này trên máy kia. Chỉ chấp nhận thiết bị bạn đang thao tác.","Enter this code on the other device. Only approve the device you are operating."))}
+            if state==6 {HStack {TextField(tr("Mã 6 số","6-digit code"),text:$entered).onChange(of:entered){entered=String($0.filter{$0.isASCII && $0.isNumber}.prefix(6))};Button(tr("Xác nhận mã","Confirm code")){_ = entered.withCString { ocp_lan_submit($0) };entered=""}.disabled(entered.count != 6)};if !info.isEmpty {Text(tr("Sai mã. Còn \(info) lần.","Wrong code. \(info) attempts left.")).foregroundStyle(.orange)}}
+            if state==7 {Button(tr("Đồng ý trao đổi mục yêu thích","Approve favorite exchange")){_=ocp_lan_approve()}.buttonStyle(.borderedProminent)}
+            if state==10 {Text(tr("Kết nối thất bại hoặc hết hạn: ","Connection failed or expired: ")+info).foregroundStyle(.orange)}
+            if !result.isEmpty {Text(result).font(.caption)}
+        }.onReceive(clock){_ in tick()}.onDisappear {ocp_lan_stop()}
+    }
+}
+
 func runStorageSelfTest() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-test-" + UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

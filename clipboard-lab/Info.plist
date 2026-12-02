@@ -13,4 +13,5 @@
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSLocalNetworkUsageDescription</key><string>Discover and pair with your own clipboard devices on the local network.</string>
 </dict></plist>

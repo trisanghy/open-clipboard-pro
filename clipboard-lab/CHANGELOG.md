@@ -1,3 +1,6 @@
+# LAN pairing preview
+- Explicit scan/connect over local IPv4, ephemeral P-256 ECDH with committed public keys/nonces, six-digit session authentication code, host approval, AES-GCM directional exchange. Two-minute host window, maximum three admitted connections, client max three code submissions. No PIN-derived encryption key, no cloud server, no background listener or persistent trust. Favorite plain text only; no automatic history transfer. Windows raw ECDH support requires modern Windows (file exchange remains available on older Windows). Security and cross-platform live tests pending.
+
 # Expanded sound library
 - 20 original offline themes, 60 cues; same synthesis parameters on Mac and Windows. Preserve existing theme IDs/preferences; stop playback when master toggle is disabled.
 - Add system sound settings shortcuts and clear guidance for duplicate audio. No universal per-copy/paste system mute API has been verified; do not silently modify OS-wide alert or sound settings. External clipboard manager sounds require disabling in that app.
