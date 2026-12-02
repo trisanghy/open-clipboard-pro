@@ -1,3 +1,6 @@
+# macOS — open clipboard in the current desktop
+- Set main and Settings windows to AppKit moveToActiveSpace with fullScreenAuxiliary; order the requested window before activating the app. The hotkey only hides a focused window on the active Space, and otherwise reveals it. Retain previous foreground app for direct paste. Floating notes retain their existing all-Spaces behavior. Add configuration regression assertion; manual multi-Space and full-screen interaction tests remain required.
+
 # Batch paste: larger groups and native file references
 - Raise batch limits to 1,000 items and 128 MiB normalized input (64 MiB on 32-bit Windows). File-only groups use native file references; mixed file/text/image batches explicitly confirm path insertion rather than file contents. Report unreadable item index or size limit. Preserve HTML when RTFD serialization fails. Add regression tests for 53 items exceeding the old 16 MiB limit; native testing pending.
 

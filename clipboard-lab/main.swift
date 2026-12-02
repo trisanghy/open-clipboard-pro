@@ -1175,10 +1175,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }()
     var window: NSWindow!
     private var settingsWindow: NSWindow?
+    // Move the utility window to the active Space instead of activating its previous Space.
+    static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    private func revealOnActiveSpace(_ panel: NSWindow) {
+        panel.collectionBehavior = Self.clipboardSpaceBehavior
+        if panel.isVisible && !panel.isOnActiveSpace { panel.orderOut(nil) }
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
+        // Order the requested window first, so app activation does not select a window on an old desktop.
+        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
     @objc func showSettings() {
         if let panel = settingsWindow {
-            if panel.isMiniaturized { panel.deminiaturize(nil) }
-            NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil); return
+            revealOnActiveSpace(panel); return
         }
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         panel.title = store.tr("Settings")
@@ -1187,11 +1197,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.settingsWindow?.performClose(nil) }))
         panel.contentMinSize = NSSize(width: 440, height: 300)
         panel.level = store.floating ? .floating : .normal
+        panel.collectionBehavior = Self.clipboardSpaceBehavior
         panel.setFrameAutosaveName("OpenClipboardResizableSettings")
         if !panel.setFrameUsingName("OpenClipboardResizableSettings") { panel.center() }
         settingsWindow = panel
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        revealOnActiveSpace(panel)
     }
     func windowWillClose(_ notification: Notification) {
         guard let panel = notification.object as? NSWindow, panel === settingsWindow else { return }
@@ -1245,6 +1255,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(ProcessInfo.processInfo.arguments.contains("--temporary") ? .regular : .accessory); store.controller = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
+        window.collectionBehavior = Self.clipboardSpaceBehavior
         window.contentView = NSHostingView(rootView: MainView(store: store))
         if !window.setFrameUsingName("OpenClipboardCompactMain") { window.center() }
         window.makeKeyAndOrderFront(nil)
@@ -1258,8 +1269,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func statusClick() { if NSApp.currentEvent?.type == .rightMouseUp { let menu = NSMenu(); menu.addItem(withTitle: "Open Clipboard Pro", action: #selector(show), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr(store.paused ? "Resume recording" : "Pause recording"), action: #selector(togglePause), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr("New note"), action: #selector(newBlankNote), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr("Settings"), action: #selector(showSettings), keyEquivalent: "").target = self; menu.addItem(withTitle: store.local("Ẩn icon thanh menu","Hide menu bar icon"), action: #selector(hideMenuBarIcon), keyEquivalent: "").target = self; menu.addItem(.separator()); menu.addItem(withTitle: store.tr("Quit"), action: #selector(quit), keyEquivalent: "q").target = self; statusItem.menu = menu; statusItem.button?.performClick(nil); statusItem.menu = nil } else { toggle() } }
     @objc func togglePause() { store.paused.toggle() }
     @objc func quit() { NSApp.terminate(nil) }
-    @objc func show() { let front = NSWorkspace.shared.frontmostApplication; if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }; if window.isMiniaturized { window.deminiaturize(nil) }; NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.orderFrontRegardless() }
-    func toggle() { if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() } }
+    @objc func show() {
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }
+        revealOnActiveSpace(window)
+    }
+    func toggle() {
+        if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { window.orderOut(nil) }
+        else { show() }
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; sender.orderOut(nil); return false }
     private var pasteMonitor: Any?
     private var localSelectMonitor: Any?
@@ -2211,6 +2229,7 @@ func runStorageSelfTest() throws {
     broken.flush()
     let remaining = try Data(contentsOf: corrupt)
     try verify(remaining == bytes, "corrupt history preserved")
+    try verify(Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace) && !Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces), "clipboard follows active Space")
     try verify(ClipboardSound.themes.count == 50, "50 sound themes")
     var uniqueWaves = Set<Data>()
     for theme in ClipboardSound.themes.indices {

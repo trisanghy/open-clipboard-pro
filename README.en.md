@@ -137,3 +137,6 @@ Changes must address both platforms; preserve data, tags and source history. Rep
 [Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+### macOS Spaces
+The clipboard shortcut moves the main window to the active Space rather than switching to its previous desktop. Press again when focused to hide it. Floating notes keep their existing behavior. Multi-Space and full-screen interaction require manual verification.

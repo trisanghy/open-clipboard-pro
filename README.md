@@ -147,3 +147,6 @@ Mọi thay đổi cần đối chiếu cả hai hệ điều hành; bảo toàn 
 [Nhật ký thay đổi](clipboard-lab/CHANGELOG.md) · [Đóng góp](CONTRIBUTING.md) · [Bảo mật](SECURITY.md) · [MIT](LICENSE) · [Báo lỗi](https://github.com/trisanghy/open-clipboard-pro/issues)
 
 Nguồn mã ban đầu: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+
+### macOS: nhiều Desktop (Spaces)
+Phím tắt mở clipboard sử dụng Desktop đang hoạt động thay vì chuyển về Desktop cũ. Bấm lại khi cửa sổ đang được chọn để ẩn. Cửa sổ ghi chú nổi giữ hành vi riêng. Cần xác minh thực tế với Mission Control và ứng dụng toàn màn hình.
