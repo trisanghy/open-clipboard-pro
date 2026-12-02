@@ -1,3 +1,6 @@
+# Deselect all shortcut
+- Cmd+D (macOS) / Ctrl+D (Windows) clears all history selections and the range anchor. Prevent implicit selection of the first item after explicit deselection; empty copy/paste is a no-op. Windows keeps deselection through automatic refresh. macOS does not intercept Cmd+D in the search field. Native interaction test pending.
+
 # Batch paste: 1 GiB input limit
 - Increase normalized batch input to 1,024 MiB on macOS and 64-bit Windows; retain 64 MiB for 32-bit Windows to avoid address-space exhaustion. Keep the 1,000-item limit. Avoid constructing unused HTML/RTF(D) for text-only batches, and bound individual rich output formats to about 2 GiB. History capture and LAN transfer limits are unchanged; Windows history capacity may constrain actual selections. Add limit assertions, not a full 1 GiB allocation test. Real large mixed-image paste and memory usage still require validation.
 

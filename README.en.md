@@ -50,7 +50,7 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 |---|---|
 | Smart history | Search without Vietnamese accents; approximate spelling and transpositions, prioritize exact results. Filter and reuse text, images and file references. |
 | Fast paste | Click to copy; double-click to paste into the previous app when permissions permit. Configure single-click direct paste. |
-| Batch paste | Ctrl/Cmd or Shift select up to 1,000 items (1,024 MiB (1 GiB) input on 64-bit; 64 MiB on 32-bit Windows); combine into one rich payload with plain-text fallback. Rich formats may require substantially more RAM than the input. History and sync limits are unchanged. Target editor must support embedded images. File-only groups preserve file references; mixed groups insert file paths after confirmation. |
+| Batch paste | Ctrl/Cmd or Shift select up to 1,000 items (1,024 MiB (1 GiB) input on 64-bit; 64 MiB on 32-bit Windows); combine into one rich payload with plain-text fallback. Rich formats may require substantially more RAM than the input. History and sync limits are unchanged. Target editor must support embedded images. Cmd+D/Ctrl+D deselects all. File-only groups preserve file references; mixed groups insert file paths after confirmation. |
 | Organize | Pin to top, favorites, queue, rename, edit text and delete selected items. Bulk deletion is explicit and never removes original files. |
 | Floating notes | Independent editable notes, colors and always-on-top, local persistence. |
 | Personalize | Custom accent, wallpaper, themes; hide menu/tray icon; 50 synthesized sound themes with 250 cues, independent toggles and preview. Mac has appearance sliders and interface sound controls. |

@@ -947,6 +947,7 @@ final class Store: ObservableObject {
         lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok && feedback { playCue(.copy); if !usePlain {offerLive(c)} else if let text=pb.string(forType:.string){let item=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(text.utf8)])],app:"Open Clipboard Pro",bundle:"");offerLive(item)} }; return ok
     }
     @discardableResult func copyBatch(_ items:[Clip],direct:Bool=false)->Bool {
+        guard !items.isEmpty else{return false}
         if items.count==1 {if direct{paste(items[0]);return true};return copy(items[0])}
         guard items.count>=2,items.count<=BatchClipboard.maxItems else{error=local("Chọn từ 2–1.000 mục.","Select 2–1,000 items.");return false}
         if items.allSatisfy({ !$0.files.isEmpty }) {
@@ -1429,6 +1430,7 @@ struct MainView: View {
     @Environment(\.colorScheme) private var systemScheme
     @State private var selection = Set<UUID>()
     @State private var selectionAnchor: UUID?
+    @State private var explicitlyDeselected = false
     @State private var preview: Clip?
     @State private var showNotes = false
     @State private var editingClip: Clip?
@@ -1459,9 +1461,13 @@ struct MainView: View {
         if sortOrder == "A–Z" { return pinned + normal.sorted { $0.summary.localizedStandardCompare($1.summary) == .orderedAscending } }
         return pinned + normal
     }
-    var selected: [Clip] { let visible=results; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty ? Array(visible.prefix(1)) : s }
+    var selected: [Clip] { let visible=results; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty && !explicitlyDeselected ? Array(visible.prefix(1)) : s }
     var current: Clip? { selected.first }
+    private func deselectAll() {
+        selection.removeAll(); selectionAnchor=nil; explicitlyDeselected=true
+    }
     private func rowClick(_ clip: Clip, modifiers: NSEvent.ModifierFlags, clicks: Int) {
+        explicitlyDeselected=false
         let flags = modifiers.intersection([.command,.shift,.control])
         if flags.contains(.shift) {
             let ids = results.map(\.id)
@@ -1477,6 +1483,7 @@ struct MainView: View {
         if flags.contains(.command) || flags.contains(.control) {
             if selection.contains(clip.id) { selection.remove(clip.id) } else { selection.insert(clip.id) }
             selectionAnchor = clip.id
+            if selection.isEmpty { deselectAll() }
             return
         }
         if clicks >= 2 {
@@ -1512,7 +1519,7 @@ struct MainView: View {
     func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
     var body: some View {
         let visible=results
-        let active=visible.first(where:{selection.contains($0.id)}) ?? visible.first
+        let active=selected.first
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "clipboard.fill").font(.system(size: 22)).foregroundStyle(accent)
@@ -1540,7 +1547,7 @@ struct MainView: View {
                 Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden()
                 Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 14).padding(.bottom, 8)
-            if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn":"Deselect"){selection=[];selectionAnchor=nil} }.padding(.horizontal,14).padding(.bottom,6) }
+            if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if tab == "Queue" { HStack { Text("\(store.queue.count) queued • oldest selected first").font(.caption).foregroundStyle(.secondary); Spacer(); Button(store.tr("Paste next")) { store.next() }; Button(store.tr("Clear")) { store.queue.removeAll() } }.padding(.horizontal, 14).padding(.bottom, 8) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List { ForEach(visible) { c in
@@ -1552,8 +1559,9 @@ struct MainView: View {
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
-        .background(Button("") { if !searchFocused { selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
+        .background(Button("") { if !searchFocused { explicitlyDeselected=false;selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
 
+        .background(Button("") { deselectAll() }.keyboardShortcut("d",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
         .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
         .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
         .sheet(isPresented: $showNotes) { NoteListView(store: store) }
@@ -1562,7 +1570,7 @@ struct MainView: View {
         .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {deleteIDs=[]}; Button(store.tr("Delete"), role: .destructive) { store.delete(deleteIDs);selection.subtract(deleteIDs);deleteIDs=[] } } message: { Text(store.language=="vi" ? "Xóa \(deleteIDs.count) mục khỏi lịch sử cục bộ. Mục đã ghim hoặc yêu thích cũng bị xóa nếu được chọn." : "Remove \(deleteIDs.count) items from local history, including selected pinned or favorite items.") }
         .alert(store.tr("Clear non-favorite history?"), isPresented: $clearHistory) { Button(store.tr("Cancel"), role: .cancel) {}; Button(store.tr("Clear"), role: .destructive) { store.delete(Set(store.clips.filter { !$0.favorite && !$0.isPinned }.map(\.id))) } }
         .alert("Open Clipboard Pro", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
-        .onChange(of: tab) { _ in selection = []; selectionAnchor=nil }.onChange(of: search) { _ in selection = []; selectionAnchor=nil }.onChange(of: filter) { _ in selection = []; selectionAnchor=nil }
+        .onChange(of: tab) { _ in selection = []; selectionAnchor=nil;explicitlyDeselected=false }.onChange(of: search) { _ in selection = []; selectionAnchor=nil;explicitlyDeselected=false }.onChange(of: filter) { _ in selection = []; selectionAnchor=nil;explicitlyDeselected=false }
     }
 }
 struct BulkDeleteView:View {
