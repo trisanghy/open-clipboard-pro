@@ -1,3 +1,8 @@
+# Encrypted cross-platform exchange — phase 1
+- Both native apps can generate a private 256-bit key, export favorite plain text and import/merge an authenticated encrypted packet. Choose a shared LAN/SMB folder or existing cloud folder in the file dialog. No account, server, automatic clipboard overwrite or background upload is added.
+- Common AES-256-GCM format and known-answer, round-trip and tamper self-tests. Keep the key outside the shared folder. Existing plaintext Mac-only folder sync remains separate and must not be confused with encrypted exchange.
+- Manual exchange only, no device discovery, direct LAN transport, P2P, automatic replication, deletion propagation, images/files/notes or remote-offline queue yet. CI and actual two-device interoperability pending; no Stable release.
+
 # Configurable single-click direct paste (macOS + Windows)
 - Opt-in one-click direct paste, persisted per platform; default remains single click copy / double click paste. macOS General settings and Windows tray / toolbar menu expose the toggle.
 - macOS modifier clicks do not trigger a copy or paste; Windows suppresses the duplicate double-click paste notification in one-click mode. Existing pin and context menu actions remain separate.

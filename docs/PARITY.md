@@ -34,3 +34,6 @@ Implemented means source present, not all behavior tested. Update this matrix wi
 
 ## Windows visual overhaul
 Custom native main window header, toolbar, tabs and list rows added; visual and interaction verification pending. No Electron or .NET.
+
+## Cross-platform encrypted exchange (phase 1)
+Mac and Windows share the OCP1 encrypted favorite-text packet format; manual export/import only. See `docs/PORTABLE_SYNC.md`. Native CI, two-device LAN/Internet verification and full automatic sync remain pending.

@@ -116,6 +116,58 @@ struct Clip: Codable, Identifiable, Hashable {
 }
 struct Archive: Codable { var clips: [Clip]; var deleted: [UUID: Date] = [:] }
 
+enum PortableSync {
+    static let magic = Data([79,67,80,49])
+    static let maxBytes = 4 * 1024 * 1024
+    static func seal(_ plain: Data, key: Data) throws -> Data {
+        guard key.count == 32, !plain.isEmpty, plain.count <= maxBytes else { throw CocoaError(.fileWriteUnknown) }
+        let box = try AES.GCM.seal(plain, using: SymmetricKey(data: key), authenticating: magic)
+        guard let combined = box.combined else { throw CocoaError(.fileWriteUnknown) }
+        return magic + combined
+    }
+    static func open(_ packet: Data, key: Data) throws -> Data {
+        guard key.count == 32, packet.count > 32, packet.count <= maxBytes + 32, packet.prefix(4) == magic else { throw CocoaError(.fileReadCorruptFile) }
+        return try AES.GCM.open(AES.GCM.SealedBox(combined: Data(packet.dropFirst(4))), using: SymmetricKey(data: key), authenticating: magic)
+    }
+    static func read(_ url: URL, max: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+        let data = try handle.read(upToCount: max + 1) ?? Data()
+        guard data.count <= max else { throw CocoaError(.fileReadCorruptFile) }; return data
+    }
+    static func chooseKey() throws -> Data? {
+        let p = NSOpenPanel(); p.prompt = "Choose private key"; p.allowedContentTypes = [UTType(filenameExtension: "ocpkey") ?? .data]
+        guard p.runModal() == .OK, let url = p.url else { return nil }
+        let key = try read(url, max: 32); guard key.count == 32 else { throw CocoaError(.fileReadCorruptFile) }; return key
+    }
+    static func createKey() throws {
+        let p = NSSavePanel(); p.nameFieldStringValue = "OpenClipboard-private.ocpkey"; p.allowedContentTypes = [UTType(filenameExtension: "ocpkey") ?? .data]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        try key.write(to: url, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    static func encode(_ texts: [String]) throws -> Data {
+        var data = Data()
+        for t in texts {
+            guard !t.isEmpty, !t.contains("\0"), let bytes = t.data(using: .utf16LittleEndian), bytes.count <= maxBytes - 4, data.count <= maxBytes - bytes.count - 4 else { throw CocoaError(.fileWriteUnknown) }
+            var n = UInt32(bytes.count).littleEndian
+            withUnsafeBytes(of: &n) { data.append(contentsOf: $0) }; data.append(bytes)
+        }
+        guard !data.isEmpty, texts.count <= 1000 else { throw CocoaError(.fileWriteUnknown) }; return data
+    }
+    static func decode(_ data: Data) throws -> [String] {
+        let b = [UInt8](data); var i = 0; var out: [String] = []
+        while i < b.count {
+            guard b.count - i >= 4, out.count < 1000 else { throw CocoaError(.fileReadCorruptFile) }
+            let n = Int(UInt32(b[i]) | UInt32(b[i+1]) << 8 | UInt32(b[i+2]) << 16 | UInt32(b[i+3]) << 24); i += 4
+            guard n > 0, n % 2 == 0, n <= b.count-i, let t = String(data: Data(b[i..<i+n]), encoding: .utf16LittleEndian), !t.contains("\0"), !t.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            out.append(t); i += n
+        }
+        guard !out.isEmpty else { throw CocoaError(.fileReadCorruptFile) }; return out
+    }
+}
+
+
 struct PinnedNote: Codable, Identifiable {
     var id = UUID()
     var title = ""
@@ -466,6 +518,30 @@ final class Store: ObservableObject {
         var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }.sorted { $0.date > $1.date }; rebuildIndex(); prune(); save()
     }
     func importArchive() { let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { merge(try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url))); status = "Backup imported" } catch { self.error = error.localizedDescription } } }
+    func portableKey() {
+        do { try PortableSync.createKey() } catch { self.error = error.localizedDescription }
+    }
+    func portableExchange(exporting: Bool) {
+        guard historyReadable else { return }
+        do {
+            guard let key = try PortableSync.chooseKey() else { return }
+            if exporting {
+                let texts = clips.filter { $0.favorite && $0.kind == "Text" }.map(\.text)
+                let data = try PortableSync.seal(PortableSync.encode(texts), key: key)
+                let p = NSSavePanel(); p.nameFieldStringValue = "OpenClipboard-favorites.ocpsync"; p.allowedContentTypes = [UTType(filenameExtension: "ocpsync") ?? .data]
+                if p.runModal() == .OK, let url = p.url { try data.write(to: url, options: .atomic); status = tr("Backup exported") }
+            } else {
+                let p = NSOpenPanel(); p.allowedContentTypes = [UTType(filenameExtension: "ocpsync") ?? .data]
+                guard p.runModal() == .OK, let url = p.url else { return }
+                let texts = try PortableSync.decode(PortableSync.open(PortableSync.read(url, max: PortableSync.maxBytes + 32), key: key))
+                for t in texts {
+                    if let i = clips.firstIndex(where: { $0.kind == "Text" && $0.text == t }) { if !clips[i].favorite { clips[i].favorite = true; clips[i].updated = Date() } }
+                    else { var c = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data(t.utf8)])], app: "Open Clipboard Sync", bundle: ""); c.favorite = true; clips.append(c) }
+                }
+                rebuildIndex(); prune(); save(); status = tr("Backup imported")
+            }
+        } catch { self.error = error.localizedDescription }
+    }
     func chooseSync() { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true; panel.prompt = "Choose sync folder"; if panel.runModal() == .OK, let url = panel.url { syncPath = url.path; sync() } }
     func sync() {
         guard historyReadable, !syncPath.isEmpty else { return }; let folder = URL(fileURLWithPath: syncPath); let url = folder.appendingPathComponent(syncAll ? "OpenClipboard-history-sync.json" : "OpenClipboard-favorites-sync.json")
@@ -1010,7 +1086,7 @@ struct SettingsView: View {
             Form { Picker(store.tr("Theme"), selection: $store.theme) { ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"], id: \.self) { Text(store.tr($0)).tag($0) } }; Picker(store.tr("Custom accent"), selection: $store.accentName) { ForEach(["Theme","Purple","Blue","Green","Pink","Orange"], id: \.self) { Text(store.tr($0)).tag($0) } }; Slider(value: $store.fontSize, in: 11...20, step: 1) { Text("Text size: \(Int(store.fontSize))") }; Slider(value: $store.rowSize, in: 52...110, step: 2) { Text(store.tr("Row height")) }; Slider(value: $store.opacity, in: 0.6...1, step: 0.05) { Text(store.tr("Window opacity")) } }.padding(16).tabItem { Label(store.tr("Appearance"), systemImage: "paintpalette") }
             ShortcutSettings(store: store).padding(16).tabItem { Label(store.tr("Shortcuts"), systemImage: "keyboard") }
             ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Privacy"), systemImage: "lock.shield") }
-            ScrollView { VStack(alignment: .leading, spacing: 12) { Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
+            ScrollView { VStack(alignment: .leading, spacing: 12) { Text(store.language == "vi" ? "Trao đổi mã hóa Mac / Windows" : "Encrypted Mac / Windows exchange").font(.headline); Text(store.language == "vi" ? "Chỉ văn bản yêu thích. Chọn cùng khóa riêng trên hai máy; không đặt khóa trong thư mục chia sẻ. Chọn tệp trên LAN hoặc cloud; chưa tự đồng bộ." : "Favorite plain text only. Use the same private key on both devices; keep it outside the shared folder. Choose a LAN or cloud file; no automatic sync yet.").font(.caption); HStack { Button(store.language == "vi" ? "Tạo khóa" : "Create key") { store.portableKey() }; Button(store.language == "vi" ? "Gửi văn bản" : "Send text") { store.portableExchange(exporting:true) }; Button(store.language == "vi" ? "Nhận văn bản" : "Receive text") { store.portableExchange(exporting:false) } }; Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
     }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading) }
@@ -1022,6 +1098,15 @@ func runStorageSelfTest() throws {
     func verify(_ condition: @autoclosure () -> Bool, _ message: String) throws {
         if !condition() { throw NSError(domain: "OpenClipboardSelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
+    let testKey = Data(repeating: 0, count: 32)
+    let testPacket = Data([79,67,80,49,0,0,0,0,0,0,0,0,0,0,0,0,150,167,41,61,35,96,75,110,100,78,173,211,90,243,242,24,182,107,31,91,253,244,158,143,1,177,68,33,137,67,192,71])
+    let testPlain = try PortableSync.open(testPacket, key:testKey)
+    try verify(String(data:testPlain, encoding:.utf16LittleEndian) == "Xin chào", "portable AES known answer")
+    let encoded = try PortableSync.encode(["Xin chào","hello"])
+    let decoded = try PortableSync.decode(PortableSync.open(PortableSync.seal(encoded,key:testKey),key:testKey))
+    try verify(decoded == ["Xin chào","hello"], "portable round trip")
+    var tampered = testPacket; tampered[tampered.count-1] ^= 1
+    try verify((try? PortableSync.open(tampered,key:testKey)) == nil, "portable tamper rejection")
     let store = Store(directory: root)
     defer { store.timer?.invalidate(); store.syncTimer?.invalidate() }
     let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
