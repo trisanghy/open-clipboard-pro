@@ -74,6 +74,12 @@ Bộ tải chính thức sẽ xuất hiện tại trang Release sau khi phát h�
 
 macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản thử ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
 
+### macOS: Cấp lại quyền Trợ năng sau khi cập nhật
+
+Nếu macOS vẫn yêu cầu cấp quyền dù Open Clipboard Pro đã được bật trong Trợ năng (Accessibility), quyền cũ có thể đang gắn với bản ứng dụng trước đó, nhất là bản ký ad-hoc. Thoát ứng dụng, mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng (System Settings → Privacy & Security → Accessibility), chọn mục Open Clipboard Pro cũ và nhấn dấu trừ (−) để xóa. Nhấn dấu cộng (+), thêm đúng ứng dụng vừa cập nhật (trong Applications hoặc `~/Applications`), bật quyền và mở lại ứng dụng. Chỉ tắt/bật mục cũ có thể không đủ. Nếu lỗi lặp lại sau lần cập nhật tiếp theo, thực hiện lại các bước trên. Thao tác không xóa lịch sử clipboard hoặc cài đặt ứng dụng.
+
+Cũng có thể thoát ứng dụng, chạy `tccutil reset Accessibility com.openclipboardpro.mac` trong Terminal rồi cấp lại quyền trong Cài đặt hệ thống. Không cần dùng sudo hoặc vô hiệu hóa bảo mật macOS.
+
 Windows: tải EXE đúng kiến trúc từ trang Release chính thức khi có, hoặc dùng lệnh cài đặt bên dưới. Không cần Electron hay .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE bản thử chưa ký Authenticode.
 
 Cài bản Stable chính thức bằng một lệnh (không cần quyền admin). Lệnh chỉ lấy Release chính thức; khi chưa có Stable, lệnh sẽ báo và không cài bản thử.
