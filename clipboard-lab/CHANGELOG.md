@@ -1,3 +1,7 @@
+# Windows visual overhaul — native
+- Replace legacy chrome and white controls with custom dark header, flat vector toolbar, history/favorite/queue navigation, integrated search, richer rows, purple pins and collapsible preview. Preserve native Win32 x86/x64 and existing action IDs for integration tests.
+- New screenshots and CI verification required; no claim of pixel-perfect parity.
+
 # macOS CI isolation
 - Use a fresh test-only history directory for the real clipboard capture smoke test. Poll for a unique fixture, retry clipboard writes within a bounded interval, and fail if capture is not observed. Previous flaky missing-history failure was not treated as a pass.
 

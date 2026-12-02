@@ -31,3 +31,6 @@ Implemented means source present, not all behavior tested. Update this matrix wi
 - [macOS CI 46802767781](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46802767781): Universal build, storage self-test, real clipboard fixture, screenshot and DMG verification passed.
 - [Windows CI 46802767789](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46802767789): both architectures passed, including queue reorder/remove and DPAPI backup round-trip self-test. The later Windows CI 46802880145 also passed.
 - Eight README download tables reference the matching b1600b2 tested builds, not a mix of commits. Remaining parity and real-world checks still block Stable.
+
+## Windows visual overhaul
+Custom native main window header, toolbar, tabs and list rows added; visual and interaction verification pending. No Electron or .NET.
