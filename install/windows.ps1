@@ -20,6 +20,13 @@ try {
  $menu=[Environment]::GetFolderPath('Programs')
  $link=$ws.CreateShortcut((Join-Path $menu 'Open Clipboard Pro.lnk'))
  $link.TargetPath=$dest; $link.WorkingDirectory=$dir; $link.Save()
+ $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+ if($desktop -and (Test-Path -LiteralPath $desktop)){
+  $linkPath=Join-Path $desktop 'Open Clipboard Pro.lnk'
+  $desktopLink=$ws.CreateShortcut($linkPath)
+  if((Test-Path -LiteralPath $linkPath) -and $desktopLink.TargetPath -ne $dest){Write-Warning 'Existing desktop shortcut preserved.'}
+  else{$desktopLink.TargetPath=$dest;$desktopLink.WorkingDirectory=$dir;$desktopLink.IconLocation="$dest,0";$desktopLink.Save()}
+ }
  Start-Process $dest
  Write-Host "Installed: $dest"
 } finally { if(Test-Path $tmp){Remove-Item -LiteralPath $tmp -Force} }

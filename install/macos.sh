@@ -76,4 +76,12 @@ if [[ -e "$dest" ]]; then mv "$dest" "$stage/previous.app"; fi
 mv "$stage/new.app" "$dest"
 installed=1
 echo "Installed $tag: $dest"
+shortcut="$HOME/Desktop/$name"
+if [[ -d "$HOME/Desktop" && ! -e "$shortcut" && ! -L "$shortcut" ]]; then
+  ln -s "$dest" "$shortcut" || echo "Desktop shortcut not created."
+fi
 open "$dest" || echo "Open the installed application from Finder."
+echo "Approve Accessibility and Input Monitoring for direct paste and keyboard shortcuts as required."
+echo "If previously granted but not recognized, remove the old entry and add the installed app again."
+open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility' 2>/dev/null || true
+
