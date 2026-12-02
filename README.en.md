@@ -53,7 +53,7 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 | Batch paste | Ctrl/Cmd or Shift select up to 100 text/image items (16 MiB input); combine into one rich payload with plain-text fallback. Target editor must support embedded images. |
 | Organize | Pin to top, favorites, queue, rename, edit text and delete selected items. Bulk deletion is explicit and never removes original files. |
 | Floating notes | Independent editable notes, colors and always-on-top, local persistence. |
-| Personalize | Custom accent, wallpaper, themes; hide menu/tray icon; 20 synthesized sound themes with 60 cues, independent toggles and preview. Mac has appearance sliders and interface sound controls. |
+| Personalize | Custom accent, wallpaper, themes; hide menu/tray icon; 20 synthesized sound themes with 80 cues, independent toggles and preview. Mac has appearance sliders and interface sound controls. |
 | Control | Configurable shortcuts, pause capture, backup/restore and local storage size beside Sync. Platform-specific differences remain. |
 | Native apps | Swift/AppKit/SwiftUI on Mac, C++/Win32 on Windows; no Electron or .NET runtime. |
 | Languages | Eight selectable core UI languages; some dialogs and messages remain English. |

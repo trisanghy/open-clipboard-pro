@@ -53,7 +53,7 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 | Dán gộp | Cmd/Ctrl và Shift chọn nhiều văn bản/ảnh, tối đa 100 mục và 16 MiB dữ liệu đầu vào; dán một lần vào trình soạn thảo hỗ trợ ảnh. |
 | Quản lý nội dung | Ghim lên đầu, yêu thích, hàng đợi, đổi tên, sửa văn bản, chọn nhiều mục xóa. Xóa lịch sử không xóa tệp gốc. |
 | Ghi chú nổi | Cửa sổ riêng có thể chỉnh sửa, đổi màu, luôn nổi và lưu lại cục bộ. |
-| Cá nhân hóa | Màu nhấn tự do, ảnh nền cá nhân, giao diện sáng/tối, ẩn icon menu/tray; 20 chủ đề âm thanh (60 hiệu ứng) có nút nghe thử. Mac có thanh chỉnh hiển thị và âm giao diện hệ thống. |
+| Cá nhân hóa | Màu nhấn tự do, ảnh nền cá nhân, giao diện sáng/tối, ẩn icon menu/tray; 20 chủ đề âm thanh (80 hiệu ứng) có nút nghe thử. Mac có thanh chỉnh hiển thị và âm giao diện hệ thống. |
 | Kiểm soát | Phím tắt tùy chỉnh, tạm dừng ghi nhận, sao lưu/khôi phục, hiển thị dung lượng cạnh Sync. Một số khả năng khác nhau giữa hai OS. |
 | Native | Swift/AppKit/SwiftUI trên Mac, C++/Win32 trên Windows, không cần Electron hoặc .NET. |
 | Đa ngôn ngữ | 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo còn tiếng Anh. |
@@ -98,7 +98,7 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 ### Khắc phục âm thanh khi dán
 
-Bản sửa mã nguồn `fec8869` bật mặc định âm sao chép, âm phím tắt dán (⌘V / Ctrl+V) và âm dán trực tiếp, với công tắc riêng cho từng loại. Khi cập nhật từ bản cũ, tùy chọn âm Paste được bật lại một lần; các thay đổi sau đó được lưu. Công tắc âm thanh tổng vẫn giữ nguyên. Trên Mac, nếu chưa nghe được âm dán, vào Cài đặt → Âm thanh → Nghe thử, kiểm tra quyền Trợ năng và Giám sát đầu vào, mở lại ứng dụng rồi chọn Kiểm tra lại quyền. Âm phím tắt báo thao tác phím, không xác nhận ứng dụng đích đã nhận nội dung. Bản sửa cần kiểm thử âm thanh trên thiết bị thật.
+Bản sửa mã nguồn `fec8869` bật mặc định âm sao chép, âm phím tắt dán (⌘V / Ctrl+V) và âm dán trực tiếp và âm chọn tất cả (⌘A / Ctrl+A), với công tắc riêng cho từng loại. Khi cập nhật từ bản cũ, tùy chọn âm Paste được bật lại một lần; các thay đổi sau đó được lưu. Công tắc âm thanh tổng vẫn giữ nguyên. Trên Mac, nếu chưa nghe được âm dán, vào Cài đặt → Âm thanh → Nghe thử, kiểm tra quyền Trợ năng và Giám sát đầu vào, mở lại ứng dụng rồi chọn Kiểm tra lại quyền. Âm phím tắt báo thao tác phím, không xác nhận ứng dụng đích đã nhận nội dung. Bản sửa cần kiểm thử âm thanh trên thiết bị thật.
 
 ## Tính năng và cách sử dụng
 

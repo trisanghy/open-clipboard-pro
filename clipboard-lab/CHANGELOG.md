@@ -1,3 +1,6 @@
+# Select All sound — macOS and Windows
+- Add a distinct fourth cue to all 20 sound themes (80 effects), with its own enabled-by-default preference and Listen button. Observe exact Cmd+A on macOS and Ctrl+A on Windows, inside or outside the app; never swallow shortcuts, retain keys or capture selected text. Ignore held-key repeats and injected Windows events. macOS global shortcuts require Accessibility and possibly Input Monitoring. Existing master mute is unchanged. Native self-tests cover synthesis of all 80 cues; audible interaction tests remain required.
+
 # Default language migration
 - Reset previously saved English to Vietnamese once on macOS and Windows; other languages remain unchanged. Later explicit language choices are retained. Clipboard data and sync settings are untouched.
 
