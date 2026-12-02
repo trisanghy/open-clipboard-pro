@@ -23,7 +23,23 @@ trap 'exit 143' TERM
 [[ "$(uname -s)" == Darwin ]] || { echo "macOS required." >&2; exit 1; }
 if [[ $(sw_vers -productVersion | cut -d. -f1) -lt 13 ]]; then echo 'macOS 13 or newer required.' >&2; exit 1; fi
 if pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
-curl -fsSL --retry 2 -H 'Cache-Control: no-cache' "https://api.github.com/repos/$repo/releases/latest?fresh=$(date +%s)" -o "$work/release.json" || { echo 'No official stable release available.' >&2; exit 1; }
+# Use the public API by default. CI may supply an optional GitHub token.
+api="https://api.github.com/repos/$repo/releases/latest?fresh=$(date +%s)"
+headers=(-H 'Accept: application/vnd.github+json' -H 'Cache-Control: no-cache')
+if [[ -n "${OCP_GITHUB_TOKEN:-}" ]]; then
+  status=$(curl -sS --retry 2 "${headers[@]}" -H "Authorization: Bearer $OCP_GITHUB_TOKEN" -o "$work/release.json" -w '%{http_code}' "$api")
+  if [[ "$status" == 401 || "$status" == 403 || "$status" == 404 ]]; then
+    status=$(curl -sS --retry 2 "${headers[@]}" -o "$work/release.json" -w '%{http_code}' "$api")
+  fi
+else
+  status=$(curl -sS --retry 2 "${headers[@]}" -o "$work/release.json" -w '%{http_code}' "$api")
+fi
+case "$status" in
+  200) ;;
+  403|429) echo "GitHub API access/rate limit (HTTP $status). Try again later or use the official Release download and verify SHA-256." >&2; exit 1 ;;
+  404) echo "No official stable release available (HTTP 404)." >&2; exit 1 ;;
+  *) echo "Release metadata request failed (HTTP $status)." >&2; exit 1 ;;
+esac
 result=$(osascript -l JavaScript - "$work/release.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){
