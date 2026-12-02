@@ -10,7 +10,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.6"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.7"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -526,7 +526,146 @@ final class Store: ObservableObject {
         "Custom accent": "Màu nhấn tùy chọn",
         "Open Clipboard Pro 0.2.0 • Native macOS • All features unlocked": "Open Clipboard Pro 0.2.0 • Native macOS • Mở toàn bộ tính năng"
     ]
-    func tr(_ value: String) -> String { language == "vi" ? (Self.vi[value] ?? value) : value }
+    static let localeNames=[("vi","Tiếng Việt"),("en","English"),("zh-CN","简体中文"),("ja","日本語"),("ko","한국어"),("ru","Русский"),("es","Español"),("fr","Français")]
+    private static let extraLanguages=["zh-CN","ja","ko","ru","es","fr"]
+    private static let localizedCore:[String:[String]]=[
+        "All": ["全部","すべて","전체","Все","Todos","Tout"],
+        "Favorites": ["收藏","お気に入り","즐겨찾기","Избранное","Favoritos","Favoris"],
+        "Queue": ["队列","キュー","대기열","Очередь","Cola","File d’attente"],
+        "Copy": ["复制","コピー","복사","Копировать","Copiar","Copier"],
+        "Paste": ["粘贴","貼り付け","붙여넣기","Вставить","Pegar","Coller"],
+        "Direct paste": ["直接粘贴","直接貼り付け","직접 붙여넣기","Прямая вставка","Pegar directamente","Coller directement"],
+        "Preview": ["预览","プレビュー","미리보기","Предпросмотр","Vista previa","Aperçu"],
+        "Favorite": ["收藏","お気に入り","즐겨찾기","Избранное","Favorito","Favori"],
+        "Pin to top": ["置顶","先頭に固定","상단 고정","Закрепить сверху","Fijar arriba","Épingler en haut"],
+        "Unpin": ["取消置顶","固定を解除","고정 해제","Открепить","Desfijar","Désépingler"],
+        "Open floating window": ["打开浮动窗口","フローティングウィンドウ","플로팅 창 열기","Плавающее окно","Abrir ventana flotante","Ouvrir la fenêtre flottante"],
+        "Edit content": ["编辑内容","内容を編集","내용 편집","Редактировать","Editar contenido","Modifier le contenu"],
+        "Settings": ["设置","設定","설정","Настройки","Ajustes","Paramètres"],
+        "General": ["常规","一般","일반","Общие","General","Général"],
+        "Appearance": ["外观","外観","모양","Внешний вид","Apariencia","Apparence"],
+        "Sounds": ["声音","サウンド","소리","Звуки","Sonidos","Sons"],
+        "Shortcuts": ["快捷键","ショートカット","단축키","Горячие клавиши","Atajos","Raccourcis"],
+        "Privacy": ["隐私","プライバシー","개인정보","Конфиденциальность","Privacidad","Confidentialité"],
+        "Data": ["数据","データ","데이터","Данные","Datos","Données"],
+        "Language": ["语言","言語","언어","Язык","Idioma","Langue"],
+        "Search clipboard…": ["搜索剪贴板…","クリップボードを検索…","클립보드 검색…","Поиск в буфере…","Buscar en el portapapeles…","Rechercher dans le presse-papiers…"],
+        "All types": ["所有类型","すべての種類","모든 유형","Все типы","Todos los tipos","Tous les types"],
+        "Text": ["文本","テキスト","텍스트","Текст","Texto","Texte"],
+        "Rich text": ["富文本","リッチテキスト","서식 있는 텍스트","Форматированный текст","Texto enriquecido","Texte enrichi"],
+        "Image": ["图片","画像","이미지","Изображение","Imagen","Image"],
+        "Files": ["文件","ファイル","파일","Файлы","Archivos","Fichiers"],
+        "Other": ["其他","その他","기타","Другое","Otro","Autre"],
+        "Newest": ["最新","新しい順","최신순","Сначала новые","Más recientes","Plus récents"],
+        "Oldest": ["最早","古い順","오래된 순","Сначала старые","Más antiguos","Plus anciens"],
+        "Any application": ["所有应用","すべてのアプリ","모든 앱","Все приложения","Todas las aplicaciones","Toutes les applications"],
+        "Any time": ["所有时间","すべての期間","모든 기간","За всё время","Cualquier fecha","Toute date"],
+        "Today": ["今天","今日","오늘","Сегодня","Hoy","Aujourd’hui"],
+        "Last 7 days": ["过去7天","過去7日間","최근 7일","Последние 7 дней","Últimos 7 días","7 derniers jours"],
+        "Delete": ["删除","削除","삭제","Удалить","Eliminar","Supprimer"],
+        "Cancel": ["取消","キャンセル","취소","Отмена","Cancelar","Annuler"],
+        "Save": ["保存","保存","저장","Сохранить","Guardar","Enregistrer"],
+        "Done": ["完成","完了","완료","Готово","Listo","Terminé"],
+        "Close": ["关闭","閉じる","닫기","Закрыть","Cerrar","Fermer"],
+        "Quit": ["退出","終了","종료","Выход","Salir","Quitter"],
+        "Notes": ["便签","メモ","메모","Заметки","Notas","Notes"],
+        "New note": ["新建便签","新規メモ","새 메모","Новая заметка","Nueva nota","Nouvelle note"],
+        "Note title": ["便签标题","メモのタイトル","메모 제목","Заголовок заметки","Título de nota","Titre de note"],
+        "Delete note": ["删除便签","メモを削除","메모 삭제","Удалить заметку","Eliminar nota","Supprimer la note"],
+        "Rename": ["重命名","名前を変更","이름 변경","Переименовать","Renombrar","Renommer"],
+        "Select all": ["全选","すべて選択","모두 선택","Выбрать всё","Seleccionar todo","Tout sélectionner"],
+        "Deselect all": ["取消全选","選択を解除","모두 해제","Снять выбор","Deseleccionar todo","Tout désélectionner"],
+        "Select multiple to delete…": ["选择多项删除…","複数項目を削除…","여러 항목 삭제…","Выбрать для удаления…","Seleccionar varios para eliminar…","Sélectionner plusieurs éléments…"],
+        "Paste all": ["全部粘贴","すべて貼り付け","모두 붙여넣기","Вставить всё","Pegar todo","Tout coller"],
+        "Enable sounds": ["启用声音","サウンドを有効にする","소리 사용","Включить звуки","Activar sonidos","Activer les sons"],
+        "Sound theme": ["声音主题","サウンドテーマ","소리 테마","Звуковая тема","Tema de sonido","Thème sonore"],
+        "Sound volume": ["音量","音量","볼륨","Громкость","Volumen","Volume"],
+        "Copy sound": ["复制声音","コピー音","복사 소리","Звук копирования","Sonido de copia","Son de copie"],
+        "Paste shortcut sound": ["粘贴快捷键声音","貼り付けショートカット音","붙여넣기 단축키 소리","Звук вставки","Sonido de atajo de pegado","Son du raccourci de collage"],
+        "Direct paste sound": ["直接粘贴声音","直接貼り付け音","직접 붙여넣기 소리","Звук прямой вставки","Sonido de pegado directo","Son de collage direct"],
+        "Listen": ["试听","試聴","미리 듣기","Прослушать","Escuchar","Écouter"],
+        "Theme": ["主题","テーマ","테마","Тема","Tema","Thème"],
+        "Light": ["浅色","ライト","밝게","Светлая","Claro","Clair"],
+        "Dark": ["深色","ダーク","어둡게","Тёмная","Oscuro","Sombre"],
+        "System": ["系统","システム","시스템","Системная","Sistema","Système"],
+        "Custom accent": ["自定义强调色","アクセント色","강조 색상","Акцентный цвет","Color de acento","Couleur d’accent"],
+        "Custom color": ["自定义颜色","カスタムカラー","사용자 지정 색상","Свой цвет","Color personalizado","Couleur personnalisée"],
+        "Personal wallpaper": ["个性壁纸","個人用壁紙","개인 배경 이미지","Свои обои","Fondo personal","Fond personnalisé"],
+        "Choose image…": ["选择图片…","画像を選択…","이미지 선택…","Выбрать изображение…","Elegir imagen…","Choisir une image…"],
+        "Remove image": ["移除图片","画像を削除","이미지 제거","Удалить изображение","Quitar imagen","Supprimer l’image"],
+        "History limit": ["历史记录上限","履歴の上限","기록 한도","Лимит истории","Límite del historial","Limite de l’historique"],
+        "Unlimited": ["无限制","無制限","무제한","Без ограничений","Sin límite","Illimité"],
+        "Row height": ["行高","行の高さ","행 높이","Высота строки","Altura de fila","Hauteur de ligne"],
+        "Window opacity": ["窗口不透明度","ウィンドウの不透明度","창 불투명도","Непрозрачность окна","Opacidad de ventana","Opacité de la fenêtre"],
+        "Keep window on top": ["窗口置顶","常に手前に表示","항상 위에 표시","Поверх других окон","Mantener encima","Toujours au premier plan"],
+        "Show menu bar icon": ["显示菜单栏图标","メニューバーアイコンを表示","메뉴 막대 아이콘 표시","Показывать значок меню","Mostrar icono de menú","Afficher l’icône de menu"],
+        "Hide tray icon": ["隐藏托盘图标","トレイアイコンを隠す","트레이 아이콘 숨기기","Скрыть значок в трее","Ocultar icono de bandeja","Masquer l’icône de notification"],
+        "Show tray icon": ["显示托盘图标","トレイアイコンを表示","트레이 아이콘 표시","Показать значок в трее","Mostrar icono de bandeja","Afficher l’icône de notification"],
+        "Pair Wi-Fi / LAN": ["Wi-Fi / 局域网配对","Wi-Fi / LAN ペアリング","Wi-Fi / LAN 페어링","Сопряжение Wi-Fi / LAN","Emparejar Wi-Fi / LAN","Associer Wi-Fi / LAN"],
+        "Pair over Wi-Fi / LAN": ["Wi-Fi / 局域网配对","Wi-Fi / LAN ペアリング","Wi-Fi / LAN 페어링","Сопряжение Wi-Fi / LAN","Emparejar Wi-Fi / LAN","Associer Wi-Fi / LAN"],
+        "Allow pairing": ["允许配对","ペアリングを許可","페어링 허용","Разрешить сопряжение","Permitir emparejar","Autoriser l’association"],
+        "Scan devices": ["扫描设备","デバイスを検索","기기 검색","Поиск устройств","Buscar dispositivos","Rechercher les appareils"],
+        "Connect": ["连接","接続","연결","Подключиться","Conectar","Connecter"],
+        "6-digit code": ["六位数字代码","6桁のコード","6자리 코드","6-значный код","Código de 6 dígitos","Code à 6 chiffres"],
+        "Confirm code": ["确认代码","コードを確認","코드 확인","Подтвердить код","Confirmar código","Confirmer le code"],
+        "Forget device": ["忘记设备","デバイスを削除","기기 지우기","Забыть устройство","Olvidar dispositivo","Oublier l’appareil"],
+        "Automatic image/file limit": ["图片/文件自动传输上限","画像・ファイルの自動転送上限","이미지/파일 자동 전송 한도","Лимит автопередачи файлов","Límite automático de imagen/archivo","Limite automatique image/fichier"],
+        "Connected · Live sync": ["已连接 · 实时同步","接続済み・同期中","연결됨 · 실시간 동기화","Подключено · Синхронизация","Conectado · Sincronización","Connecté · Synchronisation"],
+        "Paired · Reconnecting": ["已配对 · 正在重连","ペアリング済み・再接続中","페어링됨 · 재연결 중","Сопряжено · Переподключение","Emparejado · Reconectando","Associé · Reconnexion"],
+        "Export backup": ["导出备份","バックアップを書き出す","백업 내보내기","Экспорт копии","Exportar copia","Exporter la sauvegarde"],
+        "Import backup": ["导入备份","バックアップを読み込む","백업 가져오기","Импорт копии","Importar copia","Importer la sauvegarde"],
+        "Sync now": ["立即同步","今すぐ同期","지금 동기화","Синхронизировать","Sincronizar ahora","Synchroniser maintenant"],
+        "Ready": ["就绪","準備完了","준비 완료","Готово","Listo","Prêt"],
+        "Copied": ["已复制","コピー済み","복사됨","Скопировано","Copiado","Copié"],
+        "Copied to clipboard": ["已复制","コピー済み","복사됨","Скопировано","Copiado","Copié"],
+        "Paused": ["已暂停","一時停止中","일시 중지","Приостановлено","En pausa","En pause"],
+        "Recording": ["正在记录","記録中","기록 중","Запись","Grabando","Enregistrement"],
+        "Paste next": ["粘贴下一项","次を貼り付け","다음 붙여넣기","Вставить следующее","Pegar siguiente","Coller le suivant"],
+        "Clear queue": ["清空队列","キューを消去","대기열 지우기","Очистить очередь","Vaciar cola","Vider la file"],
+        "Clear history": ["清空历史","履歴を消去","기록 지우기","Очистить историю","Borrar historial","Effacer l’historique"],
+        "Open clipboard": ["打开剪贴板","クリップボードを開く","클립보드 열기","Открыть буфер","Abrir portapapeles","Ouvrir le presse-papiers"],
+        "Single click to paste directly": ["单击直接粘贴","クリックで直接貼り付け","한 번 클릭해 직접 붙여넣기","Вставка одним щелчком","Pegar con un clic","Coller d’un clic"],
+        "Plain text": ["纯文本","プレーンテキスト","일반 텍스트","Простой текст","Texto sin formato","Texte brut"],
+        "Paste as plain text": ["粘贴纯文本","プレーンテキストで貼り付け","일반 텍스트로 붙여넣기","Вставить без форматирования","Pegar sin formato","Coller sans mise en forme"],
+        "Add to queue": ["添加到队列","キューに追加","대기열에 추가","Добавить в очередь","Añadir a cola","Ajouter à la file"],
+        "Clear": ["清除","消去","지우기","Очистить","Limpiar","Effacer"],
+        "Open": ["打开","開く","열기","Открыть","Abrir","Ouvrir"],
+        "Remove": ["移除","削除","제거","Удалить","Quitar","Retirer"],
+        "Move up": ["上移","上へ","위로","Вверх","Subir","Monter"],
+        "Move down": ["下移","下へ","아래로","Вниз","Bajar","Descendre"],
+        "Always on top": ["始终置顶","常に手前","항상 위에","Поверх окон","Siempre encima","Toujours au premier plan"],
+        "Minimal": ["极简","ミニマル","미니멀","Минимализм","Minimalista","Minimaliste"],
+        "Mechanical": ["机械","メカニカル","기계식","Механика","Mecánico","Mécanique"],
+        "Digital": ["数字","デジタル","디지털","Цифровой","Digital","Numérique"],
+        "Water": ["水滴","水滴","물방울","Вода","Agua","Eau"],
+        "Bell": ["铃声","ベル","벨","Колокольчик","Campana","Cloche"],
+        "Wood": ["木头","木","나무","Дерево","Madera","Bois"],
+        "Glass": ["玻璃","ガラス","유리","Стекло","Cristal","Verre"],
+        "Bubble": ["气泡","泡","거품","Пузырь","Burbuja","Bulle"],
+        "Soft Piano": ["柔和钢琴","ソフトピアノ","부드러운 피아노","Мягкое пианино","Piano suave","Piano doux"],
+        "Crystal": ["水晶","クリスタル","크리스털","Кристалл","Cristal","Cristal"],
+        "Space": ["太空","宇宙","우주","Космос","Espacio","Espace"],
+        "Zen": ["禅","禅","선","Дзен","Zen","Zen"],
+        "Typewriter": ["打字机","タイプライター","타자기","Печатная машинка","Máquina de escribir","Machine à écrire"],
+        "Camera": ["相机","カメラ","카메라","Камера","Cámara","Appareil photo"],
+        "Bamboo": ["竹子","竹","대나무","Бамбук","Bambú","Bambou"],
+        "System interface sounds": ["系统界面声音","システム操作音","시스템 효과음","Звуки интерфейса","Sonidos de interfaz","Sons de l’interface"],
+        "Disable interface sounds": ["关闭界面声音","操作音を無効化","효과음 끄기","Отключить звуки","Desactivar sonidos","Désactiver les sons"],
+        "Enable again": ["重新启用","再度有効化","다시 켜기","Включить снова","Volver a activar","Réactiver"],
+        "Open Sound settings": ["打开声音设置","サウンド設定を開く","소리 설정 열기","Открыть настройки звука","Abrir ajustes de sonido","Ouvrir les paramètres audio"],
+        "Pin note": ["置顶","先頭に固定","상단 고정","Закрепить сверху","Fijar arriba","Épingler en haut"],
+        "Search clipboard...": ["搜索剪贴板…","クリップボードを検索…","클립보드 검색…","Поиск в буфере…","Buscar en el portapapeles…","Rechercher dans le presse-papiers…"],
+        "Add to serial queue": ["添加到队列","キューに追加","대기열에 추가","Добавить в очередь","Añadir a cola","Ajouter à la file"],
+        "Select multiple to delete": ["选择多项删除…","複数項目を削除…","여러 항목 삭제…","Выбрать для удаления…","Seleccionar varios para eliminar…","Sélectionner plusieurs éléments…"],
+        "Files / folders": ["文件","ファイル","파일","Файлы","Archivos","Fichiers"],
+        "Rich content": ["富文本","リッチテキスト","서식 있는 텍스트","Форматированный текст","Texto enriquecido","Texte enrichi"],
+        "Hide menu bar icon": ["隐藏托盘图标","トレイアイコンを隠す","트레이 아이콘 숨기기","Скрыть значок в трее","Ocultar icono de bandeja","Masquer l’icône de notification"],
+        "Paste text without formatting": ["粘贴纯文本","プレーンテキストで貼り付け","일반 텍스트로 붙여넣기","Вставить без форматирования","Pegar sin formato","Coller sans mise en forme"],
+        "Choose wallpaper…": ["选择图片…","画像を選択…","이미지 선택…","Выбрать изображение…","Elegir imagen…","Choisir une image…"],
+        "Remove wallpaper": ["移除图片","画像を削除","이미지 제거","Удалить изображение","Quitar imagen","Supprimer l’image"]
+    ]
+    func tr(_ value: String) -> String { if language=="vi"{return Self.vi[value] ?? value};if let i=Self.extraLanguages.firstIndex(of:language),let row=Self.localizedCore[value]{return row[i]};return value }
+    func local(_ vi:String,_ en:String)->String{language=="vi" ? vi:tr(en)}
     func copyTransformed(_ value: String) {
         let pb = NSPasteboard.general; pb.clearContents(); let ok = pb.setString(value, forType: .string); lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok { playCue(.copy) }
     }
@@ -1010,7 +1149,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    @objc func statusClick() { if NSApp.currentEvent?.type == .rightMouseUp { let menu = NSMenu(); menu.addItem(withTitle: "Open Clipboard Pro", action: #selector(show), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr(store.paused ? "Resume recording" : "Pause recording"), action: #selector(togglePause), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr("New note"), action: #selector(newBlankNote), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr("Settings"), action: #selector(showSettings), keyEquivalent: "").target = self; menu.addItem(withTitle: store.language == "vi" ? "Ẩn icon thanh menu" : "Hide menu bar icon", action: #selector(hideMenuBarIcon), keyEquivalent: "").target = self; menu.addItem(.separator()); menu.addItem(withTitle: store.tr("Quit"), action: #selector(quit), keyEquivalent: "q").target = self; statusItem.menu = menu; statusItem.button?.performClick(nil); statusItem.menu = nil } else { toggle() } }
+    @objc func statusClick() { if NSApp.currentEvent?.type == .rightMouseUp { let menu = NSMenu(); menu.addItem(withTitle: "Open Clipboard Pro", action: #selector(show), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr(store.paused ? "Resume recording" : "Pause recording"), action: #selector(togglePause), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr("New note"), action: #selector(newBlankNote), keyEquivalent: "").target = self; menu.addItem(withTitle: store.tr("Settings"), action: #selector(showSettings), keyEquivalent: "").target = self; menu.addItem(withTitle: store.local("Ẩn icon thanh menu","Hide menu bar icon"), action: #selector(hideMenuBarIcon), keyEquivalent: "").target = self; menu.addItem(.separator()); menu.addItem(withTitle: store.tr("Quit"), action: #selector(quit), keyEquivalent: "q").target = self; statusItem.menu = menu; statusItem.button?.performClick(nil); statusItem.menu = nil } else { toggle() } }
     @objc func togglePause() { store.paused.toggle() }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func show() { let front = NSWorkspace.shared.frontmostApplication; if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }; if window.isMiniaturized { window.deminiaturize(nil) }; NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.orderFrontRegardless() }
@@ -1223,7 +1362,7 @@ struct MainView: View {
                 Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden()
                 Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 14).padding(.bottom, 8)
-            if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.language=="vi" ? "Dán tất cả":"Paste all"){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn":"Deselect"){selection=[]} }.padding(.horizontal,14).padding(.bottom,6) }
+            if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn":"Deselect"){selection=[]} }.padding(.horizontal,14).padding(.bottom,6) }
             if tab == "Queue" { HStack { Text("\(store.queue.count) queued • oldest selected first").font(.caption).foregroundStyle(.secondary); Spacer(); Button(store.tr("Paste next")) { store.next() }; Button(store.tr("Clear")) { store.queue.removeAll() } }.padding(.horizontal, 14).padding(.bottom, 8) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List(selection: $selection) { ForEach(visible) { c in
@@ -1232,11 +1371,11 @@ struct MainView: View {
                     selection = [c.id]
                     if store.singleClickPaste { store.paste(c) } else { store.copy(c) }
                 }, onDouble: { guard NSApp.currentEvent?.modifierFlags.intersection([.command,.shift]).isEmpty != false else{return}; if selection.contains(c.id) && selected.count>1 {_=store.copyBatch(selected,direct:true)}else{selection=[c.id];store.paste(c)} }).tag(c.id).contextMenu {
-                    Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
+                    Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.tr("Rename")) { selection = [c.id]; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
             } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             Divider()
-            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.language=="vi" ? "Chọn nhiều mục để xóa…" : "Select multiple to delete…"){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
+            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
 
@@ -1576,7 +1715,7 @@ struct ShortcutSettings: View {
                         Text(store.language == "vi" ? "Mục gần đây" : "Recent items").font(.headline)
                         ForEach(0..<10, id: \.self) { i in row("recent\(i)", store.language == "vi" ? "Dán mục gần đây \(i+1)" : "Paste recent \(i+1)") }
                         Divider()
-                        Text(store.language == "vi" ? "Mục yêu thích" : "Favorites").font(.headline)
+                        Text(store.local("Mục yêu thích","Favorites")).font(.headline)
                         ForEach(0..<10, id: \.self) { i in row("favorite\(i)", store.language == "vi" ? "Dán mục yêu thích \(i+1)" : "Paste favorite \(i+1)") }
                     }
                     Divider()
@@ -1675,15 +1814,15 @@ struct SettingsView: View {
         Group {
           switch selectedTab {
           case "General":
-            ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { Text("Tiếng Việt").tag("vi"); Text("English").tag("en") }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.language == "vi" ? "Bấm một lần để dán trực tiếp" : "Single click to paste directly", isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.language == "vi" ? "Hiện icon trên thanh menu" : "Show menu bar icon", isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
+            ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames.map{$0.0},id:\.self){code in Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)} }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
                 Picker(store.tr("Theme"),selection:$store.theme){ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"],id:\.self){Text(store.tr($0)).tag($0)}}
                 Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
-                SmoothAccentPicker(store:store,current:store.themeAccent,title:store.language=="vi" ? "Vòng màu tự do":"Custom color")
+                SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
                 Divider()
-                Text(store.language=="vi" ? "Hình nền cá nhân":"Personal wallpaper").font(.headline)
-                HStack {Button(store.language=="vi" ? "Chọn ảnh…":"Choose image…"){store.chooseWallpaper()};Button(store.language=="vi" ? "Xóa ảnh":"Remove image"){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
+                Text(store.local("Hình nền cá nhân","Personal wallpaper")).font(.headline)
+                HStack {Button(store.local("Chọn ảnh…","Choose image…")){store.chooseWallpaper()};Button(store.local("Xóa ảnh","Remove image")){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
                 ResponsiveSettingSlider(value:$store.wallpaperOpacity,in:0...0.65,step:0.05){v in (store.language=="vi" ? "Độ hiện hình nền: ":"Wallpaper visibility: ")+String(Int((v*100).rounded()))+"%"}
                 if let image=store.wallpaperImage{Image(nsImage:image).resizable().scaledToFit().frame(maxHeight:100)}
                 Divider()
@@ -1704,10 +1843,10 @@ struct SettingsView: View {
                     HStack { Toggle(store.tr("Direct paste sound"),isOn:$store.soundDirect); Spacer(); Button(store.tr("Listen")) { store.playCue(.direct,preview:true) } }
                     Text(store.language == "vi" ? "Âm dán thường nhận biết Cmd+V/Cmd+Shift+V bên ngoài app, không xác nhận nội dung đã dán. Cần quyền Trợ năng và có thể cần Giám sát đầu vào; không lưu phím hay văn bản. Âm tự tổng hợp, không tải mạng." : "Manual paste cue observes Cmd+V/Cmd+Shift+V outside the app, not paste completion. Accessibility and possibly Input Monitoring are required; no keys or text are stored. Original offline synthesized sounds.").font(.caption).foregroundStyle(.secondary)
                     Divider()
-                    Text(store.language=="vi" ? "Âm thanh hệ thống":"System interface sounds").font(.headline)
+                    Text(store.local("Âm thanh hệ thống","System interface sounds")).font(.headline)
                     Text(store.language=="vi" ? "Tắt hiệu ứng giao diện macOS nói chung, không riêng copy/paste. Âm do ứng dụng khác phát có thể vẫn còn.":"Changes general macOS interface effects, not only copy/paste. Other apps may still play sounds.").font(.caption).foregroundStyle(.secondary)
-                    HStack {Button(store.language=="vi" ? "Tắt âm giao diện":"Disable interface sounds"){store.changeSystemEffects(false)};Button(store.language=="vi" ? "Bật lại":"Enable again"){store.changeSystemEffects(true)}}.disabled(store.systemEffectsBusy)
-                    Button(store.language=="vi" ? "Mở cài đặt âm thanh":"Open Sound settings"){if let u=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(u)}}
+                    HStack {Button(store.local("Tắt âm giao diện","Disable interface sounds")){store.changeSystemEffects(false)};Button(store.local("Bật lại","Enable again")){store.changeSystemEffects(true)}}.disabled(store.systemEffectsBusy)
+                    Button(store.local("Mở cài đặt âm thanh","Open Sound settings")){if let u=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(u)}}
                     if !store.systemEffectsNotice.isEmpty {Text(store.systemEffectsNotice).font(.caption).foregroundStyle(.secondary)}
                     Button(store.tr("Open Accessibility settings")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
                     Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
@@ -1754,7 +1893,7 @@ struct LANPairView: View {
     @State private var entered = ""
     @State private var result = ""
     let clock = Timer.publish(every:0.25,on:.main,in:.common).autoconnect()
-    func tr(_ vi:String,_ en:String)->String { store.language == "vi" ? vi:en }
+    func tr(_ vi:String,_ en:String)->String { store.local(vi,en) }
     func read(_ f:(UnsafeMutablePointer<CChar>?,Int32)->Int32)->String {
         var b=[CChar](repeating:0,count:1024); _=b.withUnsafeMutableBufferPointer { f($0.baseAddress,Int32($0.count)) }; return String(cString:b)
     }

@@ -1,3 +1,8 @@
+# v0.2.7 release candidate — multilingual core UI
+- Eight language choices on both platforms: Vietnamese, English, Simplified Chinese, Japanese, Korean, Russian, Spanish and French. Translate 134 common labels and controls; untranslated long/dynamic messages fall back to English. Windows persists language selection separately and migrates old preferences. No claim of full localization.
+- Includes multi-selection, batch text/image paste, smart search, 60 sound cues, wallpaper, storage footer and one-peer live LAN sync with configurable auto-send size. Deferred large files and multi-peer remain incomplete.
+- Release candidate only; Stable gate remains unchanged.
+
 # Multi-selection and one-action mixed paste
 - macOS native Cmd/Shift list selection; Windows extended Ctrl/Shift selection and Ctrl+A; selection with modifiers does not copy/paste. Toolbar, context and Enter can combine selected text and images into a single clipboard payload and send one paste event. Text is joined in visible order; image-containing batches use native RTFD/HTML on Mac and RTF/CF_HTML on Windows, with plain text fallback. Target editors must support embedded images. Text styling is not preserved in combined batches; original clipboard items remain unchanged. Up to 100 items and 16 MiB source payload; files are not supported in batch mode. Native CI and target editor interaction tests pending.
 
