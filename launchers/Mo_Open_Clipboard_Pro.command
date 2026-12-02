@@ -20,51 +20,28 @@ trap 'exit 130' INT TERM
 if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then echo 'Hay thoat Open Clipboard Pro dang chay roi mo lai.'; exit 1; fi
 fetch(){ /usr/bin/curl -fsSL --connect-timeout 10 --max-time 45 --retry 1 -H 'Cache-Control: no-cache' "$1" -o "$2"; }
 json(){ /usr/bin/osascript -l JavaScript - "$@"; }
-tag=""
-digest=""
-run=0; attempt=0; channel=release
-url="https://github.com/$repo/releases/download/$tag/$name"
-echo 'Tim ban build moi nhat...'
-if fetch "https://api.github.com/repos/$repo/releases?per_page=100" "$work/releases.json"; then
-  result=$(json "$work/releases.json" <<'JXA'
-ObjC.import('Foundation');
-function run(a){
- var rs=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));
- var cs=rs.filter(function(r){return !r.draft && /^clipboard-lab-\d+-\d+$/.test(r.tag_name)&&r.assets.some(function(x){return x.name==='OpenClipboardPro-universal.dmg'&&/^sha256:[0-9a-f]{64}$/.test(x.digest||'');});});
- cs.sort(function(a,b){var x=a.tag_name.split('-'),y=b.tag_name.split('-');return Number(y[2])-Number(x[2])||Number(y[3])-Number(x[3]);});
- if(!cs.length)return '';
- var r=cs[0],x=r.assets.filter(function(x){return x.name==='OpenClipboardPro-universal.dmg';})[0],v=r.tag_name.split('-');
- return [v[2],v[3],x.digest.slice(7)].join(' ');
-}
-JXA
-  ) || result=''
-  if [[ "$result" =~ ^([0-9]+)[[:space:]]([0-9]+)[[:space:]]([a-f0-9]{64})$ ]]; then
-    nr=${BASH_REMATCH[1]}; na=${BASH_REMATCH[2]}; nh=${BASH_REMATCH[3]}
-    if (( nr > run || (nr == run && na >= attempt) )); then run=$nr; attempt=$na; digest=$nh; tag="clipboard-lab-$run-$attempt"; url="https://github.com/$repo/releases/download/$tag/$name"; fi
-  fi
-else echo 'API Release khong phan hoi; kiem tra kenh CI.'; fi
-base="https://raw.githubusercontent.com/$repo/preview-builds/macos"
-if fetch "https://api.github.com/repos/$repo/git/ref/heads/preview-builds" "$work/ref.json"; then
-  tip=$(json "$work/ref.json" <<'JXA'
+# Preview only: no Release lookup, no old-repository fallback, no cached local DMG.
+echo 'Nguon: trisanghy/open-clipboard-pro / CI preview-builds'
+echo 'Tim ban macOS CI da dong goi moi nhat (khong can Release)...'
+fetch "https://api.github.com/repos/$repo/git/ref/heads/preview-builds?ts=$(date +%s)" "$work/ref.json" || { echo 'Khong xac minh duoc nhanh CI; dung lai, khong mo ban cu.'; exit 1; }
+tip=$(json "$work/ref.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){return JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null))).object.sha;}
 JXA
-  ) || tip=''
-  if [[ "$tip" =~ ^[a-f0-9]{40}$ ]]; then base="https://raw.githubusercontent.com/$repo/$tip/macos"; fi
-fi
-if fetch "$base/latest.json?ts=$(date +%s)" "$work/latest.json"; then
-  result=$(json "$work/latest.json" <<'JXA'
+)
+[[ "$tip" =~ ^[a-f0-9]{40}$ ]] || { echo 'CI ref khong hop le'; exit 1; }
+base="https://raw.githubusercontent.com/$repo/$tip/macos"
+fetch "$base/latest.json" "$work/latest.json"
+result=$(json "$work/latest.json" <<'JXA'
 ObjC.import('Foundation');
-function run(a){var o=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));return [o.run_id,o.run_attempt,o.sha256,o.source_sha].join(' ');}
+function run(a){var o=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));return [o.run_id,o.run_attempt,o.sha256,o.source_sha,o.build,o.version].join(' ');}
 JXA
-  ) || result=''
-  if [[ "$result" =~ ^([0-9]+)[[:space:]]([0-9]+)[[:space:]]([a-f0-9]{64})[[:space:]]([a-f0-9]{40})$ ]]; then
-    nr=${BASH_REMATCH[1]}; na=${BASH_REMATCH[2]}; nh=${BASH_REMATCH[3]}
-    if (( nr > run || (nr == run && na >= attempt) )); then run=$nr; attempt=$na; digest=$nh; url="$base/$name?ts=$(date +%s)"; channel=ci; fi
-  fi
-else echo 'Kenh CI chua co DMG hoac khong truy cap duoc; dung Release moi nhat tim thay.'; fi
-[[ "$run" != 0 && -n "$digest" ]] || { echo "Repo moi chua co build CI thanh cong."; exit 1; }
-echo "Build dang tai: $run/$attempt ($channel)"
+)
+[[ "$result" =~ ^([0-9]+)[[:space:]]([0-9]+)[[:space:]]([a-f0-9]{64})[[:space:]]([a-f0-9]{40})[[:space:]]([0-9]+)[[:space:]]([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo 'Thong tin build CI khong hop le'; exit 1; }
+run=${BASH_REMATCH[1]}; attempt=${BASH_REMATCH[2]}; digest=${BASH_REMATCH[3]}; source=${BASH_REMATCH[4]}; expected_build=${BASH_REMATCH[5]}; expected_version=${BASH_REMATCH[6]}
+url="$base/$name"
+echo "Ban CI moi nhat da dong goi: v$expected_version - build $expected_build - ${source:0:7}"
+echo "Build dang tai: $run/$attempt (ci)"
 /usr/bin/curl -fL --connect-timeout 15 --max-time 180 --retry 2 "$url" -o "$work/$name"
 actual=$(/usr/bin/shasum -a 256 "$work/$name" | /usr/bin/awk '{print $1}')
 [[ "$actual" == "$digest" ]] || { echo 'SHA256 khong khop'; exit 1; }
@@ -78,7 +55,9 @@ mounted=0
 /usr/bin/codesign --verify --deep --strict "$app"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")
-echo "Dang mo v$version - build $build"
+actual_source=$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardCommit' "$app/Contents/Info.plist")
+[[ "$version" == "$expected_version" && "$build" == "$expected_build" && "$actual_source" == "${source:0:7}" ]] || { echo 'Phien ban trong DMG khong khop metadata CI'; exit 1; }
+echo "Dang mo v$version - build $build - $actual_source"
 "$app/Contents/MacOS/OpenClipboardPro" --temporary &
 pid=$!
 sleep 3
