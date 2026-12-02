@@ -45,3 +45,8 @@ Mac and Windows share the OCP1 encrypted favorite-text packet format; manual exp
 - Row hover favorite button adjacent to pin: implemented on both platforms; interactive verification pending.
 
 Sound expansion: 20 themes / 60 cues on both platforms; system sound settings shortcuts and duplicate-audio guidance. No automatic global copy/paste-only mute; real audio testing pending.
+
+## v0.2.7 candidate
+- Core UI: eight languages on both OSes; residual English strings and layout audit pending.
+- Latest matching baseline ffcb877 passed macOS/Windows CI (builds 46816556913 / 46816556928). Batch paste changed Windows selection API; previous Windows queue smoke failed, test adapted to extended selection and adds actual combined clipboard test. New result pending.
+- One-peer LAN sync, text/image/small regular files; configurable 5 MB default. Multi-peer and deferred large-file transfer remain blockers. Mac/Windows feature parity, live two-device tests, mixed-image target paste and actual legacy OS validation incomplete. Do not mark Stable.

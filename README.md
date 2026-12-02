@@ -10,11 +10,11 @@
 
 Keep reusable text, images, file references and rich clipboard content at your fingertips. Native Swift/AppKit/SwiftUI on macOS and C++/Win32 on Windows; no Electron or .NET runtime.
 
-> Development preview — no Stable release yet. Windows feature parity and real interaction tests remain incomplete. README translations do not imply matching application UI languages (currently Vietnamese and English).
+> v0.2.7 release candidate in development. Eight selectable core UI languages; remaining dialogs and dynamic messages may fall back to English. Stable is gated by full cross-platform verification.
 
 ## Downloads
 
-Both macOS and Windows x86/x64 previews below were built and passed the storage/clipboard smoke tests at commit 784244d. These are tested development previews, not Stable or proof of full feature parity.
+Latest matching verified baseline: ffcb877. Release packages and checksums are listed on Releases after both native CI jobs pass.
 
 Official stable downloads will appear here when released. Preview download and temporary-run instructions are not included in the public README.
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - Customize 23 shortcuts using a key picker or direct recording; avoid OS-reserved combinations. Windows implementation is still being tested.
 - Queue, theme options, backup/restore and folder sync: macOS has more capabilities; see the parity matrix for Windows gaps.
 
+- New: Ctrl/Cmd and Shift selection, batch text/image clipboard, bulk deletion, Vietnamese accent-insensitive fuzzy search, 20 sound themes (60 cues), custom accent and wallpaper, storage indicator, and encrypted one-peer LAN reconnect with small image/file sync (default 5 MB, editable 1–20 MB). Large-file on-demand transfer and multiple peers are not yet implemented.
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## Screenshots and test evidence
 
-Real CI screenshots from the tested build (784244d). Full interactive verification remains pending.
+Real CI screenshots from the tested build (ffcb877). Full interactive verification remains pending.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

@@ -1,0 +1,57 @@
+name: Package v0.2.7 release candidate
+on:
+  workflow_run:
+    workflows: ["Open Clipboard Pro - macOS DMG Preview", "Open Clipboard Pro - Windows portable preview"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: ocp-release-candidate
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify matching successful CI and publish prerelease only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.2.7-rc.1
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Candidate already exists; never overwrite.'; exit 0; fi
+          git fetch origin main preview-builds windows-preview-builds
+          mac=$(git rev-parse origin/preview-builds)
+          win=$(git rev-parse origin/windows-preview-builds)
+          mkdir -p release
+          git show "$mac:macos/latest.json" > /tmp/mac.json
+          git show "$win:windows/latest.json" > /tmp/win.json
+          sha=$(jq -r .source_sha /tmp/mac.json)
+          if [[ "$sha" != "$(jq -r .source_sha /tmp/win.json)" || "$(jq -r .version /tmp/mac.json)" != 0.2.7 ]]; then echo 'Matching 0.2.7 packages not yet available.'; exit 0; fi
+          if [[ "$sha" != "$(git rev-parse origin/main)" ]]; then echo 'Source is not current main; skip stale candidate.'; exit 0; fi
+          for info in /tmp/mac.json /tmp/win.json; do
+            id=$(jq -r .run_id "$info")
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" | jq -e --arg sha "$sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null
+          done
+          for name in OpenClipboardPro-universal.dmg OpenClipboardPro-universal.dmg.sha256 screenshot.png; do git show "$mac:macos/$name" > "release/$name"; done
+          mv release/screenshot.png release/macos-screenshot.png
+          for name in OpenClipboardPro-i686.exe OpenClipboardPro-x86_64.exe OpenClipboardPro-i686-portable.zip OpenClipboardPro-x86_64-portable.zip SHA256SUMS.txt windows-i686.png windows-x86_64.png windows-note-i686.png windows-note-x86_64.png windows-queue-i686.png windows-queue-x86_64.png; do git show "$win:windows/$name" > "release/$name"; done
+          (cd release && sha256sum -c OpenClipboardPro-universal.dmg.sha256 && sha256sum -c SHA256SUMS.txt)
+          test "$(sha256sum release/OpenClipboardPro-universal.dmg | cut -d' ' -f1)" = "$(jq -r .sha256 /tmp/mac.json)"
+          python3 - <<'PY'
+          import glob,struct
+          for p in glob.glob('release/*.png'):
+              with open(p,'rb') as f: b=f.read(24)
+              assert b[:8]==b'\x89PNG\r\n\x1a\n' and len(b)==24,p
+              w,h=struct.unpack('>II',b[16:24])
+              assert 200<=w<=8192 and 150<=h<=8192,p
+          PY
+          cp docs/RELEASE-0.2.7.md /tmp/release.md
+          printf '\nBuild source: %s\n' "$sha" >> /tmp/release.md
+          gh release create "$tag" release/* --target "$sha" --prerelease --title "Open Clipboard Pro v0.2.7 RC 1" --notes-file /tmp/release.md

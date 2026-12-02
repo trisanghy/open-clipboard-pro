@@ -10,11 +10,11 @@
 
 保存并快速复用文本、图片、文件引用和富文本。macOS 使用 Swift/AppKit/SwiftUI，Windows 使用 C++/Win32，无需 Electron 或 .NET。
 
-> 开发预览版，尚无正式稳定版本。Windows 功能对齐和真实交互测试尚未完成。README 的翻译不代表应用界面支持这些语言（目前为越南语和英语）。
+> v0.2.7 候选版开发中。核心界面提供八种语言，部分对话框和动态消息仍使用英语。稳定版须完成双平台验证。
 
 ## 下载
 
-以下 macOS 和 Windows x86/x64 预览版均在提交 784244d 通过构建、剪贴板及存储冒烟测试。这些是已测试的开发预览版，并非稳定版，也不代表功能已完全对齐。
+最近一致验证的提交：ffcb877。双平台 CI 通过后在 Releases 提供安装包及 SHA-256。
 
 正式下载将在发布页面提供，不在公开 README 中提供测试版下载或临时启动命令。
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 个可自定义快捷键，支持手动选择或键盘录入。避开系统保留组合键。Windows 待验证。
 - 队列、主题、备份恢复和文件夹同步：Mac 功能更多，Windows 差异见对照表。
 
+- 新功能：Ctrl/Cmd、Shift 多选、文本与图片合并粘贴、批量删除、模糊搜索、20 种声音主题（60 个音效）、自定义颜色和壁纸、存储用量、加密 LAN 单设备配对与重连，小文件和图片自动同步（默认 5 MB，可设 1–20 MB）。多设备及大文件按需传输尚未完成。
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## 截图与测试证据
 
-已测试构建（784244d）的真实 CI 窗口截图。全面交互验证尚未完成。
+已测试构建（ffcb877）的真实 CI 窗口截图。全面交互验证尚未完成。
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

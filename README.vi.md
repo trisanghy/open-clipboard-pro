@@ -10,11 +10,11 @@
 
 Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định dạng để sử dụng lại nhanh chóng. macOS dùng Swift/AppKit/SwiftUI, Windows dùng C++/Win32; không cần Electron hay .NET.
 
-> Bản thử nghiệm — chưa có Stable. Windows còn thiếu tính năng và chưa hoàn tất kiểm thử tương tác. README đa ngôn ngữ không đồng nghĩa giao diện ứng dụng đã hỗ trợ các ngôn ngữ đó (hiện Việt/Anh).
+> Bản ứng viên v0.2.7 đang phát triển. Có 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. Stable cần hoàn tất kiểm thử hai nền tảng.
 
 ## Tải xuống
 
-Các bản thử macOS và Windows x86/x64 bên dưới đều build và vượt qua kiểm thử clipboard/lưu dữ liệu tại commit 784244d. Đây là Preview đã kiểm thử, chưa phải Stable và chưa chứng minh đồng bộ đủ chức năng.
+Mốc kiểm thử đồng nhất mới nhất: ffcb877. Bộ tải và SHA-256 xuất hiện trên Releases khi cả hai CI đạt.
 
 Bộ tải chính thức sẽ xuất hiện tại trang Release sau khi phát hành. README công khai không chứa lệnh chạy tạm hay link tải bản kiểm thử.
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - Tùy chỉnh 23 phím tắt bằng cách chọn phím hoặc gõ trực tiếp; tránh tổ hợp bị hệ điều hành giữ chỗ. Windows vẫn cần kiểm thử.
 - Hàng đợi, theme nâng cao, sao lưu/khôi phục và đồng bộ thư mục: macOS có nhiều chức năng hơn; xem ma trận đối chiếu.
 
+- Mới: chọn nhiều mục bằng Ctrl/Cmd và Shift, dán gộp văn bản/ảnh, xóa nhiều mục, tìm không dấu và gần đúng, 20 chủ đề âm (60 hiệu ứng), màu/ảnh nền tùy chọn, chỉ số dung lượng và LAN mã hóa tự kết nối một cặp máy, đồng bộ ảnh/tệp nhỏ (mặc định 5 MB, nhập 1–20 MB). Chưa hỗ trợ tải tệp lớn khi dán hoặc nhiều máy.
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## Ảnh chụp và kết quả kiểm thử
 
-Ảnh chụp cửa sổ thật từ CI của bản đã kiểm thử (784244d). Kiểm thử tương tác toàn diện vẫn chưa hoàn tất.
+Ảnh chụp cửa sổ thật từ CI của bản đã kiểm thử (ffcb877). Kiểm thử tương tác toàn diện vẫn chưa hoàn tất.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

@@ -10,11 +10,11 @@
 
 Conservez et réutilisez textes, images, références de fichiers et contenus enrichis. Swift/AppKit/SwiftUI sur Mac, C++/Win32 sur Windows, sans Electron ni .NET.
 
-> Version de développement : aucune version stable pour le moment. La parité Windows et les tests interactifs restent incomplets. Les traductions du README ne signifient pas que l'interface prend en charge ces langues (vietnamien et anglais actuellement).
+> Version candidate v0.2.7 en développement. Interface principale en huit langues ; certains dialogues et messages dynamiques restent en anglais. La version stable exige la validation des deux systèmes.
 
 ## Téléchargements
 
-Les préversions macOS et Windows x86/x64 ont réussi la compilation et les tests de base du presse-papiers et du stockage au commit 784244d. Elles ne constituent ni une version stable ni une preuve de parité complète.
+Dernier commit commun vérifié : ffcb877. Les paquets et SHA-256 seront disponibles dans Releases après réussite des deux CI.
 
 Les téléchargements officiels seront disponibles dans Releases. Le README public ne contient pas de liens de test ni de commandes de lancement temporaire.
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 raccourcis personnalisables par sélection ou saisie directe ; évitez les combinaisons réservées au système. Windows est encore en test.
 - File d'attente, thèmes, sauvegarde/restauration et synchronisation de dossiers : Mac est plus avancé ; consultez la matrice de parité.
 
+- Nouveau : sélection multiple Ctrl/Cmd et Maj, collage groupé texte/images, suppression multiple, recherche approximative, 20 thèmes sonores (60 effets), couleur et fond personnalisés, stockage, LAN chiffré entre deux appareils avec reconnexion et synchronisation des petites images/fichiers (5 Mo par défaut, 1–20 Mo). Plusieurs appareils et transfert à la demande des gros fichiers restent à développer.
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## Captures d'écran et tests
 
-Captures réelles des fenêtres CI de la compilation testée (784244d). La validation interactive complète reste à faire.
+Captures réelles des fenêtres CI de la compilation testée (ffcb877). La validation interactive complète reste à faire.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

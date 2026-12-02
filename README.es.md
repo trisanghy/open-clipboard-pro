@@ -10,11 +10,11 @@
 
 Guarda y reutiliza texto, imágenes, referencias a archivos y contenido enriquecido. Swift/AppKit/SwiftUI en Mac y C++/Win32 en Windows, sin Electron ni .NET.
 
-> Vista previa de desarrollo; aún no hay versión estable. La paridad de Windows y las pruebas de interacción están incompletas. Las traducciones del README no implican idiomas adicionales de la interfaz (actualmente vietnamita e inglés).
+> Candidato v0.2.7 en desarrollo. Interfaz principal en ocho idiomas; algunos diálogos y mensajes dinámicos siguen en inglés. La versión estable requiere validar ambos sistemas.
 
 ## Descargas
 
-Las vistas previas de macOS y Windows x86/x64 han superado la compilación y las pruebas básicas de portapapeles y almacenamiento en el commit 784244d. No son una versión estable ni demuestran la paridad completa.
+Último commit común verificado: ffcb877. Los paquetes y SHA-256 aparecerán en Releases tras superar ambas CI.
 
 Las descargas oficiales aparecerán en Releases. El README público no incluye enlaces de prueba ni comandos temporales.
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 atajos configurables por selección o teclado; evita combinaciones reservadas por el sistema. Windows sigue en pruebas.
 - Cola, temas, copia/restauración y sincronización de carpetas: Mac tiene más funciones; consulta la matriz de paridad.
 
+- Nuevo: selección múltiple Ctrl/Cmd y Shift, pegado conjunto de texto e imágenes, eliminación múltiple, búsqueda aproximada, 20 temas sonoros (60 efectos), colores y fondo, uso de almacenamiento y LAN cifrada entre dos equipos con reconexión y sincronización de archivos pequeños e imágenes (5 MB por defecto, 1–20 MB). Varios dispositivos y transferencia bajo demanda de archivos grandes pendientes.
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## Capturas y pruebas
 
-Capturas reales de CI de la compilación probada (784244d). La validación interactiva completa sigue pendiente.
+Capturas reales de CI de la compilación probada (ffcb877). La validación interactiva completa sigue pendiente.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

@@ -10,11 +10,11 @@
 
 텍스트, 이미지, 파일 참조와 서식 있는 내용을 저장하고 재사용합니다. Mac은 Swift/AppKit/SwiftUI, Windows는 C++/Win32 기반이며 Electron이나 .NET이 필요 없습니다.
 
-> 개발 프리뷰이며 안정 버전은 아직 없습니다. Windows 기능 동등성과 실제 조작 테스트가 미완료입니다. README 번역은 앱 UI 언어 지원을 의미하지 않습니다(현재 베트남어와 영어).
+> v0.2.7 릴리스 후보 개발 중. 주요 UI는 8개 언어를 제공하며 일부 대화 상자와 동적 메시지는 영어로 표시됩니다. 안정판은 양쪽 OS 검증이 필요합니다.
 
 ## 다운로드
 
-아래 macOS와 Windows x86/x64 프리뷰는 커밋 784244d에서 빌드 및 클립보드·저장 스모크 테스트를 통과했습니다. 안정 버전이나 완전한 기능 동등성을 의미하지 않습니다.
+최신 공통 검증 커밋: ffcb877. 두 CI가 통과하면 Releases에 패키지와 SHA-256을 제공합니다.
 
 공식 다운로드는 릴리스 페이지에 제공됩니다. 공개 README에는 테스트 링크나 임시 실행 명령을 게시하지 않습니다.
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23개 단축키를 키 선택 또는 직접 입력으로 설정. OS 예약 조합은 사용할 수 없을 수 있습니다. Windows 테스트 중.
 - 대기열, 고급 테마, 백업/복원, 폴더 동기화는 Mac이 앞서 있습니다. 기능 비교표 참조.
 
+- 신규: Ctrl/Cmd·Shift 다중 선택, 텍스트/이미지 일괄 붙여넣기, 일괄 삭제, 유사 검색, 20개 소리 테마(60개 효과), 색상/배경 사용자 지정, 저장 용량 표시, 암호화 LAN 1:1 재연결 및 작은 파일/이미지 동기화(기본 5 MB, 1–20 MB). 여러 기기와 대용량 주문형 전송은 미완성입니다.
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## 스크린샷과 테스트
 
-테스트된 빌드(784244d)의 실제 CI 창 캡처입니다. 전체 조작 검증은 미완료입니다.
+테스트된 빌드(ffcb877)의 실제 CI 창 캡처입니다. 전체 조작 검증은 미완료입니다.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 

@@ -90,11 +90,21 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $editor 2
     Wait-For { (Editor-Window) -eq [IntPtr]::Zero } "save edited item $arch"
     Copy-Check $h $edited "edited clipboard payload $arch"
+    # Validate real clipboard contents after combining two selected rows.
+    $list=[OCPTest]::GetDlgItem($h,101)
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]1)
+    if([OCPTest]::SendMessage($list,0x190,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2){throw "Multi-selection count mismatch $arch"}
+    Copy-Check $h ($edited + "`r`n" + $b) "combined clipboard text $arch"
     # Queue integration: add two distinct rows, reorder and remove one via native controls.
     $list=[OCPTest]::GetDlgItem($h,101)
-    [void][OCPTest]::SendMessage($list,0x186,[IntPtr]0,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]::Zero,[IntPtr](-1))
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
+    [void][OCPTest]::SendMessage($list,0x19E,[IntPtr]0,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]115,[IntPtr]::Zero)
-    [void][OCPTest]::SendMessage($list,0x186,[IntPtr]1,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]::Zero,[IntPtr](-1))
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]1)
+    [void][OCPTest]::SendMessage($list,0x19E,[IntPtr]1,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]115,[IntPtr]::Zero)
     Cmd $h 119
     Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -ne [IntPtr]::Zero } "queue window $arch"
@@ -112,7 +122,9 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $q 806
     Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -eq [IntPtr]::Zero } "queue window close $arch"
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]117,[IntPtr]::Zero)
-    [void][OCPTest]::SendMessage($list,0x186,[IntPtr]0,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]::Zero,[IntPtr](-1))
+    [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
+    [void][OCPTest]::SendMessage($list,0x19E,[IntPtr]0,[IntPtr]::Zero)
     Capture-Window $h "windows-$arch"
     Cmd $h 113
     Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "floating note $arch"

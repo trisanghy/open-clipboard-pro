@@ -10,11 +10,11 @@
 
 テキスト、画像、ファイル参照、リッチテキストを保存して再利用。Mac は Swift/AppKit/SwiftUI、Windows は C++/Win32 を使用し、Electron や .NET は不要です。
 
-> 開発プレビュー版であり、安定版は未公開です。Windows の機能同等性と実操作テストは未完了です。README の翻訳はアプリ UI の対応言語を意味しません（現在はベトナム語と英語）。
+> v0.2.7 リリース候補を開発中。主要 UI は8言語に対応し、一部のダイアログや動的メッセージは英語にフォールバックします。安定版には両 OS の検証が必要です。
 
 ## ダウンロード
 
-以下の macOS と Windows x86/x64 プレビューはコミット 784244d でビルド、クリップボード、保存のスモークテストに合格しました。安定版ではなく、機能同等性の完全な検証も未完了です。
+最新の一致する検証済みコミット：ffcb877。両 CI の成功後、Releases に配布物と SHA-256 を掲載します。
 
 正式版はリリースページで提供します。公開 README にプレビュー用リンクや一時実行コマンドは掲載しません。
 
@@ -52,15 +52,17 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 - 23 のショートカットを選択式またはキー入力で設定。OS 予約キーは利用できない場合があります。Windows は検証中。
 - キュー、テーマ、バックアップ・復元、フォルダー同期は Mac が先行。差分は機能表を参照。
 
+- 新機能：Ctrl/Cmd・Shift 複数選択、テキストと画像の一括貼り付け、一括削除、あいまい検索、20 種のサウンドテーマ（60 音）、色・壁紙のカスタマイズ、使用容量表示、暗号化 LAN の1対1再接続、小画像・ファイル同期（既定5 MB、1–20 MB）。複数端末と大容量のオンデマンド転送は未実装。
+
 [macOS / Windows — Feature parity](docs/PARITY.md)
 
 ## スクリーンショットとテスト
 
-テスト済みビルド（784244d）の実際の CI ウィンドウ画像です。全操作の検証は未完了です。
+テスト済みビルド（ffcb877）の実際の CI ウィンドウ画像です。全操作の検証は未完了です。
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
 [Test checklist](docs/TESTING.md)
 
