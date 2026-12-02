@@ -122,17 +122,21 @@ enum BatchClipboard {
     static func escapeHTML(_ s:String)->String {
         s.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
     }
-    static func compose(_ clips:[Clip]) -> Payload? {
-        guard clips.count>=2,clips.count<=100 else{return nil}
+    static let maxItems=1000
+    static let maxBytes=128*1024*1024
+    static func compose(_ clips:[Clip], failure: ((String,String)->Void)?=nil) -> Payload? {
+        func fail(_ vi:String,_ en:String)->Payload? { failure?(vi,en);return nil }
+        guard clips.count>=2,clips.count<=maxItems else{return fail("Chọn từ 2–1.000 mục.","Select 2–1,000 items.")}
         let rich=NSMutableAttributedString(string:"")
         var html="<html><body>",texts:[String]=[],size=0,hasImage=false
         for (index,c) in clips.enumerated(){
-            guard c.files.isEmpty else{return nil}
+            func tooLarge()->Payload? { fail("Vượt 128 MiB tại mục \(index+1). Hãy chia nhóm nhỏ hơn.","Batch exceeds 128 MiB at item \(index+1). Split the batch.") }
             if index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>"}
-            if c.kind=="Image" {
+            if c.files.isEmpty && c.kind=="Image" {
                 var png=c.first(.png)
                 if png==nil,let tiff=c.image?.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff){png=rep.representation(using:.png,properties:[:])}
-                guard let bytes=png,!bytes.isEmpty,bytes.count<=16*1024*1024-size,let image=NSImage(data:bytes) else{return nil}
+                guard let bytes=png,!bytes.isEmpty,let image=NSImage(data:bytes) else{return fail("Ảnh ở mục \(index+1) không đọc được.","Image at item \(index+1) cannot be decoded.")}
+                guard bytes.count<=maxBytes-size else{return tooLarge()}
                 size+=bytes.count;hasImage=true
                 let wrapper=FileWrapper(regularFileWithContents:bytes);wrapper.preferredFilename="image-\(index+1).png"
                 let attachment=NSTextAttachment(fileWrapper:wrapper)
@@ -140,7 +144,9 @@ enum BatchClipboard {
                 rich.append(NSAttributedString(attachment:attachment))
                 html+="<img src=\"data:image/png;base64,\(bytes.base64EncodedString())\">"
             }else{
-                let value=c.text;guard !value.isEmpty,value.utf8.count<=16*1024*1024-size else{return nil}
+                let value=c.files.isEmpty ? c.text : c.files.map(\.path).joined(separator:"\n")
+                guard !value.isEmpty else{return fail("Mục \(index+1) không đọc được. Hãy bỏ chọn riêng mục đó.","Item \(index+1) is unreadable. Deselect it.")}
+                guard value.utf8.count<=maxBytes-size else{return tooLarge()}
                 size+=value.utf8.count;texts.append(value)
                 rich.append(NSAttributedString(string:value))
                 html+="<div style=\"white-space:pre-wrap\">"+escapeHTML(value)+"</div>"
@@ -149,8 +155,7 @@ enum BatchClipboard {
         var formats:[String:Data]=[:]
         if !texts.isEmpty {formats[NSPasteboard.PasteboardType.string.rawValue]=Data(texts.joined(separator:"\n").utf8)}
         if hasImage {
-            guard let rtfd=try? rich.data(from:NSRange(location:0,length:rich.length),documentAttributes:[.documentType:NSAttributedString.DocumentType.rtfd]) else{return nil}
-            formats[NSPasteboard.PasteboardType.rtfd.rawValue]=rtfd
+            if let rtfd=try? rich.data(from:NSRange(location:0,length:rich.length),documentAttributes:[.documentType:NSAttributedString.DocumentType.rtfd]),rtfd.count<=256*1024*1024 {formats[NSPasteboard.PasteboardType.rtfd.rawValue]=rtfd}
             formats[NSPasteboard.PasteboardType.html.rawValue]=Data((html+"</body></html>").utf8)
         }
         return Payload(formats:formats)
@@ -941,9 +946,22 @@ final class Store: ObservableObject {
     }
     @discardableResult func copyBatch(_ items:[Clip],direct:Bool=false)->Bool {
         if items.count==1 {if direct{paste(items[0]);return true};return copy(items[0])}
-        guard let payload=BatchClipboard.compose(items) else {
-            error=language=="vi" ? "Chọn từ 2–100 mục văn bản/ảnh, tổng tối đa 16 MB. Chưa hỗ trợ dán nhóm có tệp hoặc nội dung không đọc được." : "Select 2–100 text/image items, up to 16 MB total. File and unreadable items are not supported in batch paste.";return false
+        guard items.count>=2,items.count<=BatchClipboard.maxItems else{error=local("Chọn từ 2–1.000 mục.","Select 2–1,000 items.");return false}
+        if items.allSatisfy({ !$0.files.isEmpty }) {
+            let files=items.flatMap(\.files)
+            guard files.count<=10000,files.allSatisfy({$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}) else{error=local("Nhóm tệp quá lớn hoặc tệp gốc không còn tồn tại.","Too many files or original files are missing.");return false}
+            let pb=NSPasteboard.general;pb.clearContents();let ok=pb.writeObjects(files.map{$0 as NSURL});lastChange=pb.changeCount
+            if ok {status=local("Đã sao chép nhóm tệp","File group copied");if direct{controller?.directPaste()}else{playCue(.copy)}}
+            else{error=local("Không ghi được nhóm tệp.","Could not write file group.")}
+            return ok
         }
+        if items.contains(where:{ !$0.files.isEmpty }) {
+            let alert=NSAlert();alert.messageText=local("Dán chung tệp và văn bản/ảnh","Paste files with text/images")
+            alert.informativeText=local("Nhóm hỗn hợp chèn đường dẫn tệp, không chèn nội dung tệp. Chọn riêng các tệp để sao chép tệp thật.","Mixed batches insert file paths, not file contents. Select only files to copy actual files.")
+            alert.addButton(withTitle:local("Tiếp tục","Continue"));alert.addButton(withTitle:local("Hủy","Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else{return false}
+        }
+        guard let payload=BatchClipboard.compose(items,failure:{vi,en in self.error=self.local(vi,en)}) else{return false}
         let item=NSPasteboardItem()
         for (type,bytes) in payload.formats {guard item.setData(bytes,forType:NSPasteboard.PasteboardType(type)) else{return false}}
         let pb=NSPasteboard.general;pb.clearContents()
@@ -2170,6 +2188,10 @@ func runStorageSelfTest() throws {
     let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
     let b = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("second".utf8)])], app: "CI", bundle: "test")
     try verify(BatchClipboard.compose([a,b])?.formats[NSPasteboard.PasteboardType.string.rawValue] == Data("hello tiếng Việt\nsecond".utf8),"batch text order")
+    let big=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(repeating:65,count:350_000)])],app:"CI",bundle:"test")
+    try verify((BatchClipboard.compose(Array(repeating:big,count:53))?.formats[NSPasteboard.PasteboardType.string.rawValue]?.count ?? 0)>16*1024*1024,"53 item batch above old limit")
+    var batchError=""
+    try verify(BatchClipboard.compose([a,Clip(items:[],app:"CI",bundle:"test")],failure:{_,en in batchError=en})==nil && batchError.contains("item 2"),"batch identifies unreadable item")
     if let fixture=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF2sAAAAASUVORK5CYII=") { let image=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:fixture])],app:"CI",bundle:"test");let mixed=BatchClipboard.compose([a,image]);try verify(mixed?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && mixed?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil,"batch mixed formats") }
     store.clips = [a,b]; store.rebuildIndex()
     store.togglePin(a.id); try verify(store.clips.first(where: { $0.id == a.id })?.isPinned == true, "pin")
