@@ -14,14 +14,16 @@
 
 ## ダウンロード
 
-検証済みプレビューまたは今後の正式リリースを使用してください。以下の Mac 版は以前の CI ビルド v0.2.6（c5b7d2b）に固定されています。Windows は CI 成果物から取得でき、ログインが必要な場合があります。直近の成功版には新しいショートカットと付箋の永続化が含まれません。
+以下の macOS と Windows x86/x64 プレビューはコミット 22b7fc4 でビルド、クリップボード、保存のスモークテストに合格しました。安定版ではなく、機能同等性の完全な検証も未完了です。
 
 | Platform | Download |
 |---|---|
-| macOS 13+ | [macOS Universal DMG（以前の成功ビルド）](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg) · [SHA-256 チェックサム](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows | [Windows x64 / x86 ポータブル（以前の成功 CI）](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46717433177) |
-| Source | [ZIP](https://github.com/trisanghy/open-clipboard-pro/archive/refs/heads/main.zip) |
-| Release | [正式リリース（現在なし）](https://github.com/trisanghy/open-clipboard-pro/releases) |
+| macOS 13+ | [macOS Universal DMG](https://github.com/trisanghy/open-clipboard-pro/raw/41a5a2b463696015d618e3ebf2b0133a7096300b/macos/OpenClipboardPro-universal.dmg) · [SHA-256 チェックサム](https://github.com/trisanghy/open-clipboard-pro/raw/41a5a2b463696015d618e3ebf2b0133a7096300b/macos/OpenClipboardPro-universal.dmg.sha256) |
+| Windows x64 | [Windows 64 ビット EXE](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-x86_64.exe) · [ポータブル ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-x86_64-portable.zip) |
+| Windows x86 | [Windows 32 ビット EXE](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-i686.exe) · [ポータブル ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-i686-portable.zip) |
+| Windows SHA-256 | [SHA-256 チェックサム](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/SHA256SUMS.txt) |
+| Source | [ZIP (22b7fc4)](https://github.com/trisanghy/open-clipboard-pro/archive/22b7fc42a364c1b2e07bf643d85339ca741fb277.zip) |
+| Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 [最新 CI とプレビュー状況 — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
 
@@ -51,9 +53,15 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 
 ## スクリーンショットとテスト
 
-実際のウィンドウ画像のみ使用します。最新画像は目視確認前です。CI 成果物とテスト一覧をご確認ください。古い画像を最新版として掲載しません。
+テスト済みビルド（22b7fc4）の実際の CI ウィンドウ画像です。全操作の検証は未完了です。
 
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md)
+| macOS | Windows x64 |
+|---|---|
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/41a5a2b463696015d618e3ebf2b0133a7096300b/macos/screenshot.png" width="320" alt="macOS tested build 8"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+
+<img src="https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/windows-note-x86_64.png" width="300" alt="Windows floating note"> 
+
+[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/windows-i686.png)
 
 ## データとプライバシー
 

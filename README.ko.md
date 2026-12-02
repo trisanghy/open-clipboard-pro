@@ -14,14 +14,16 @@
 
 ## 다운로드
 
-검증된 프리뷰 또는 향후 공식 릴리스를 사용하세요. 아래 Mac DMG는 이전 CI v0.2.6(c5b7d2b)에 고정되어 있습니다. Windows는 CI 아티팩트에서 다운로드하며 로그인이 필요할 수 있습니다. 마지막 성공 빌드에는 새 단축키 및 메모 저장 기능이 없습니다.
+아래 macOS와 Windows x86/x64 프리뷰는 커밋 22b7fc4에서 빌드 및 클립보드·저장 스모크 테스트를 통과했습니다. 안정 버전이나 완전한 기능 동등성을 의미하지 않습니다.
 
 | Platform | Download |
 |---|---|
-| macOS 13+ | [macOS Universal DMG (이전 성공 빌드)](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg) · [SHA-256 체크섬](https://github.com/trisanghy/open-clipboard-pro/raw/1284fc9201024a3e8da4c169c468e755c1239fe5/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows | [Windows x64 / x86 포터블 (이전 성공 CI)](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46717433177) |
-| Source | [ZIP](https://github.com/trisanghy/open-clipboard-pro/archive/refs/heads/main.zip) |
-| Release | [공식 릴리스 (현재 없음)](https://github.com/trisanghy/open-clipboard-pro/releases) |
+| macOS 13+ | [macOS Universal DMG](https://github.com/trisanghy/open-clipboard-pro/raw/41a5a2b463696015d618e3ebf2b0133a7096300b/macos/OpenClipboardPro-universal.dmg) · [SHA-256 체크섬](https://github.com/trisanghy/open-clipboard-pro/raw/41a5a2b463696015d618e3ebf2b0133a7096300b/macos/OpenClipboardPro-universal.dmg.sha256) |
+| Windows x64 | [Windows 64비트 EXE](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-x86_64.exe) · [포터블 ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-x86_64-portable.zip) |
+| Windows x86 | [Windows 32비트 EXE](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-i686.exe) · [포터블 ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/OpenClipboardPro-i686-portable.zip) |
+| Windows SHA-256 | [SHA-256 체크섬](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/SHA256SUMS.txt) |
+| Source | [ZIP (22b7fc4)](https://github.com/trisanghy/open-clipboard-pro/archive/22b7fc42a364c1b2e07bf643d85339ca741fb277.zip) |
+| Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 [최신 CI 및 프리뷰 상태 — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
 
@@ -51,9 +53,15 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 
 ## 스크린샷과 테스트
 
-실제 앱 창 캡처만 사용합니다. 최신 이미지는 아직 육안 검증 전이므로 CI 아티팩트 및 테스트 목록을 확인하세요. 이전 이미지를 최신인 것처럼 사용하지 않습니다.
+테스트된 빌드(22b7fc4)의 실제 CI 창 캡처입니다. 전체 조작 검증은 미완료입니다.
 
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md)
+| macOS | Windows x64 |
+|---|---|
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/41a5a2b463696015d618e3ebf2b0133a7096300b/macos/screenshot.png" width="320" alt="macOS tested build 8"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+
+<img src="https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/windows-note-x86_64.png" width="300" alt="Windows floating note"> 
+
+[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/89605213828900f7db3762f7fd4bad1e3a3c7e13/windows/windows-i686.png)
 
 ## 데이터 및 개인정보
 

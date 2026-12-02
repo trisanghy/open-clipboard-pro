@@ -18,3 +18,10 @@ Rule: implement changes on both platforms, or document a temporary exception. No
 | Native interactive smoke verification | Pending | Pending |
 
 Implemented means source present, not all behavior tested. Update this matrix with evidence for each release.
+
+## Verified baseline (22b7fc4)
+
+- macOS [CI 46797795996](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46797795996): Universal compilation, startup, real clipboard capture, pin, edit, duplicate rejection, note persistence, corrupt history protection and DMG verification.
+- Windows [CI 46797796003](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46797796003): x86 and x64 compilation, DPAPI serialization, real clipboard capture, pin, edit, note restore, corrupt history protection, EXE/ZIP packaging and checksums.
+- Screenshots of macOS, Windows x86/x64 and floating notes inspected; Windows layout still differs from macOS.
+- These checks do not establish full keyboard, paste target, theme, backup/sync, legacy OS or visual parity. Later changes need their own CI evidence.
