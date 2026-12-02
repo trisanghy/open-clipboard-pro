@@ -14,15 +14,15 @@ Keep reusable text, images, file references and rich clipboard content at your f
 
 ## Downloads
 
-Both macOS and Windows x86/x64 previews below were built and passed the storage/clipboard smoke tests at commit b1600b2. These are tested development previews, not Stable or proof of full feature parity.
+Both macOS and Windows x86/x64 previews below were built and passed the storage/clipboard smoke tests at commit 784244d. These are tested development previews, not Stable or proof of full feature parity.
 
 | Platform | Download |
 |---|---|
-| macOS 13+ | [macOS Universal DMG](https://github.com/trisanghy/open-clipboard-pro/raw/92ba1b7ab05df0c62fc7b07d28b1c3e6a0eac190/macos/OpenClipboardPro-universal.dmg) · [SHA-256 checksums](https://github.com/trisanghy/open-clipboard-pro/raw/92ba1b7ab05df0c62fc7b07d28b1c3e6a0eac190/macos/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [Windows 64-bit EXE](https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/OpenClipboardPro-x86_64.exe) · [Portable ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [Windows 32-bit EXE](https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/OpenClipboardPro-i686.exe) · [Portable ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [SHA-256 checksums](https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/SHA256SUMS.txt) |
-| Source | [ZIP (b1600b2)](https://github.com/trisanghy/open-clipboard-pro/archive/b1600b2b3a18c976a152aee891432ef47068c490.zip) |
+| macOS 13+ | [macOS Universal DMG](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg) · [SHA-256 checksums](https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/OpenClipboardPro-universal.dmg.sha256) |
+| Windows x64 | [Windows 64-bit EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64.exe) · [Portable ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-x86_64-portable.zip) |
+| Windows x86 | [Windows 32-bit EXE](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686.exe) · [Portable ZIP](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/OpenClipboardPro-i686-portable.zip) |
+| Windows SHA-256 | [SHA-256 checksums](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/SHA256SUMS.txt) |
+| Source | [ZIP (784244d)](https://github.com/trisanghy/open-clipboard-pro/archive/784244d9f1e274f7f3d1d210bd494b7d4f3cc99d.zip) |
 | Release | [Releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
 [Latest CI and preview status — macOS](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Build metadata](https://github.com/trisanghy/open-clipboard-pro/tree/preview-builds/macos)
@@ -53,15 +53,13 @@ curl -fL 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/la
 
 ## Screenshots and test evidence
 
-Real CI screenshots from the tested build (b1600b2). Full interactive verification remains pending.
+Real CI screenshots from the tested build (784244d). Full interactive verification remains pending.
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/92ba1b7ab05df0c62fc7b07d28b1c3e6a0eac190/macos/screenshot.png" width="320" alt="macOS tested build 10"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/raw/2ef140f9a6e6d5413f20b7a4b03dc17434edd7df/macos/screenshot.png" width="320" alt="macOS tested build 12"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-<img src="https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/windows-note-x86_64.png" width="300" alt="Windows floating note"> 
-
-[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/8124a5cad673b1ba59f802902c8d7fa96efc4a8e/windows/windows-i686.png)
+[macOS CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) · [Windows CI artifacts](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) · [Test checklist](docs/TESTING.md) · [Windows x86 screenshot](https://github.com/trisanghy/open-clipboard-pro/raw/107e6a3981fb1e09639b90687ff2fe1e39a5abf4/windows/windows-i686.png)
 
 ## Data and privacy
 
