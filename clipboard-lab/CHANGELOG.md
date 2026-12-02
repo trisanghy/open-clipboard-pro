@@ -1,3 +1,9 @@
+# macOS settings responsiveness
+- Render only the active settings pane; leaving LAN closes the pairing session as before. Prevent unchanged LAN timer state from triggering redraws. Avoid unnecessary shortcut re-registration when no key capture is active.
+- All five appearance/audio sliders use local drag values, save on release, and debounce keyboard adjustments. Keep native controls and visible live value labels.
+- Cache filtered history by history revision, filter options, queue and minute for time filters; appearance-only changes do not repeat fuzzy search or image metadata parsing.
+- System sound preference writes no longer block the main thread waiting for the process. Buttons disabled until completion. No change to the Windows native UI. CI and physical interaction measurements pending.
+
 # Smooth macOS color wheel
 - Local draft color updates during native wheel tracking; commit to global appearance only after 150 ms idle, or when leaving the picker. Avoid redundant preference writes and repeated custom mode updates.
 - Compute filtered history once per main body render; avoid decoding text/image metadata when the search query is empty. Retain original filtering, pin priority and selection behavior.
