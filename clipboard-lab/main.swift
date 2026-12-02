@@ -353,7 +353,7 @@ final class Store: ObservableObject {
     @Published var error: String? = nil
     @Published var limit = UserDefaults.standard.object(forKey: "limit") as? Int ?? 1000 { didSet { defaults.set(limit, forKey: "limit"); prune(); save() } }
     @Published var plain = UserDefaults.standard.bool(forKey: "plain") { didSet { defaults.set(plain, forKey: "plain") } }
-    @Published var floating = UserDefaults.standard.object(forKey: "floating") as? Bool ?? true { didSet { defaults.set(floating, forKey: "floating"); controller?.window.level = floating ? .floating : .normal } }
+    @Published var floating = UserDefaults.standard.object(forKey: "floating") as? Bool ?? true { didSet { defaults.set(floating, forKey: "floating"); controller?.updateFloatingLevel() } }
     @Published var skipPrivate = UserDefaults.standard.object(forKey: "skipPrivate") as? Bool ?? true { didSet { defaults.set(skipPrivate, forKey: "skipPrivate") } }
     @Published var ignored = UserDefaults.standard.string(forKey: "ignored") ?? "com.agilebits.onepassword7,com.1password.1password,com.bitwarden.desktop,com.apple.keychainaccess,com.apple.Passwords" { didSet { defaults.set(ignored, forKey: "ignored") } }
     @Published var theme = UserDefaults.standard.string(forKey: "theme") ?? "Dark" { didSet { defaults.set(theme, forKey: "theme") } }
@@ -488,6 +488,36 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return Store()
     }()
     var window: NSWindow!
+    private var settingsWindow: NSWindow?
+    @objc func showSettings() {
+        if let panel = settingsWindow {
+            if panel.isMiniaturized { panel.deminiaturize(nil) }
+            NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil); return
+        }
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        panel.title = store.tr("Settings")
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.settingsWindow?.performClose(nil) }))
+        panel.contentMinSize = NSSize(width: 440, height: 300)
+        panel.level = store.floating ? .floating : .normal
+        panel.setFrameAutosaveName("OpenClipboardResizableSettings")
+        if !panel.setFrameUsingName("OpenClipboardResizableSettings") { panel.center() }
+        settingsWindow = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+    func windowWillClose(_ notification: Notification) {
+        guard let panel = notification.object as? NSWindow, panel === settingsWindow else { return }
+        panel.saveFrame(usingName: "OpenClipboardResizableSettings")
+        panel.contentView = nil
+        settingsWindow = nil
+        registerKeys()
+    }
+    func updateFloatingLevel() {
+        window?.level = store.floating ? .floating : .normal
+        settingsWindow?.level = store.floating ? .floating : .normal
+    }
     var statusItem: NSStatusItem!
     var previous: NSRunningApplication?
     var eventHandler: EventHandlerRef?
@@ -518,8 +548,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(ProcessInfo.processInfo.arguments.contains("--temporary") ? .regular : .accessory); store.controller = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain"); window.center()
+        window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
         window.contentView = NSHostingView(rootView: MainView(store: store))
+        if !window.setFrameUsingName("OpenClipboardCompactMain") { window.center() }
         window.makeKeyAndOrderFront(nil)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button { button.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Open Clipboard Pro"); button.image?.isTemplate = true; button.target = self; button.action = #selector(statusClick); button.sendAction(on: [.leftMouseUp, .rightMouseUp]); button.toolTip = "Open Clipboard Pro" }
@@ -532,7 +563,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func quit() { NSApp.terminate(nil) }
     @objc func show() { let front = NSWorkspace.shared.frontmostApplication; if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }; if window.isMiniaturized { window.deminiaturize(nil) }; NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.orderFrontRegardless() }
     func toggle() { if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() } }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; sender.orderOut(nil); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; sender.orderOut(nil); return false }
     func directPaste() {
         guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; return }
         let front = NSWorkspace.shared.frontmostApplication; let own = ProcessInfo.processInfo.processIdentifier; let target = front?.processIdentifier == own ? previous : front
@@ -595,7 +626,6 @@ struct MainView: View {
     @Environment(\.colorScheme) private var systemScheme
     @State private var selection = Set<UUID>()
     @State private var preview: Clip?
-    @State private var settings = false
     @State private var showNotes = false
     @State private var editingClip: Clip?
     @State private var rename = false
@@ -639,7 +669,7 @@ struct MainView: View {
                 Spacer()
                 Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(.borderless).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
                 Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Notes"))
-                Button { settings = true } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
+                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
             }.padding(15)
             Divider()
             HStack(spacing: 4) {
@@ -676,7 +706,6 @@ struct MainView: View {
 
         .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
         .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
-        .sheet(isPresented: $settings) { SettingsView(store: store) }
         .sheet(isPresented: $showNotes) { NoteListView(store: store) }
         .sheet(isPresented: $rename) { VStack(alignment: .leading, spacing: 14) { Text(store.tr("Rename clipping")).font(.headline); TextField(store.tr("Label"), text: $label); HStack { Spacer(); Button(store.tr("Cancel")) { rename = false }; Button(store.tr("Save")) { if let c = current { store.rename(c.id, label) }; rename = false }.keyboardShortcut(.defaultAction) } }.padding(24).frame(width: 340) }
         .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {}; Button(store.tr("Delete"), role: .destructive) { store.delete(Set(selected.map(\.id))); selection = [] } } message: { Text("This removes \(selected.count) item(s) from local history.") }
@@ -828,7 +857,7 @@ struct ClipRow: View {
 }
 struct PreviewView: View {
     let clip: Clip; @ObservedObject var store: Store; @Environment(\.dismiss) var dismiss
-    var body: some View { VStack(alignment: .leading, spacing: 14) { HStack { VStack(alignment: .leading) { Text(clip.title.isEmpty ? store.tr(clip.kind) : clip.title).font(.title2.bold()); Text(clip.app + "  •  " + clip.date.formatted()).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(store.tr("Done")) { dismiss() }.keyboardShortcut(.cancelAction) }; Divider(); if let image = clip.image { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity) } else if !clip.files.isEmpty { List(clip.files, id: \.self) { file in HStack { Text(file.path).textSelection(.enabled); Spacer(); Button(store.tr("Reveal")) { NSWorkspace.shared.activateFileViewerSelecting([file]) }; Button(store.tr("Open")) { NSWorkspace.shared.open(file) } } } } else if !clip.text.isEmpty { ScrollView { Text(clip.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } } else { Text("Stored formats: " + clip.items.flatMap { $0.formats.keys }.joined(separator: ", ")).textSelection(.enabled) }; Spacer(); HStack { Button(store.tr("Copy")) { store.copy(clip); dismiss() }; Button(store.tr("Paste")) { dismiss(); store.paste(clip) }; Spacer() } }.padding(20).frame(width: 560, height: 420) }
+    var body: some View { VStack(alignment: .leading, spacing: 14) { HStack { VStack(alignment: .leading) { Text(clip.title.isEmpty ? store.tr(clip.kind) : clip.title).font(.title2.bold()); Text(clip.app + "  •  " + clip.date.formatted()).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }; Divider(); if let image = clip.image { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity) } else if !clip.files.isEmpty { List(clip.files, id: \.self) { file in HStack { Text(file.path).textSelection(.enabled); Spacer(); Button(store.tr("Reveal")) { NSWorkspace.shared.activateFileViewerSelecting([file]) }; Button(store.tr("Open")) { NSWorkspace.shared.open(file) } } } } else if !clip.text.isEmpty { ScrollView { Text(clip.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } } else { Text("Stored formats: " + clip.items.flatMap { $0.formats.keys }.joined(separator: ", ")).textSelection(.enabled) }; Spacer(); HStack { Button(store.tr("Copy")) { store.copy(clip); dismiss() }; Button(store.tr("Paste")) { dismiss(); store.paste(clip) }; Spacer() } }.padding(20).frame(width: 560, height: 420) }
 }
 struct ShortcutSettings: View {
     @ObservedObject var store: Store
@@ -969,7 +998,8 @@ struct ShortcutSettings: View {
     }
 }
 struct SettingsView: View {
-    @ObservedObject var store: Store; @Environment(\.dismiss) var dismiss
+    @ObservedObject var store: Store
+    var onClose: () -> Void
     @State private var login = SMAppService.mainApp.status == .enabled
     var body: some View { VStack(alignment: .leading, spacing: 12) {
         HStack { Text(store.tr("Settings")).font(.title2.bold()); Spacer(); Button(store.tr("Done")) { dismiss() }.keyboardShortcut(.cancelAction) }
@@ -977,11 +1007,11 @@ struct SettingsView: View {
             Form { Picker(store.tr("Language"), selection: $store.language) { Text("Tiếng Việt").tag("vi"); Text("English").tag("en") }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Text(store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.").font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Toggle(store.tr("Keep window on top"), isOn: $store.floating); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).tabItem { Label(store.tr("General"), systemImage: "gear") }
             Form { Picker(store.tr("Theme"), selection: $store.theme) { ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"], id: \.self) { Text(store.tr($0)).tag($0) } }; Picker(store.tr("Custom accent"), selection: $store.accentName) { ForEach(["Theme","Purple","Blue","Green","Pink","Orange"], id: \.self) { Text(store.tr($0)).tag($0) } }; Slider(value: $store.fontSize, in: 11...20, step: 1) { Text("Text size: \(Int(store.fontSize))") }; Slider(value: $store.rowSize, in: 52...110, step: 2) { Text(store.tr("Row height")) }; Slider(value: $store.opacity, in: 0.6...1, step: 0.05) { Text(store.tr("Window opacity")) } }.padding(16).tabItem { Label(store.tr("Appearance"), systemImage: "paintpalette") }
             ShortcutSettings(store: store).padding(16).tabItem { Label(store.tr("Shortcuts"), systemImage: "keyboard") }
-            VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); Spacer() }.padding(16).tabItem { Label(store.tr("Privacy"), systemImage: "lock.shield") }
-            VStack(alignment: .leading, spacing: 12) { Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; Spacer() }.padding(16).tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
-        }.frame(height: 310)
+            ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Privacy"), systemImage: "lock.shield") }
+            ScrollView { VStack(alignment: .leading, spacing: 12) { Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-    }.padding(20).frame(width: 520, height: 400) }
+    }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading) }
 }
 func runStorageSelfTest() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-test-" + UUID().uuidString, isDirectory: true)
