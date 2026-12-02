@@ -1,3 +1,8 @@
+# Smooth macOS color wheel
+- Local draft color updates during native wheel tracking; commit to global appearance only after 150 ms idle, or when leaving the picker. Avoid redundant preference writes and repeated custom mode updates.
+- Compute filtered history once per main body render; avoid decoding text/image metadata when the search query is empty. Retain original filtering, pin priority and selection behavior.
+- Native Windows color chooser already applies only on confirmation; no Windows interaction change needed. Actual Mac drag performance still needs verification.
+
 # Menu bar and tray icon visibility
 - macOS: persistent General setting, right-click status menu Hide, and main-window overflow toggle. Keep Dock access when hidden to avoid locking out users with disabled or conflicting shortcuts. Hiding does not stop capture.
 - Windows: persistent tray visibility, right-click toggle and tray settings from the main gear menu; launching the EXE again reopens the existing instance. Restore visible tray icon after Explorer restarts.

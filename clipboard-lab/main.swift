@@ -513,6 +513,11 @@ final class Store: ObservableObject {
         let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/defaults");p.arguments=["write","com.apple.systemsound","com.apple.sound.uiaudio.enabled","-int",enabled ? "1":"0"]
         do {try p.run();p.waitUntilExit();systemEffectsNotice=p.terminationStatus==0 ? (language=="vi" ? "Đã ghi tùy chọn âm giao diện; kiểm tra trong cài đặt hệ thống.":"Interface sound preference saved; check System Settings."):"Could not change system effects"}catch{self.error=error.localizedDescription}
     }
+    func applyCustomAccent(_ rgb:[Double]) {
+        guard rgb.count==3, rgb.allSatisfy({$0.isFinite && $0>=0 && $0<=1}) else{return}
+        if customRGB != rgb {customRGB=rgb}
+        if accentName != "Custom" {accentName="Custom"}
+    }
     var themeAccent: Color {
         if accentName=="Custom", customRGB.count==3 {return Color(red:customRGB[0],green:customRGB[1],blue:customRGB[2])}
         switch accentName {
@@ -909,7 +914,7 @@ struct MainView: View {
         let candidates = store.clips.filter { c in
             (sourceFilter.isEmpty || c.app == sourceFilter) && (dateFilter == "Any time" || (dateFilter == "Today" && Calendar.current.isDateInToday(c.date)) || (dateFilter == "Last 7 days" && c.date >= Date().addingTimeInterval(-7 * 86400))) && (tab == "All" || (tab == "Favorites" && c.favorite) || (tab == "Queue" && store.queue.contains(c.id))) && (filter == "All types" || c.kind == filter)
         }
-        let scored = candidates.compactMap { c -> (Clip,Int)? in guard let score = SmartFind.score(q,[c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
+        let scored: [(Clip,Int)] = q.isEmpty ? candidates.map{($0,0)} : candidates.compactMap { c -> (Clip,Int)? in guard let score = SmartFind.score(q,[c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
         let matching = scored.map{$0.0}
         if tab == "Queue" { return matching.sorted { (store.queue.firstIndex(of: $0.id) ?? Int.max) < (store.queue.firstIndex(of: $1.id) ?? Int.max) } }
         let pinned = matching.filter(\.isPinned).sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
@@ -919,7 +924,7 @@ struct MainView: View {
         if sortOrder == "A–Z" { return pinned + normal.sorted { $0.summary.localizedStandardCompare($1.summary) == .orderedAscending } }
         return pinned + normal
     }
-    var selected: [Clip] { let s = results.filter { selection.contains($0.id) }; return s.isEmpty ? Array(results.prefix(1)) : s }
+    var selected: [Clip] { let visible=results; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty ? Array(visible.prefix(1)) : s }
     var current: Clip? { selected.first }
     var accent: Color { store.themeAccent }
     var scheme: ColorScheme? { if ["Dark","AMOLED","Graphite","Ocean","Forest","Lavender","Rose","Amber"].contains(store.theme) { return .dark }; if store.theme == "Light" { return .light }; return nil }
@@ -937,6 +942,8 @@ struct MainView: View {
     }
     func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
     var body: some View {
+        let visible=results
+        let active=visible.first(where:{selection.contains($0.id)}) ?? visible.first
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "clipboard.fill").font(.system(size: 22)).foregroundStyle(accent)
@@ -948,13 +955,13 @@ struct MainView: View {
             }.padding(15)
             Divider()
             HStack(spacing: 4) {
-                action("doc.on.doc", store.tr("Copy")) { if let c = current { store.copy(c) } }.disabled(current == nil)
-                action("clipboard", store.tr("Paste")) { if let c = current { store.paste(c) } }.disabled(current == nil)
-                action("eye", store.tr("Preview")) { preview = current }.disabled(current == nil)
-                action("star", store.tr("Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(current == nil)
-                action("text.badge.plus", store.tr("Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(current == nil)
-                action(current?.isPinned == true ? "pin.slash" : "pin", store.tr(current?.isPinned == true ? "Unpin" : "Pin note")) { if let c = current { store.togglePin(c.id) } }.disabled(current == nil)
-                action("macwindow", store.tr("Open floating window")) { if let c = current { store.newNote(c) } }.disabled(current == nil)
+                action("doc.on.doc", store.tr("Copy")) { if let c = current { store.copy(c) } }.disabled(active == nil)
+                action("clipboard", store.tr("Paste")) { if let c = current { store.paste(c) } }.disabled(active == nil)
+                action("eye", store.tr("Preview")) { preview = current }.disabled(active == nil)
+                action("star", store.tr("Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
+                action("text.badge.plus", store.tr("Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil)
+                action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
+                action("macwindow", store.tr("Open floating window")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
             }.padding(.horizontal, 12)
             Divider()
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
@@ -965,8 +972,8 @@ struct MainView: View {
                 Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 14).padding(.bottom, 8)
             if tab == "Queue" { HStack { Text("\(store.queue.count) queued • oldest selected first").font(.caption).foregroundStyle(.secondary); Spacer(); Button(store.tr("Paste next")) { store.next() }; Button(store.tr("Clear")) { store.queue.removeAll() } }.padding(.horizontal, 14).padding(.bottom, 8) }
-            if results.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
-            else { List(selection: $selection) { ForEach(results) { c in
+            if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
+            else { List(selection: $selection) { ForEach(visible) { c in
                 ClipInteractiveRow(clip: c, store: store, onSingle: {
                     guard NSApp.currentEvent?.modifierFlags.contains(.command) != true && NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return }
                     selection = [c.id]
@@ -1284,6 +1291,43 @@ struct ShortcutSettings: View {
         }.onDisappear { finish() }
     }
 }
+// Keep native color-panel tracking local to this small view. Publishing Store
+// changes for every mouse movement used to rebuild all clipboard rows and settings.
+struct SmoothAccentPicker: View {
+    let store: Store
+    let current: Color
+    let title: String
+    @State private var draft: Color
+    @State private var pending: [Double]?
+    @State private var commitTask: Task<Void,Never>?
+    init(store:Store,current:Color,title:String) {
+        self.store=store;self.current=current;self.title=title
+        _draft=State(initialValue:current)
+    }
+    private func commit() {
+        commitTask?.cancel();commitTask=nil
+        guard let rgb=pending else{return}
+        pending=nil
+        store.applyCustomAccent(rgb)
+    }
+    var body: some View {
+        ColorPicker(title,selection:Binding(get:{draft},set:{color in
+            guard let c=NSColor(color).usingColorSpace(.sRGB) else{return}
+            let rgb=[Double(c.redComponent),Double(c.greenComponent),Double(c.blueComponent)].map{ min(1,max(0,$0)) }
+            guard rgb != pending else{return}
+            draft=color;pending=rgb
+            commitTask?.cancel()
+            commitTask=Task { @MainActor in
+                try? await Task.sleep(nanoseconds:150_000_000)
+                guard !Task.isCancelled else{return}
+                commit()
+            }
+        }),supportsOpacity:false)
+        .onAppear{NSColorPanel.shared.mode = .wheel}
+        .onChange(of:current){color in if pending==nil && draft != color {draft=color}}
+        .onDisappear{commit()}
+    }
+}
 struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
@@ -1295,8 +1339,7 @@ struct SettingsView: View {
             ScrollView { VStack(alignment:.leading,spacing:12) {
                 Picker(store.tr("Theme"),selection:$store.theme){ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"],id:\.self){Text(store.tr($0)).tag($0)}}
                 Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
-                ColorPicker(store.language=="vi" ? "Vòng màu tự do":"Custom color",selection:Binding(get:{store.themeAccent},set:{color in if let c=NSColor(color).usingColorSpace(.sRGB){store.customRGB=[Double(c.redComponent),Double(c.greenComponent),Double(c.blueComponent)];store.accentName="Custom"}}),supportsOpacity:false)
-                    .onAppear{NSColorPanel.shared.mode = .wheel}
+                SmoothAccentPicker(store:store,current:store.themeAccent,title:store.language=="vi" ? "Vòng màu tự do":"Custom color")
                 Divider()
                 Text(store.language=="vi" ? "Hình nền cá nhân":"Personal wallpaper").font(.headline)
                 HStack {Button(store.language=="vi" ? "Chọn ảnh…":"Choose image…"){store.chooseWallpaper()};Button(store.language=="vi" ? "Xóa ảnh":"Remove image"){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
