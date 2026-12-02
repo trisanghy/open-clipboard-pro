@@ -1,3 +1,6 @@
+# Windows UI polish
+- Match empty list background and status bar with Mac palette, improve search placeholder rendering, vector search/palette/delete icons and Vietnamese source label. Prior visual main-window build passed both Windows architectures; final note/visual refinements await CI.
+
 # Windows floating note visual refresh
 - Flat native note header, borderless text editor, Segoe UI, paper-colored controls, custom close and topmost toggle. Same persisted notes and native action IDs.
 - CI and screenshot review pending.

@@ -107,7 +107,7 @@ static COLORREF inkColor(){return theme==0?RGB(27,45,64):RGB(234,242,247);}
 static COLORREF accent(){return theme==0?RGB(108,59,177):RGB(188,124,255);}
 static COLORREF muted(){return theme==0?RGB(92,103,119):RGB(151,158,169);}
 static COLORREF selectedColor(){return theme==0?RGB(235,222,250):RGB(43,34,60);}
-static void makeFonts(){if(uiFont)return;uiFont=CreateFontW(-14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");smallFont=CreateFontW(-11,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");titleFont=CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");rowFont=CreateFontW(-15,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
+static void makeFonts(){if(uiFont)return;uiFont=CreateFontW(-14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");smallFont=CreateFontW(-11,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");titleFont=CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");rowFont=CreateFontW(-15,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
 static void solid(HDC dc,RECT r,COLORREF c){HBRUSH b=CreateSolidBrush(c);FillRect(dc,&r,b);DeleteObject(b);}
 static void rounded(HDC dc,RECT r,COLORREF c,int rad=12){HBRUSH b=CreateSolidBrush(c);auto ob=SelectObject(dc,b);auto op=SelectObject(dc,GetStockObject(NULL_PEN));RoundRect(dc,r.left,r.top,r.right,r.bottom,rad,rad);SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(b);}
 static void textAt(HDC dc,RECT r,const wstring& s,HFONT font,COLORREF color,UINT flags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX){auto old=SelectObject(dc,font);SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);DrawTextW(dc,s.c_str(),-1,&r,flags);SelectObject(dc,old);}
@@ -127,6 +127,9 @@ static void glyph(HDC dc,int x,int y,int kind,COLORREF col){
  case 10:stroke(dc,x-5,y-5,x+5,y+5);stroke(dc,x+5,y-5,x-5,y+5);break;
  case 11:stroke(dc,x-6,y+2,x+6,y+2);break;
  case 12:for(int i=-6;i<=6;i+=6)Ellipse(dc,x+i-1,y-1,x+i+2,y+2);break;
+ case 14:Ellipse(dc,x-8,y-8,x+8,y+8);Ellipse(dc,x-4,y-4,x-1,y-1);Ellipse(dc,x+2,y-5,x+5,y-2);Ellipse(dc,x-3,y+2,x,y+5);break;
+ case 15:stroke(dc,x-8,y-7,x+8,y-7);stroke(dc,x-3,y-10,x+3,y-10);Rectangle(dc,x-5,y-5,x+5,y+9);stroke(dc,x,y-3,x,y+6);break;
+ case 16:Ellipse(dc,x-8,y-8,x+3,y+3);stroke(dc,x+2,y+2,x+8,y+8);break;
  case 13:RoundRect(dc,x-7,y-8,x+7,y+8,3,3);stroke(dc,x-3,y-2,x+3,y-2);stroke(dc,x-3,y+2,x+3,y+2);break;
  default:break;
  }
@@ -277,7 +280,7 @@ static LRESULT CALLBACK editProc(HWND h,UINT m,WPARAM w,LPARAM l){
  if(n){CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,300,3,28,28,h,(HMENU)7,GetModuleHandleW(nullptr),nullptr);}
  for(int id:{2,3,5,6,7})modernizeButton(GetDlgItem(h,id));
  e->ready=true;return 0;}
- case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;auto n=e&&e->floating?noteById(e->id):nullptr;COLORREF paper=n?noteColor(n->color):baseColor();COLORREF ink=n?RGB(65,58,42):inkColor(),hi=n?RGB((GetRValue(paper)*9)/10,(GetGValue(paper)*9)/10,(GetBValue(paper)*9)/10):selectedColor();wstring label;int icon=0;bool active=false;switch(d->CtlID){case 2:label=tr(n?L"Copy":L"Save");break;case 3:if(n){label=tr(L"Always on top");active=n->floating;}else label=tr(L"Cancel");break;case 5:icon=9;break;case 6:icon=10;break;case 7:icon=10;break;default:return FALSE;}buttonFace(d,label,icon,false,active,paper,ink,hi);return TRUE;}
+ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;auto n=e&&e->floating?noteById(e->id):nullptr;COLORREF paper=n?noteColor(n->color):baseColor();COLORREF ink=n?RGB(65,58,42):inkColor(),hi=n?RGB((GetRValue(paper)*9)/10,(GetGValue(paper)*9)/10,(GetBValue(paper)*9)/10):selectedColor();wstring label;int icon=0;bool active=false;switch(d->CtlID){case 2:label=tr(n?L"Copy":L"Save");break;case 3:if(n){label=tr(L"Always on top");active=n->floating;}else label=tr(L"Cancel");break;case 5:icon=14;break;case 6:icon=15;break;case 7:icon=10;break;default:return FALSE;}buttonFace(d,label,icon,false,active,paper,ink,hi);return TRUE;}
  case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);if(e&&e->floating){auto n=noteById(e->id);COLORREF c=noteColor(n?n->color:0);solid(dc,r,c);solid(dc,{12,39,r.right-12,40},RGB((GetRValue(c)*85)/100,(GetGValue(c)*85)/100,(GetBValue(c)*85)/100));}else solid(dc,r,baseColor());EndPaint(h,&ps);return 0;}
  case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={335,220};return 0;
  case WM_SIZE:if(e&&e->field){int x=LOWORD(l),y=HIWORD(l),top=12;if(e->title){MoveWindow(e->title,14,12,max(80,x-62),24,TRUE);MoveWindow(GetDlgItem(h,7),x-40,6,28,28,TRUE);top=48;}if(e->image){int imageH=max(40,min(140,(y-100)/2));MoveWindow(e->image,14,top,max(80,x-28),imageH,TRUE);top+=imageH+8;}MoveWindow(e->field,14,top,max(80,x-28),max(30,y-top-52),TRUE);MoveWindow(GetDlgItem(h,2),12,max(8,y-42),80,32,TRUE);MoveWindow(GetDlgItem(h,3),96,max(8,y-42),128,32,TRUE);if(e->floating){MoveWindow(GetDlgItem(h,5),x-78,max(8,y-42),30,32,TRUE);MoveWindow(GetDlgItem(h,6),x-42,max(8,y-42),30,32,TRUE);}}return 0;
@@ -415,6 +418,9 @@ static void backupDialog(bool exporting){
  MessageBoxW(window,ok?(vietnamese?L"Hoàn thành":L"Completed"):(vietnamese?L"Thất bại. Kiểm tra dung lượng và tài khoản Windows.":L"Failed. Check storage limits and Windows account."),L"Open Clipboard Pro",MB_OK|(ok?MB_ICONINFORMATION:MB_ICONWARNING));
 }
 static HWND ctrl(const wchar_t* k,const wchar_t* t,DWORD style,int id){HWND h=CreateWindowExW(0,k,t,WS_CHILD|WS_VISIBLE|style,0,0,100,25,window,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);SendMessageW(h,WM_SETFONT,(WPARAM)uiFont,TRUE);return h;}
+static LRESULT CALLBACK searchPaint(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
+ if(m==WM_PAINT||m==WM_PRINTCLIENT){auto result=DefSubclassProc(h,m,w,l);if(GetWindowTextLengthW(h)==0){HDC dc=m==WM_PRINTCLIENT?(HDC)w:GetDC(h);if(dc){RECT r;GetClientRect(h,&r);r.left+=2;textAt(dc,r,tr(L"Search clipboard..."),uiFont,muted());if(m==WM_PAINT)ReleaseDC(h,dc);}}return result;}
+ if(m==WM_NCDESTROY)RemoveWindowSubclass(h,searchPaint,10);return DefSubclassProc(h,m,w,l);}
 static HWND flatButton(int id){HWND h=ctrl(L"BUTTON",L"",BS_OWNERDRAW|WS_TABSTOP,id);modernizeButton(h);return h;}
 static void mainHeader(HDC dc,RECT r){
  solid(dc,r,baseColor());RECT line{0,32,r.right,33};solid(dc,line,panelColor());textAt(dc,{14,0,r.right-84,32},L"Open Clipboard Pro",smallFont,muted());
@@ -422,7 +428,7 @@ static void mainHeader(HDC dc,RECT r){
  textAt(dc,{58,42,r.right-130,64},L"Open Clipboard",titleFont,inkColor());
  textAt(dc,{58,65,r.right-125,84},L"v" OCP_VERSION L" · build " OCP_BUILD,smallFont,muted());
  solid(dc,{0,92,r.right,93},panelColor());solid(dc,{0,151,r.right,152},panelColor());
- rounded(dc,{13,206,r.right-13,240},panelColor(),12);glyph(dc,28,223,3,muted());
+ rounded(dc,{13,206,r.right-13,240},panelColor(),12);glyph(dc,28,223,16,muted());
  solid(dc,{0,r.bottom-31,r.right,r.bottom-30},panelColor());
 }
 static void layout(int w,int h){
@@ -437,14 +443,14 @@ static void layout(int w,int h){
 }
 static void applyPrefs(){
  if(baseBrush)DeleteObject(baseBrush);if(panelBrush)DeleteObject(panelBrush);baseBrush=CreateSolidBrush(baseColor());panelBrush=CreateSolidBrush(panelColor());
- SendMessageW(searchBox,EM_SETCUEBANNER,TRUE,(LPARAM)tr(L"Search clipboard..."));refresh();RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+ InvalidateRect(searchBox,nullptr,TRUE);refresh();RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 }
 static NOTIFYICONDATAW tray{};
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
 case WM_NCCALCSIZE:if(w)return 0;return DefWindowProcW(h,m,w,l);
 case WM_NCHITTEST:return borderHit(h,l,33);
 case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);mainHeader(dc,r);EndPaint(h,&ps);return 0;}
-case WM_CREATE:window=h;makeFonts();readPrefs();searchBox=ctrl(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,SEARCH);SendMessageW(searchBox,EM_SETCUEBANNER,TRUE,(LPARAM)L"Search clipboard...");
+case WM_CREATE:window=h;makeFonts();readPrefs();searchBox=ctrl(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,SEARCH);SetWindowSubclass(searchBox,searchPaint,10,0);
 {int buttons[]={COPY,PASTE,UI_PREVIEW,FAV,QUEUE_ADD,PIN,FLOAT_NOTE,PAUSE,NOTES_MENU,UI_MENU,UI_ALL,UI_FAVORITES,UI_QUEUE,UI_CLOSE,UI_MINIMIZE,SHORTCUT_SETTINGS};for(int id:buttons)flatButton(id);}
 listbox=ctrl(L"LISTBOX",L"",LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|WS_VSCROLL|LBS_NOINTEGRALHEIGHT|WS_TABSTOP,LIST);SetWindowSubclass(listbox,listProc,1,0);SendMessageW(listbox,LB_SETITEMHEIGHT,0,66);preview=ctrl(L"EDIT",L"",ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL,PREVIEW);status=ctrl(L"STATIC",L"",0,0);SendMessageW(status,WM_SETFONT,(WPARAM)smallFont,TRUE);load();loadNotes();applyPrefs();tray.cbSize=sizeof(tray);tray.hWnd=h;tray.uID=1;tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=WM_APP+1;tray.hIcon=LoadIconW(nullptr,IDI_APPLICATION);lstrcpynW(tray.szTip,L"Open Clipboard Pro",ARRAYSIZE(tray.szTip));Shell_NotifyIconW(NIM_ADD,&tray);sequence=GetClipboardSequenceNumber();AddClipboardFormatListener(h);SetTimer(h,1,350,nullptr);loadShortcuts();registerShortcuts();refresh();return 0;
 case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;RECT r=d->rcItem;
@@ -461,15 +467,16 @@ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;RECT r=d->rcItem;
  RECT thumb{r.left+10,r.top+14,r.left+48,r.top+52};rounded(d->hDC,thumb,panelColor(),10);
  bool hasImage=imagePart(c)!=nullptr,hasFile=any_of(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"files";});
  if(hasImage){if(!drawImage(d->hDC,thumb,*imagePart(c)))glyph(d->hDC,r.left+29,r.top+33,7,accent());}else glyph(d->hDC,r.left+29,r.top+33,hasFile?13:2,accent());
- wstring kind=hasImage?(vietnamese?L"HÌNH ẢNH":L"IMAGE"):hasFile?(vietnamese?L"TỆP":L"FILES"):(vietnamese?L"VĂN BẢN":L"TEXT");if(c.fav)kind+=L"  ★";
+ bool rich=any_of(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"HTML Format"||p.name==L"Rich Text Format";});wstring kind=hasImage?(vietnamese?L"HÌNH ẢNH":L"IMAGE"):hasFile?(vietnamese?L"TỆP":L"FILES"):rich?(vietnamese?L"VĂN BẢN ĐỊNH DẠNG":L"RICH TEXT"):(vietnamese?L"VĂN BẢN":L"TEXT");if(c.fav)kind+=L"  ★";
  textAt(d->hDC,{r.left+60,r.top+5,r.right-38,r.top+20},kind,smallFont,muted());
  wstring t=label(c);for(auto& ch:t)if(ch==L'\r'||ch==L'\n'||ch==L'\t')ch=L' ';
  textAt(d->hDC,{r.left+60,r.top+20,r.right-38,r.top+41},t,rowFont,inkColor());
- textAt(d->hDC,{r.left+60,r.top+42,r.right-38,r.top+58},c.source,smallFont,muted());
+ textAt(d->hDC,{r.left+60,r.top+42,r.right-38,r.top+58},c.source==L"Unknown"&&vietnamese?L"Không rõ ứng dụng":c.source,smallFont,muted());
  if(c.pin||hover)drawPin(d->hDC,r.right-17,(r.top+r.bottom)/2,c.pin?accent():muted(),c.pin!=0);
  solid(d->hDC,{r.left+60,r.bottom-1,r.right-8,r.bottom},panelColor());return TRUE;}
 case WM_ERASEBKGND:{RECT r;GetClientRect(h,&r);FillRect((HDC)w,&r,baseBrush?baseBrush:GetSysColorBrush(COLOR_BTNFACE));return 1;}
-case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{HDC dc=(HDC)w;SetTextColor(dc,inkColor());SetBkColor(dc,panelColor());return (LRESULT)(panelBrush?panelBrush:GetSysColorBrush(COLOR_WINDOW));}
+case WM_CTLCOLORLISTBOX:{HDC dc=(HDC)w;SetTextColor(dc,inkColor());SetBkColor(dc,baseColor());return (LRESULT)(baseBrush?baseBrush:GetSysColorBrush(COLOR_WINDOW));}
+case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{HDC dc=(HDC)w;SetTextColor(dc,inkColor());bool footer=(HWND)l==status;SetBkColor(dc,footer?baseColor():panelColor());return (LRESULT)(footer?baseBrush:panelBrush);}
 case WM_SIZE:if(w!=SIZE_MINIMIZED&&listbox)layout(LOWORD(l),HIWORD(l));return 0;
 case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={420,480};return 0;
 case WM_CLIPBOARDUPDATE:capture();return 0;
