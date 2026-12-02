@@ -1,3 +1,6 @@
+# Cut sound and right-aligned row time
+- Add independent enabled-by-default Cut cue (Cmd+X / Ctrl+X), local and global shortcut observation, Listen and saved setting. Suppress the subsequent clipboard capture's copy sound for 600 ms after a cut cue to avoid double feedback. macOS history timestamps now sit in a trailing column above favorite/pin actions. Native interaction and audio testing pending.
+
 # Multi-selection interaction fix
 - macOS uses explicit row selection with the modifiers captured from the original mouse event, stable range anchor, visible selection highlighting, Cmd+A and batch paste. Modified clicks never copy or paste; existing multi-selection is retained when clicking a selected row. Windows remembers Ctrl/Shift from mouse-down through mouse-up to avoid accidental copy/paste if a modifier is released early. Native interaction verification is still required.
 

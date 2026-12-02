@@ -221,7 +221,7 @@ struct PinnedNote: Codable, Identifiable {
     var created = Date()
 }
 // Original synthesized UI cues. No external sound files, downloads, or licensed samples.
-enum ClipboardCue: Int, CaseIterable { case copy, paste, direct, selectAll }
+enum ClipboardCue: Int, CaseIterable { case copy, paste, direct, selectAll, cut }
 enum ClipboardSound {
     static let themes = ["Minimal","Mechanical","Digital","Water","Bell","Wood","Glass","Bubble","Retro 8-bit","Soft Piano","Marimba","Crystal","Space","Zen","Typewriter","Camera","Rubber Pop","Cyber","Soft Chime","Bamboo"]
     static func wave(theme: Int, cue: ClipboardCue, volume: Double) -> Data {
@@ -229,7 +229,7 @@ enum ClipboardSound {
         let rate = 22050, durations = [0.085,0.07,0.115,0.14,0.19,0.09,0.13,0.11,0.105,0.23,0.14,0.22,0.2,0.24,0.065,0.095,0.1,0.13,0.25,0.12]
         let n = Int(durations[t] * Double(rate)), level = min(1,max(0,volume))
         let base = [620.0,190.0,760.0,490.0,880.0,280.0,1100.0,340.0,520.0,440.0,540.0,1280.0,360.0,220.0,240.0,170.0,270.0,680.0,740.0,310.0][t]
-        let ratios = [1.0,1.25,1.5,1.8]
+        let ratios = [1.0,1.25,1.5,1.8,0.78]
         var data = Data()
         func bytes(_ s: String) { data.append(contentsOf: s.utf8) }
         func u16(_ v: UInt16) { data.append(UInt8(truncatingIfNeeded:v)); data.append(UInt8(truncatingIfNeeded:v >> 8)) }
@@ -280,6 +280,7 @@ final class Store: ObservableObject {
     @Published var soundPaste = UserDefaults.standard.object(forKey:"soundPaste") as? Bool ?? true { didSet { defaults.set(soundPaste,forKey:"soundPaste"); controller?.configurePasteMonitor() } }
     @Published var soundDirect = UserDefaults.standard.object(forKey:"soundDirect") as? Bool ?? true { didSet { defaults.set(soundDirect,forKey:"soundDirect") } }
     @Published var soundSelectAll = UserDefaults.standard.object(forKey:"soundSelectAll") as? Bool ?? true { didSet { defaults.set(soundSelectAll,forKey:"soundSelectAll"); controller?.configurePasteMonitor() } }
+    @Published var soundCut = UserDefaults.standard.object(forKey:"soundCut") as? Bool ?? true { didSet { defaults.set(soundCut,forKey:"soundCut"); controller?.configurePasteMonitor() } }
     @Published var pasteMonitorNotice = ""
     private var activeSounds: [ClipboardCue: NSSound] = [:]
     private var lastSoundTimes: [ClipboardCue: Double] = [:]
@@ -291,7 +292,8 @@ final class Store: ObservableObject {
     }
     func playCue(_ cue: ClipboardCue, preview: Bool = false) {
         if !preview {
-            guard soundEnabled, (cue == .copy ? soundCopy : cue == .paste ? soundPaste : cue == .direct ? soundDirect : soundSelectAll) else { return }
+            if cue == .copy, let cutTime = lastSoundTimes[.cut], ProcessInfo.processInfo.systemUptime-cutTime < 0.6 { return }
+            guard soundEnabled, (cue == .copy ? soundCopy : cue == .paste ? soundPaste : cue == .direct ? soundDirect : cue == .selectAll ? soundSelectAll : soundCut) else { return }
             let now = ProcessInfo.processInfo.systemUptime
             guard now-(lastSoundTimes[cue] ?? -1) > 0.065 else { return }
             lastSoundTimes[cue] = now
@@ -1177,14 +1179,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static func isSelectAll(_ event: NSEvent) -> Bool {
         !event.isARepeat && event.keyCode == UInt16(kVK_ANSI_A) && event.modifierFlags.intersection([.command,.control,.option,.shift]) == .command
     }
+    private static func isCut(_ event: NSEvent) -> Bool {
+        !event.isARepeat && event.keyCode == UInt16(kVK_ANSI_X) && event.modifierFlags.intersection([.command,.control,.option,.shift]) == .command
+    }
     func configurePasteMonitor() {
         if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }
         if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }
         store.pasteMonitorNotice = ""
-        guard store.soundEnabled, store.soundPaste || store.soundSelectAll else { return }
-        if store.soundSelectAll {
+        guard store.soundEnabled, store.soundPaste || store.soundSelectAll || store.soundCut else { return }
+        if store.soundSelectAll || store.soundCut {
             localSelectMonitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
                 if Self.isSelectAll(event) { self?.store.playCue(.selectAll) }
+                else if Self.isCut(event) { self?.store.playCue(.cut) }
                 return event
             }
         }
@@ -1193,6 +1199,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pasteMonitor = NSEvent.addGlobalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard let self = self, !event.isARepeat else { return }
             if Self.isSelectAll(event) { self.store.playCue(.selectAll); return }
+            if Self.isCut(event) { self.store.playCue(.cut); return }
             guard event.keyCode == UInt16(kVK_ANSI_V) else { return }
             let flags = event.modifierFlags.intersection([.command,.control,.option,.shift])
             guard flags == .command || flags == [.command,.shift],
@@ -1590,6 +1597,11 @@ struct ClipInteractiveRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .overlay { ClipRowClickTarget(action:onClick) }
+            VStack(alignment:.trailing,spacing:2) {
+                TimelineView(.periodic(from: Date(), by: 60)) { context in
+                    Text(ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,kindLabel:store.tr(clip.kind),language:store.language).age(context.date)).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+                HStack(spacing:5) {
             Button { store.favorite([clip.id]) } label: {
                 Image(systemName: clip.favorite ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .medium))
@@ -1612,6 +1624,8 @@ struct ClipInteractiveRow: View {
                 .allowsHitTesting(hovering || clip.isPinned)
                 .help(store.tr(clip.isPinned ? "Unpin" : "Pin note"))
                 .accessibilityLabel(store.tr(clip.isPinned ? "Unpin" : "Pin note"))
+                }
+            }.frame(minWidth:61,alignment:.trailing)
         }.contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }
@@ -1653,7 +1667,7 @@ struct ClipRow: View {
     var body: some View {
         HStack(spacing: 11) {
             Group { if let image = clip.image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(); TimelineView(.periodic(from: Date(), by: 60)) { context in Text(age(context.date)).font(.system(size: 10)).foregroundStyle(.secondary) } }; Text(clip.summary).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.text.count) chars" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
+            VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(clip.summary).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.text.count) chars" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.padding(.vertical, 4).frame(minHeight: size).accessibilityElement(children: .combine)
     }
 }
@@ -1916,7 +1930,8 @@ struct SettingsView: View {
                     HStack { Toggle(store.tr("Paste shortcut sound"),isOn:$store.soundPaste); Spacer(); Button(store.tr("Listen")) { store.playCue(.paste,preview:true) } }
                     HStack { Toggle(store.tr("Direct paste sound"),isOn:$store.soundDirect); Spacer(); Button(store.tr("Listen")) { store.playCue(.direct,preview:true) } }
                     HStack { Toggle(store.local("Âm chọn tất cả (⌘A)","Select all sound (⌘A)"),isOn:$store.soundSelectAll); Spacer(); Button(store.tr("Listen")) { store.playCue(.selectAll,preview:true) } }
-                    Text(store.language == "vi" ? "Âm phím tắt nhận biết ⌘A, ⌘V và ⌘⇧V; không xác nhận thao tác thành công. Cần quyền Trợ năng và có thể cần Giám sát đầu vào khi dùng ngoài app; không lưu phím hay văn bản. Âm tự tổng hợp, không tải mạng." : "Shortcut cues observe ⌘A, ⌘V and ⌘⇧V, not action completion. Outside the app, Accessibility and possibly Input Monitoring are required; no keys or text are stored. Original offline synthesized sounds.").font(.caption).foregroundStyle(.secondary)
+                    HStack { Toggle(store.local("Âm cắt (⌘X)","Cut sound (⌘X)"),isOn:$store.soundCut); Spacer(); Button(store.tr("Listen")) { store.playCue(.cut,preview:true) } }
+                    Text(store.language == "vi" ? "Âm phím tắt nhận biết ⌘X, ⌘A, ⌘V và ⌘⇧V; không xác nhận thao tác thành công. Cần quyền Trợ năng và có thể cần Giám sát đầu vào khi dùng ngoài app; không lưu phím hay văn bản. Âm tự tổng hợp, không tải mạng." : "Shortcut cues observe ⌘X, ⌘A, ⌘V and ⌘⇧V, not action completion. Outside the app, Accessibility and possibly Input Monitoring are required; no keys or text are stored. Original offline synthesized sounds.").font(.caption).foregroundStyle(.secondary)
                     Divider()
                     Text(store.local("Âm thanh hệ thống","System interface sounds")).font(.headline)
                     Text(store.language=="vi" ? "Tắt hiệu ứng giao diện macOS nói chung, không riêng copy/paste. Âm do ứng dụng khác phát có thể vẫn còn.":"Changes general macOS interface effects, not only copy/paste. Other apps may still play sounds.").font(.caption).foregroundStyle(.secondary)
@@ -2113,7 +2128,7 @@ func runStorageSelfTest() throws {
             try verify(silent.dropFirst(44).allSatisfy { $0 == 0 }, "sound mute")
         }
     }
-    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 80 synthesized sound cues")
+    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 100 synthesized sound cues")
 }
 if CommandLine.arguments.contains("--self-test") {
     do { try runStorageSelfTest(); exit(0) }
