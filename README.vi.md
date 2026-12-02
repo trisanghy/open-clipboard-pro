@@ -1,10 +1,10 @@
-<p align="center"><img src="clipboard-lab/AppIcon.png" width="108" alt="Open Clipboard Pro icon"></p>
+<p align="center"><img src="clipboard-lab/AppIcon.png" width="108" alt="Biểu tượng Open Clipboard Pro"></p>
 
 # Open Clipboard Pro
 
 **Sao chép trên Mac. Dán ngay trên Windows. Và ngược lại.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
+[Tiếng Việt](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
 [![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
 
@@ -15,9 +15,9 @@ Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định
 
 Open Clipboard Pro kết hợp lịch sử clipboard thông minh với đồng bộ qua mạng nội bộ trong một ứng dụng native mã nguồn mở. Copy đường dẫn trên Mac rồi dán trên PC; chụp ảnh màn hình Windows và lấy lại trên Mac; chuyển tệp nhỏ mà không cần gửi qua Zalo, email hay dịch vụ lưu trữ đám mây.
 
-<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+<p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> Bản ứng viên v0.2.7 đang phát triển. Có 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. Stable cần hoàn tất kiểm thử hai nền tảng.
+> Bản ứng viên v0.2.7 đang phát triển. Có 8 ngôn ngữ giao diện chính, mặc định tiếng Việt; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. Stable cần hoàn tất kiểm thử hai nền tảng.
 
 ## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
@@ -58,7 +58,7 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 | Native | Swift/AppKit/SwiftUI trên Mac, C++/Win32 trên Windows, không cần Electron hoặc .NET. |
 | Đa ngôn ngữ | 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo còn tiếng Anh. |
 
-[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
+[Thiết lập LAN và xử lý lỗi](docs/LAN-PAIRING.md) · [Đối chiếu tính năng](docs/PARITY.md)
 
 ## Tải xuống
 
@@ -96,6 +96,10 @@ Cài bản Stable chính thức bằng một lệnh (không cần quyền admin)
 $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
+### Khắc phục âm thanh khi dán
+
+Bản sửa mã nguồn `fec8869` bật mặc định âm sao chép, âm phím tắt dán (⌘V / Ctrl+V) và âm dán trực tiếp, với công tắc riêng cho từng loại. Khi cập nhật từ bản cũ, tùy chọn âm Paste được bật lại một lần; các thay đổi sau đó được lưu. Công tắc âm thanh tổng vẫn giữ nguyên. Trên Mac, nếu chưa nghe được âm dán, vào Cài đặt → Âm thanh → Nghe thử, kiểm tra quyền Trợ năng và Giám sát đầu vào, mở lại ứng dụng rồi chọn Kiểm tra lại quyền. Âm phím tắt báo thao tác phím, không xác nhận ứng dụng đích đã nhận nội dung. Bản sửa cần kiểm thử âm thanh trên thiết bị thật.
+
 ## Tính năng và cách sử dụng
 
 - Lịch sử clipboard: tìm kiếm, yêu thích, lưu văn bản, ảnh, tệp và nội dung định dạng.
@@ -108,7 +112,7 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 
 
 
-[macOS / Windows — Feature parity](docs/PARITY.md)
+[Đối chiếu tính năng macOS / Windows](docs/PARITY.md)
 
 ## Ảnh chụp và kết quả kiểm thử
 
@@ -118,7 +122,7 @@ $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToStrin
 |---|---|
 | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-[Test checklist](docs/TESTING.md)
+[Danh sách kiểm thử](docs/TESTING.md)
 
 ## Dữ liệu và quyền riêng tư
 
@@ -134,6 +138,6 @@ macOS: cài Xcode Command Line Tools, chạy `bash clipboard-lab/build.sh`. Wind
 
 Mọi thay đổi cần đối chiếu cả hai hệ điều hành; bảo toàn dữ liệu, tag và lịch sử mã nguồn. Báo lỗi kèm hệ điều hành, kiến trúc, phiên bản và build. Xem tài liệu bên dưới.
 
-[Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
+[Nhật ký thay đổi](clipboard-lab/CHANGELOG.md) · [Đóng góp](CONTRIBUTING.md) · [Bảo mật](SECURITY.md) · [MIT](LICENSE) · [Báo lỗi](https://github.com/trisanghy/open-clipboard-pro/issues)
 
-Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+Nguồn mã ban đầu: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).

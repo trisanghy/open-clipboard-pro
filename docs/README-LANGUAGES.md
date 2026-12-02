@@ -1,7 +1,8 @@
 # README translations
 
-- [English](../README.md) — en
-- [Tiếng Việt](../README.vi.md) — vi
+- [Tiếng Việt](../README.md) — vi (default)
+- [English](../README.en.md) — en
+- [Vietnamese compatibility link](../README.vi.md)
 - [简体中文](../README.zh-CN.md) — zh-CN
 - [日本語](../README.ja.md) — ja
 - [한국어](../README.ko.md) — ko

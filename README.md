@@ -1,88 +1,88 @@
-<p align="center"><img src="clipboard-lab/AppIcon.png" width="108" alt="Open Clipboard Pro icon"></p>
+<p align="center"><img src="clipboard-lab/AppIcon.png" width="108" alt="Biểu tượng Open Clipboard Pro"></p>
 
 # Open Clipboard Pro
 
-**Copy on Mac. Paste on Windows. And back again.**
+**Sao chép trên Mac. Dán ngay trên Windows. Và ngược lại.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
+[Tiếng Việt](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Español](README.es.md) · [Français](README.fr.md)
 
 [![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
 
-Keep reusable text, images, file references and rich clipboard content at your fingertips. Native Swift/AppKit/SwiftUI on macOS and C++/Win32 on Windows; no Electron or .NET runtime.
+Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định dạng để sử dụng lại nhanh chóng. macOS dùng Swift/AppKit/SwiftUI, Windows dùng C++/Win32; không cần Electron hay .NET.
 
 
-## One clipboard across macOS and Windows
+## Một clipboard chung cho macOS và Windows
 
-Open Clipboard Pro brings clipboard history and local-network synchronization into one lightweight, open-source native app. Copy a link on your Mac, paste it on your PC; take a screenshot on Windows, retrieve it on your Mac. No need to send yourself a message or upload a small file to a cloud service.
+Open Clipboard Pro kết hợp lịch sử clipboard thông minh với đồng bộ qua mạng nội bộ trong một ứng dụng native mã nguồn mở. Copy đường dẫn trên Mac rồi dán trên PC; chụp ảnh màn hình Windows và lấy lại trên Mac; chuyển tệp nhỏ mà không cần gửi qua Zalo, email hay dịch vụ lưu trữ đám mây.
 
-<p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
+<p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> v0.2.7 release candidate in development. Eight selectable core UI languages; remaining dialogs and dynamic messages may fall back to English. Stable is gated by full cross-platform verification.
+> Bản ứng viên v0.2.7 đang phát triển. Có 8 ngôn ngữ giao diện chính, mặc định tiếng Việt; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. Stable cần hoàn tất kiểm thử hai nền tảng.
 
-## Cross-platform clipboard synchronization
+## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
-Pair once using a six-digit code. The two trusted computers automatically reconnect when the app restarts on the same private Wi-Fi/LAN. New clipboard content can be sent in either direction, without keeping Settings open.
+Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết nối lại khi mở ứng dụng trong cùng mạng Wi-Fi/LAN. Dữ liệu mới được chuyển hai chiều, không cần mở cửa sổ Cài đặt.
 
-| Content | Live transfer |
+| Nội dung | Cách đồng bộ |
 |---|---|
-| Text, links, code | Plain-text representation, up to 1 MiB encoded |
-| Images | PNG, including converted compatible bitmap images |
-| Small files | Regular file contents, not just the original path |
-| Large files | Above the configured threshold: not sent automatically; on-demand transfer is planned |
-| Existing history | Not mirrored in full; initial pairing can exchange favorite plain text |
+| Văn bản, liên kết, mã lệnh | Văn bản thuần, tối đa 1 MiB sau mã hóa định dạng gói dữ liệu |
+| Hình ảnh | PNG, có chuyển đổi ảnh bitmap tương thích |
+| Tệp nhỏ | Truyền nội dung tệp thực, không chỉ gửi đường dẫn |
+| Tệp lớn | Không tự gửi nếu vượt ngưỡng; tải theo nhu cầu khi dán đang phát triển |
+| Lịch sử cũ | Không tự chuyển toàn bộ; lần ghép đôi có thể trao đổi văn bản yêu thích |
 
-**Automatic media limit:** 5 MB by default, manually editable from 1–20 MB (MiB internally). Applies to the total file selection or image. Received files are saved locally so their paths work on the receiving computer.
+**Ngưỡng tự đồng bộ:** mặc định 5 MB, người dùng nhập tay từ 1–20 MB (nội bộ tính MiB). Áp dụng cho tổng kích thước nhóm tệp hoặc ảnh. Tệp nhận được lưu cục bộ trên máy đích, không phụ thuộc đường dẫn máy gửi.
 
-### Get connected in four steps
+### Kết nối trong 4 bước
 
-1. Connect the Mac and Windows PC to the same trusted private Wi-Fi or wired LAN and open the app on both.
-2. On Mac, open Settings → Data → Allow pairing; on Windows, use the gear/menu → Pair Wi-Fi / LAN. Either machine can host.
-3. On the other computer, choose Scan devices (or enter the host's private IP), select it, enter the six-digit code and approve the pairing on the host.
-4. Copy new content on one computer and paste on the other when Sync indicates a connection. Pause capture to pause transfers; use Forget device on both ends to revoke the pair.
+1. Kết nối hai máy vào cùng mạng Wi-Fi hoặc LAN riêng tin cậy, mở Open Clipboard Pro trên cả hai.
+2. Mac: Cài đặt → Dữ liệu → Cho phép ghép đôi. Windows: menu bánh răng → Ghép đôi Wi-Fi / LAN. Máy nào cũng có thể làm máy cho phép ghép đôi.
+3. Máy còn lại chọn Quét thiết bị (hoặc nhập IP nội bộ của máy kia), chọn máy, nhập mã 6 số và xác nhận trên máy chủ.
+4. Khi Sync báo kết nối, sao chép nội dung mới ở máy A và dán trên máy B. Tạm dừng ghi nhận sẽ tạm dừng chia sẻ; chọn Quên thiết bị ở cả hai máy để hủy ghép đôi.
 
-**Privacy by design:** local peer-to-peer transport, no account or relay required; pairing expires after two minutes and limits failed attempts; persistent 256-bit trust secret and fresh authenticated AES-GCM sessions. The experimental protocol has not undergone independent security review. Do not expose its LAN ports to the Internet.
+**Riêng tư:** truyền trực tiếp giữa hai máy, không cần tài khoản hay máy chủ trung gian; mã ghép đôi hết hạn sau 2 phút, giới hạn lượt nhập sai; lưu khóa tin cậy 256-bit, xác thực lại và mã hóa AES-GCM theo phiên. Giao thức thử nghiệm chưa được đánh giá bảo mật độc lập; không mở cổng LAN ra Internet.
 
-**Current scope:** one paired peer at a time, automatic reconnection over private IPv4 LAN, bounded in-memory queues. No Internet/cloud relay, multi-peer mesh or deferred large-file transfer yet. Sync is designed for low latency; two-device performance is not yet measured.
+**Phạm vi hiện tại:** một cặp thiết bị, tự kết nối lại trong LAN IPv4, hàng đợi RAM có giới hạn. Chưa đồng bộ qua Internet, chưa kết nối nhiều máy và chưa tải tệp lớn khi dán. Thiết kế hướng tới độ trễ thấp, chưa đo thực tế giữa hai máy.
 
-### More than a clipboard history
+### Không chỉ là lịch sử clipboard
 
-| Capability | What you can do |
+| Tính năng | Trải nghiệm |
 |---|---|
-| Smart history | Search without Vietnamese accents; approximate spelling and transpositions, prioritize exact results. Filter and reuse text, images and file references. |
-| Fast paste | Click to copy; double-click to paste into the previous app when permissions permit. Configure single-click direct paste. |
-| Batch paste | Ctrl/Cmd or Shift select up to 100 text/image items (16 MiB input); combine into one rich payload with plain-text fallback. Target editor must support embedded images. |
-| Organize | Pin to top, favorites, queue, rename, edit text and delete selected items. Bulk deletion is explicit and never removes original files. |
-| Floating notes | Independent editable notes, colors and always-on-top, local persistence. |
-| Personalize | Custom accent, wallpaper, themes; hide menu/tray icon; 20 synthesized sound themes with 60 cues, independent toggles and preview. Mac has appearance sliders and interface sound controls. |
-| Control | Configurable shortcuts, pause capture, backup/restore and local storage size beside Sync. Platform-specific differences remain. |
-| Native apps | Swift/AppKit/SwiftUI on Mac, C++/Win32 on Windows; no Electron or .NET runtime. |
-| Languages | Eight selectable core UI languages; some dialogs and messages remain English. |
+| Lịch sử thông minh | Tìm không dấu, gần đúng, lỗi đảo ký tự; ưu tiên kết quả chính xác. Lưu và tìm lại văn bản, ảnh, đường dẫn tệp. |
+| Sao chép và dán nhanh | Bấm một lần sao chép, bấm đúp dán trực tiếp khi đủ quyền; có tùy chọn bấm một lần để dán. |
+| Dán gộp | Cmd/Ctrl và Shift chọn nhiều văn bản/ảnh, tối đa 100 mục và 16 MiB dữ liệu đầu vào; dán một lần vào trình soạn thảo hỗ trợ ảnh. |
+| Quản lý nội dung | Ghim lên đầu, yêu thích, hàng đợi, đổi tên, sửa văn bản, chọn nhiều mục xóa. Xóa lịch sử không xóa tệp gốc. |
+| Ghi chú nổi | Cửa sổ riêng có thể chỉnh sửa, đổi màu, luôn nổi và lưu lại cục bộ. |
+| Cá nhân hóa | Màu nhấn tự do, ảnh nền cá nhân, giao diện sáng/tối, ẩn icon menu/tray; 20 chủ đề âm thanh (60 hiệu ứng) có nút nghe thử. Mac có thanh chỉnh hiển thị và âm giao diện hệ thống. |
+| Kiểm soát | Phím tắt tùy chỉnh, tạm dừng ghi nhận, sao lưu/khôi phục, hiển thị dung lượng cạnh Sync. Một số khả năng khác nhau giữa hai OS. |
+| Native | Swift/AppKit/SwiftUI trên Mac, C++/Win32 trên Windows, không cần Electron hoặc .NET. |
+| Đa ngôn ngữ | 8 ngôn ngữ giao diện chính; một số hộp thoại và thông báo còn tiếng Anh. |
 
-[LAN setup / troubleshooting](docs/LAN-PAIRING.md) · [Feature parity](docs/PARITY.md)
+[Thiết lập LAN và xử lý lỗi](docs/LAN-PAIRING.md) · [Đối chiếu tính năng](docs/PARITY.md)
 
-## Downloads
+## Tải xuống
 
-Latest matching verified baseline: ffcb877. Release packages and checksums are listed on Releases after both native CI jobs pass.
+Mốc kiểm thử đồng nhất mới nhất: ffcb877. Bộ tải và SHA-256 xuất hiện trên Releases khi cả hai CI đạt.
 
-Official stable downloads will appear here when released. Preview download and temporary-run instructions are not included in the public README.
+Bộ tải chính thức sẽ xuất hiện tại trang Release sau khi phát hành. README công khai không chứa lệnh chạy tạm hay link tải bản kiểm thử.
 
-| Operating system | Download |
+| Hệ điều hành | Tải xuống |
 |---|---|
-| macOS 13+ / Windows x64 / x86 | [Stable releases](https://github.com/trisanghy/open-clipboard-pro/releases) |
+| macOS 13+ / Windows x64 / x86 | [Release chính thức](https://github.com/trisanghy/open-clipboard-pro/releases) |
 
-## Install and update
+## Cài đặt và cập nhật
 
-macOS 13+: open the DMG, drag Open Clipboard Pro to Applications and launch. Intel and Apple Silicon share one universal file. The preview is ad-hoc signed, not notarized; if blocked, use Privacy & Security → Open Anyway only after verifying the source. Grant Accessibility only for direct paste. Do not run as root.
+macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản thử ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
 
-### macOS: Accessibility permission after an update
+### macOS: Cấp lại quyền Trợ năng sau khi cập nhật
 
-If macOS continues to request permission even though Open Clipboard Pro is enabled in Accessibility, the existing permission may refer to an older build (particularly with ad-hoc signing). Quit the app, open System Settings → Privacy & Security → Accessibility, select the old Open Clipboard Pro entry and remove it with the minus (−) button. Add the updated app using the plus (+) button, enable access, then relaunch it. Use the actual installed location (Applications or `~/Applications`). Simply toggling the old entry may not be enough. Repeat only if the issue recurs after an update. This does not delete clipboard history or app settings.
+Nếu macOS vẫn yêu cầu cấp quyền dù Open Clipboard Pro đã được bật trong Trợ năng (Accessibility), quyền cũ có thể đang gắn với bản ứng dụng trước đó, nhất là bản ký ad-hoc. Thoát ứng dụng, mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng (System Settings → Privacy & Security → Accessibility), chọn mục Open Clipboard Pro cũ và nhấn dấu trừ (−) để xóa. Nhấn dấu cộng (+), thêm đúng ứng dụng vừa cập nhật (trong Applications hoặc `~/Applications`), bật quyền và mở lại ứng dụng. Chỉ tắt/bật mục cũ có thể không đủ. Nếu lỗi lặp lại sau lần cập nhật tiếp theo, thực hiện lại các bước trên. Thao tác không xóa lịch sử clipboard hoặc cài đặt ứng dụng.
 
-Alternatively, quit the app and reset only its Accessibility permission with `tccutil reset Accessibility com.openclipboardpro.mac`, then grant the permission again in System Settings. No administrator command or security bypass is needed.
+Cũng có thể thoát ứng dụng, chạy `tccutil reset Accessibility com.openclipboardpro.mac` trong Terminal rồi cấp lại quyền trong Cài đặt hệ thống. Không cần dùng sudo hoặc vô hiệu hóa bảo mật macOS.
 
-Windows: download the correct EXE from the official Releases page when available, or use the installer below. No Electron or .NET is required. Windows 7 SP1 is an API target, not a verified legacy compatibility claim. Preview executables are not Authenticode signed.
+Windows: tải EXE đúng kiến trúc từ trang Release chính thức khi có, hoặc dùng lệnh cài đặt bên dưới. Không cần Electron hay .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE bản thử chưa ký Authenticode.
 
-Install the official stable release with one command (no admin required). These installers reject preview builds; until the first stable release is published, they stop without installing.
+Cài bản Stable chính thức bằng một lệnh (không cần quyền admin). Lệnh chỉ lấy Release chính thức; khi chưa có Stable, lệnh sẽ báo và không cài bản thử.
 
 **macOS — Terminal**
 
@@ -96,44 +96,48 @@ Install the official stable release with one command (no admin required). These 
 $ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
 ```
 
-## Features and usage
+### Khắc phục âm thanh khi dán
 
-- Clipboard history: search, favorites, text, image, file and rich-format capture.
-- Click once to copy; double-click to paste directly when permissions and destination focus allow.
-- Hover over a row and click its pin to keep it at the top; click again to unpin. Pinned items are protected from automatic pruning and non-favorite clear, but can be explicitly selected for deletion.
-- Right-click to edit text or open an independent floating note. Editing formatted text saves plain text; images/files cannot be edited as text.
-- Floating notes: title, text, colors, always-on-top, hide, reopen and local persistence. Windows implementation is still being tested.
-- Customize 23 shortcuts using a key picker or direct recording; avoid OS-reserved combinations. Windows implementation is still being tested.
-- Queue, theme options, backup/restore and folder sync: macOS has more capabilities; see the parity matrix for Windows gaps.
+Bản sửa mã nguồn `fec8869` bật mặc định âm sao chép, âm phím tắt dán (⌘V / Ctrl+V) và âm dán trực tiếp, với công tắc riêng cho từng loại. Khi cập nhật từ bản cũ, tùy chọn âm Paste được bật lại một lần; các thay đổi sau đó được lưu. Công tắc âm thanh tổng vẫn giữ nguyên. Trên Mac, nếu chưa nghe được âm dán, vào Cài đặt → Âm thanh → Nghe thử, kiểm tra quyền Trợ năng và Giám sát đầu vào, mở lại ứng dụng rồi chọn Kiểm tra lại quyền. Âm phím tắt báo thao tác phím, không xác nhận ứng dụng đích đã nhận nội dung. Bản sửa cần kiểm thử âm thanh trên thiết bị thật.
+
+## Tính năng và cách sử dụng
+
+- Lịch sử clipboard: tìm kiếm, yêu thích, lưu văn bản, ảnh, tệp và nội dung định dạng.
+- Bấm một lần để copy; bấm đúp để dán trực tiếp khi đủ quyền và cửa sổ đích được kích hoạt.
+- Rê chuột lên dòng để hiện icon ghim; bấm ghim đưa lên đầu, bấm lại để bỏ. Mục ghim được giữ khi tự dọn hoặc xóa lịch sử thường; nếu chọn rõ ràng để xóa thì vẫn bị xóa.
+- Chuột phải để sửa văn bản hoặc mở ghi chú nổi riêng. Khi sửa văn bản định dạng, bản lưu chuyển thành văn bản thuần; không sửa ảnh/tệp như văn bản.
+- Ghi chú nổi: tiêu đề, nội dung, màu sắc, luôn nổi, ẩn/mở lại, lưu cục bộ. Windows vẫn cần kiểm thử.
+- Tùy chỉnh 23 phím tắt bằng cách chọn phím hoặc gõ trực tiếp; tránh tổ hợp bị hệ điều hành giữ chỗ. Windows vẫn cần kiểm thử.
+- Hàng đợi, theme nâng cao, sao lưu/khôi phục và đồng bộ thư mục: macOS có nhiều chức năng hơn; xem ma trận đối chiếu.
 
 
 
-[macOS / Windows — Feature parity](docs/PARITY.md)
+[Đối chiếu tính năng macOS / Windows](docs/PARITY.md)
 
-## Screenshots and test evidence
+## Ảnh chụp và kết quả kiểm thử
 
-Real CI screenshots from the tested build (ffcb877). Full interactive verification remains pending.
+Ảnh chụp cửa sổ thật từ CI của bản đã kiểm thử (ffcb877). Kiểm thử tương tác toàn diện vẫn chưa hoàn tất.
 
 | macOS | Windows x64 |
 |---|---|
 | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/677826cc3765e432fcd349f8d731e0592f05e3b1/macos/screenshot.png" width="320" alt="macOS tested baseline ffcb877"> | <img src="https://github.com/trisanghy/open-clipboard-pro/raw/854f201bbbd0dfa7bb40e087e726f48e62fd1f2f/windows/windows-x86_64.png" width="320" alt="Windows x64 tested build"> |
 
-[Test checklist](docs/TESTING.md)
+[Danh sách kiểm thử](docs/TESTING.md)
 
-## Data and privacy
+## Dữ liệu và quyền riêng tư
 
-macOS: ~/Library/Application Support/Open Clipboard Pro/ (history and notes, unencrypted). Windows: %LOCALAPPDATA%\OpenClipboardPro\ (history.dat and notes.dat, current-user DPAPI encryption). Clipboard exclusions are best-effort; avoid storing passwords or sensitive material. Folder sync on Mac is optional and not end-to-end encrypted.
+macOS: ~/Library/Application Support/Open Clipboard Pro/ (lịch sử và ghi chú chưa mã hóa). Windows: %LOCALAPPDATA%\OpenClipboardPro\ (history.dat, notes.dat được DPAPI bảo vệ theo tài khoản). Bộ lọc nhạy cảm không tuyệt đối; tránh lưu mật khẩu và dữ liệu riêng tư. Đồng bộ thư mục Mac là tùy chọn, chưa mã hóa đầu cuối.
 
-## Build from source
+## Build từ mã nguồn
 
-macOS: install Xcode Command Line Tools and run `bash clipboard-lab/build.sh`. Windows: use MinGW-w64 with the compiler commands in the Windows workflow. Both architectures are built in CI. Release requires parity and verification.
+macOS: cài Xcode Command Line Tools, chạy `bash clipboard-lab/build.sh`. Windows: dùng MinGW-w64 theo lệnh trong workflow Windows. CI build cả hai kiến trúc. Release cần đồng bộ và kiểm thử.
 
 [macOS workflow](.github/workflows/clipboard-lab.yml) · [Windows workflow](.github/workflows/clipboard-windows.yml)
 
-## Development and support
+## Phát triển và hỗ trợ
 
-Changes must address both platforms; preserve data, tags and source history. Report reproducible bugs with OS, architecture, version and build. See the project documents below.
+Mọi thay đổi cần đối chiếu cả hai hệ điều hành; bảo toàn dữ liệu, tag và lịch sử mã nguồn. Báo lỗi kèm hệ điều hành, kiến trúc, phiên bản và build. Xem tài liệu bên dưới.
 
-[Changelog](clipboard-lab/CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) · [Issues](https://github.com/trisanghy/open-clipboard-pro/issues)
+[Nhật ký thay đổi](clipboard-lab/CHANGELOG.md) · [Đóng góp](CONTRIBUTING.md) · [Bảo mật](SECURITY.md) · [MIT](LICENSE) · [Báo lỗi](https://github.com/trisanghy/open-clipboard-pro/issues)
 
-Source migration: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
+Nguồn mã ban đầu: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-apps-schedule/commit/8fb2b0a35d09a076b83b6709812b5d6fc7364eb6).
