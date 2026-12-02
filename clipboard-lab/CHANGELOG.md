@@ -3,6 +3,11 @@
 - Common AES-256-GCM format and known-answer, round-trip and tamper self-tests. Keep the key outside the shared folder. Existing plaintext Mac-only folder sync remains separate and must not be confused with encrypted exchange.
 - Manual exchange only, no device discovery, direct LAN transport, P2P, automatic replication, deletion propagation, images/files/notes or remote-offline queue yet. CI and actual two-device interoperability pending; no Stable release.
 
+# Original sound themes — macOS and Windows
+- Five matching synthesized offline sound themes (Minimal, Mechanical, Digital, Water, Bell), three event cues, volume, master toggle, independent toggles, preview and saved preferences.
+- Copy cue on accepted external clipboard capture or successful in-app copy; direct paste cue on sending input to the intended destination (no duplicate copy cue). Optional manual paste shortcut observation is off by default, does not store keystrokes or text, and is not proof of paste completion. On macOS permissions may be required; Windows ignores injected keyboard events. No third-party audio or downloads.
+- Add 15-wave self-tests on both platforms. Actual playback and interactive verification pending CI.
+
 # Configurable single-click direct paste (macOS + Windows)
 - Opt-in one-click direct paste, persisted per platform; default remains single click copy / double click paste. macOS General settings and Windows tray / toolbar menu expose the toggle.
 - macOS modifier clicks do not trigger a copy or paste; Windows suppresses the duplicate double-click paste notification in one-click mode. Existing pin and context menu actions remain separate.

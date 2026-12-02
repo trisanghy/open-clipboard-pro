@@ -178,7 +178,65 @@ struct PinnedNote: Codable, Identifiable {
     var visible = true
     var created = Date()
 }
+// Original synthesized UI cues. No external sound files, downloads, or licensed samples.
+enum ClipboardCue: Int, CaseIterable { case copy, paste, direct }
+enum ClipboardSound {
+    static let themes = ["Minimal", "Mechanical", "Digital", "Water", "Bell"]
+    static func wave(theme: Int, cue: ClipboardCue, volume: Double) -> Data {
+        let t = min(4, max(0, theme)), e = cue.rawValue
+        let rate = 22050, durations = [0.085,0.07,0.115,0.14,0.19]
+        let n = Int(durations[t] * Double(rate)), level = min(1,max(0,volume))
+        let base = [620.0,190.0,760.0,490.0,880.0][t]
+        let ratios = [1.0,1.25,1.5]
+        var data = Data()
+        func bytes(_ s: String) { data.append(contentsOf: s.utf8) }
+        func u16(_ v: UInt16) { data.append(UInt8(truncatingIfNeeded:v)); data.append(UInt8(truncatingIfNeeded:v >> 8)) }
+        func u32(_ v: UInt32) { u16(UInt16(truncatingIfNeeded:v)); u16(UInt16(truncatingIfNeeded:v >> 16)) }
+        bytes("RIFF"); u32(UInt32(36+n*2)); bytes("WAVEfmt "); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate*2)); u16(2); u16(16); bytes("data"); u32(UInt32(n*2))
+        var seed: UInt32 = 1234567
+        for i in 0..<n {
+            let time = Double(i)/Double(rate), u = Double(i)/Double(n)
+            let f = base * ratios[e], phase = 2*Double.pi*f*time
+            let env = min(1,time/0.004)*pow(max(0,1-u),2.2)
+            seed = seed &* 1664525 &+ 1013904223
+            let noise = Double(seed & 65535)/32767.5-1
+            var x: Double
+            switch t {
+            case 1: x = 0.64*sin(phase)*exp(-u*6)+0.36*noise*exp(-u*13)
+            case 2: x = 0.7*sin(phase)+0.24*sin(phase*2.01)*exp(-u*3)
+            case 3: x = 0.8*sin(phase*(1+0.65*u))+0.15*sin(phase*1.7)
+            case 4: x = 0.7*sin(phase)+0.22*sin(phase*2.76)*exp(-u*4)
+            default: x = 0.86*sin(phase)+0.1*sin(phase*2)
+            }
+            if e == 2 { x *= 0.72+0.28*cos(2*Double.pi*12*time) }
+            let sample = Int16(max(-32767,min(32767,x*env*level*16000)))
+            u16(UInt16(bitPattern:sample))
+        }
+        return data
+    }
+}
 final class Store: ObservableObject {
+    @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); controller?.configurePasteMonitor() } }
+    @Published var soundTheme = UserDefaults.standard.string(forKey:"soundTheme") ?? "Minimal" { didSet { defaults.set(soundTheme,forKey:"soundTheme") } }
+    @Published var soundVolume = UserDefaults.standard.object(forKey:"soundVolume") as? Double ?? 0.35 { didSet { defaults.set(soundVolume,forKey:"soundVolume") } }
+    @Published var soundCopy = UserDefaults.standard.object(forKey:"soundCopy") as? Bool ?? true { didSet { defaults.set(soundCopy,forKey:"soundCopy") } }
+    @Published var soundPaste = UserDefaults.standard.bool(forKey:"soundPaste") { didSet { defaults.set(soundPaste,forKey:"soundPaste"); controller?.configurePasteMonitor() } }
+    @Published var soundDirect = UserDefaults.standard.object(forKey:"soundDirect") as? Bool ?? true { didSet { defaults.set(soundDirect,forKey:"soundDirect") } }
+    private var activeSound: NSSound?
+    private var lastSoundTime = 0.0
+    func playCue(_ cue: ClipboardCue, preview: Bool = false) {
+        if !preview {
+            guard soundEnabled, (cue == .copy ? soundCopy : cue == .paste ? soundPaste : soundDirect) else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now-lastSoundTime > 0.065 else { return }
+            lastSoundTime = now
+        }
+        let theme = ClipboardSound.themes.firstIndex(of:soundTheme) ?? 0
+        let data = ClipboardSound.wave(theme:theme,cue:cue,volume:soundVolume)
+        activeSound?.stop()
+        activeSound = NSSound(data:data)
+        activeSound?.play()
+    }
     @Published var notes: [PinnedNote] = []
     var notesURL: URL { dir.appendingPathComponent("notes.json") }
     private var notesReadable = true
@@ -235,7 +293,7 @@ final class Store: ObservableObject {
     func copyNote(_ id: UUID) {
         guard let n = notes.first(where: { $0.id == id }) else { return }
         if n.text.isEmpty, let data = n.imageData, let image = NSImage(data: data) {
-            let pb = NSPasteboard.general; pb.clearContents(); _ = pb.writeObjects([image]); lastChange = pb.changeCount; status = "Copied to clipboard"
+            let pb = NSPasteboard.general; pb.clearContents(); let ok = pb.writeObjects([image]); lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok { playCue(.copy) }
         } else { copyTransformed(n.text) }
     }
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "vi" { didSet { defaults.set(language, forKey: "language") } }
@@ -244,6 +302,19 @@ final class Store: ObservableObject {
     var windowShortcutLabel: String { disabledShortcuts.contains("window") ? "—" : (globalShortcuts["window"]?.label ?? "⌃⌥V") }
     @Published var accentName = UserDefaults.standard.string(forKey: "accentName") ?? "Theme" { didSet { defaults.set(accentName, forKey: "accentName") } }
     static let vi: [String: String] = [
+        "Sounds": "Âm thanh",
+        "Enable sounds": "Bật âm thanh",
+        "Sound theme": "Chủ đề âm thanh",
+        "Sound volume": "Âm lượng",
+        "Copy sound": "Âm sao chép",
+        "Paste shortcut sound": "Âm phím tắt dán",
+        "Direct paste sound": "Âm dán trực tiếp",
+        "Listen": "Nghe thử",
+        "Minimal": "Tối giản",
+        "Mechanical": "Cơ học",
+        "Digital": "Kỹ thuật số",
+        "Water": "Giọt nước",
+        "Bell": "Chuông nhẹ",
         "Notes": "Ghi chú",
         "Pin note": "Ghim lên đầu",
         "Unpin": "Bỏ ghim",
@@ -385,7 +456,7 @@ final class Store: ObservableObject {
     ]
     func tr(_ value: String) -> String { language == "vi" ? (Self.vi[value] ?? value) : value }
     func copyTransformed(_ value: String) {
-        let pb = NSPasteboard.general; pb.clearContents(); _ = pb.setString(value, forType: .string); lastChange = pb.changeCount; status = "Copied to clipboard"
+        let pb = NSPasteboard.general; pb.clearContents(); let ok = pb.setString(value, forType: .string); lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok { playCue(.copy) }
     }
     var themeAccent: Color {
         switch accentName {
@@ -461,7 +532,7 @@ final class Store: ObservableObject {
         var c = Clip(items: result, app: front?.localizedName ?? "Unknown", bundle: bundle)
         let fp = c.fingerprint
         if let id = fingerprints[fp], let i = clips.firstIndex(where: { $0.id == id }) { c = clips.remove(at: i); c.date = Date(); c.updated = Date(); c.app = front?.localizedName ?? c.app; c.bundle = bundle }
-        clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save()
+        clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy)
     }
     func prune() { if limit > 0 { var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
     func save() {
@@ -493,17 +564,17 @@ final class Store: ObservableObject {
     func rename(_ id: UUID, _ title: String) { if let i = clips.firstIndex(where: { $0.id == id }) { clips[i].title = title; clips[i].updated = Date(); save() } }
     func delete(_ ids: Set<UUID>) { for c in clips where ids.contains(c.id) { tombstones[c.id] = Date(); fingerprints.removeValue(forKey: c.fingerprint) }; clips.removeAll { ids.contains($0.id) }; queue.removeAll { ids.contains($0) }; save() }
     func addQueue(_ ids: [UUID]) { queue.append(contentsOf: ids); status = "Queue: \(queue.count)" }
-    @discardableResult func copy(_ c: Clip, forcePlain: Bool = false) -> Bool {
+    @discardableResult func copy(_ c: Clip, forcePlain: Bool = false, feedback: Bool = true) -> Bool {
         let pb = NSPasteboard.general; let usePlain = (plain || forcePlain) && !c.text.isEmpty && c.files.isEmpty && c.kind != "Image"
         pb.clearContents(); let ok: Bool
         if usePlain { ok = pb.setString(c.text, forType: .string) } else {
             let objects = c.items.map { p -> NSPasteboardItem in let item = NSPasteboardItem(); for (type, data) in p.formats { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }; return item }
             ok = pb.writeObjects(objects)
         }
-        lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; return ok
+        lastChange = pb.changeCount; status = ok ? "Copied to clipboard" : "Copy failed"; if ok && feedback { playCue(.copy) }; return ok
     }
-    func paste(_ c: Clip, forcePlain: Bool = false) { if copy(c, forcePlain: forcePlain) { controller?.directPaste() } }
-    func next() { while let id = queue.first { if let c = clips.first(where: { $0.id == id }) { if copy(c) { queue.removeFirst(); controller?.directPaste() }; return }; queue.removeFirst() }; status = "Queue is empty" }
+    func paste(_ c: Clip, forcePlain: Bool = false) { if copy(c, forcePlain: forcePlain, feedback: false) { controller?.directPaste() } }
+    func next() { while let id = queue.first { if let c = clips.first(where: { $0.id == id }) { if copy(c, feedback: false) { queue.removeFirst(); controller?.directPaste() }; return }; queue.removeFirst() }; status = "Queue is empty" }
     func exportArchive() { let panel = NSSavePanel(); panel.nameFieldStringValue = "OpenClipboard-backup.json"; panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { try JSONEncoder().encode(Archive(clips: clips, deleted: tombstones)).write(to: url, options: .atomic); status = "Backup exported" } catch { self.error = error.localizedDescription } } }
     func merge(_ a: Archive, favoritesOnly: Bool = false) {
         guard historyReadable else { return }
@@ -631,7 +702,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button { button.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Open Clipboard Pro"); button.image?.isTemplate = true; button.target = self; button.action = #selector(statusClick); button.sendAction(on: [.leftMouseUp, .rightMouseUp]); button.toolTip = "Open Clipboard Pro" }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -641,15 +712,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func show() { let front = NSWorkspace.shared.frontmostApplication; if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }; if window.isMiniaturized { window.deminiaturize(nil) }; NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.orderFrontRegardless() }
     func toggle() { if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() } }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; sender.orderOut(nil); return false }
+    private var pasteMonitor: Any?
+    private var ignoreManualPasteUntil = 0.0
+    func configurePasteMonitor() {
+        if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }
+        guard store.soundEnabled, store.soundPaste else { return }
+        // Passive opt-in shortcut observation; do not retain keys, text or event contents.
+        guard AXIsProcessTrusted() else { store.status = store.language == "vi" ? "Cần quyền Trợ năng để nhận biết phím tắt dán." : "Accessibility permission needed to observe paste shortcuts."; return }
+        pasteMonitor = NSEvent.addGlobalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            guard let self = self, !event.isARepeat, event.keyCode == 9 else { return }
+            let flags = event.modifierFlags.intersection([.command,.control,.option,.shift])
+            guard flags == .command || flags == [.command,.shift],
+                  ProcessInfo.processInfo.systemUptime > self.ignoreManualPasteUntil else { return }
+            self.store.playCue(.paste)
+        }
+    }
     func directPaste() {
-        guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; return }
+        guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); return }
         let front = NSWorkspace.shared.frontmostApplication; let own = ProcessInfo.processInfo.processIdentifier; let target = front?.processIdentifier == own ? previous : front
-        guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; return }
+        guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; store.playCue(.copy); return }
         let expectedClipboard = NSPasteboard.general.changeCount
         window.orderOut(nil); target.activate(options: [.activateIgnoringOtherApps])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-            guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; return }
-            let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); down?.flags = .maskCommand; up?.flags = .maskCommand; down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap); self?.store.status = "Paste sent"
+            guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; self?.store.playCue(.copy); return }
+            let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); guard let down = down, let up = up else { self?.store.playCue(.copy); return }; self?.ignoreManualPasteUntil = ProcessInfo.processInfo.systemUptime + 0.45; down.flags = .maskCommand; up.flags = .maskCommand; down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); self?.store.status = "Paste sent"; self?.store.playCue(.direct)
         }
     }
     func registerKeys() {
@@ -689,7 +775,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
     func handleKey(_ id: UInt32) { if id == 1 { toggle() } else if id == 2 { store.plain.toggle() } else if id == 3 { store.next() } else if (10...29).contains(id) { let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips; let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) } } }
-    func applicationWillTerminate(_ notification: Notification) { store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
+    func applicationWillTerminate(_ notification: Notification) { if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
 struct MainView: View {
@@ -1084,6 +1170,20 @@ struct SettingsView: View {
         TabView {
             Form { Picker(store.tr("Language"), selection: $store.language) { Text("Tiếng Việt").tag("vi"); Text("English").tag("en") }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.language == "vi" ? "Bấm một lần để dán trực tiếp" : "Single click to paste directly", isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Toggle(store.tr("Keep window on top"), isOn: $store.floating); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).tabItem { Label(store.tr("General"), systemImage: "gear") }
             Form { Picker(store.tr("Theme"), selection: $store.theme) { ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"], id: \.self) { Text(store.tr($0)).tag($0) } }; Picker(store.tr("Custom accent"), selection: $store.accentName) { ForEach(["Theme","Purple","Blue","Green","Pink","Orange"], id: \.self) { Text(store.tr($0)).tag($0) } }; Slider(value: $store.fontSize, in: 11...20, step: 1) { Text("Text size: \(Int(store.fontSize))") }; Slider(value: $store.rowSize, in: 52...110, step: 2) { Text(store.tr("Row height")) }; Slider(value: $store.opacity, in: 0.6...1, step: 0.05) { Text(store.tr("Window opacity")) } }.padding(16).tabItem { Label(store.tr("Appearance"), systemImage: "paintpalette") }
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    Toggle(store.tr("Enable sounds"),isOn:$store.soundEnabled)
+                    Picker(store.tr("Sound theme"),selection:$store.soundTheme) { ForEach(ClipboardSound.themes,id:\.self) { Text(store.tr($0)).tag($0) } }
+                    Slider(value:$store.soundVolume,in:0...1,step:0.05) { Text(store.tr("Sound volume")+" \(Int(store.soundVolume*100))%") }
+                    Divider()
+                    HStack { Toggle(store.tr("Copy sound"),isOn:$store.soundCopy); Spacer(); Button(store.tr("Listen")) { store.playCue(.copy,preview:true) } }
+                    HStack { Toggle(store.tr("Paste shortcut sound"),isOn:$store.soundPaste); Spacer(); Button(store.tr("Listen")) { store.playCue(.paste,preview:true) } }
+                    HStack { Toggle(store.tr("Direct paste sound"),isOn:$store.soundDirect); Spacer(); Button(store.tr("Listen")) { store.playCue(.direct,preview:true) } }
+                    Text(store.language == "vi" ? "Âm dán thường nhận biết Cmd+V/Cmd+Shift+V bên ngoài app, không xác nhận nội dung đã dán. Cần quyền Trợ năng và có thể cần Giám sát đầu vào; không lưu phím hay văn bản. Âm tự tổng hợp, không tải mạng." : "Manual paste cue observes Cmd+V/Cmd+Shift+V outside the app, not paste completion. Accessibility and possibly Input Monitoring are required; no keys or text are stored. Original offline synthesized sounds.").font(.caption).foregroundStyle(.secondary)
+                    Button(store.tr("Open Accessibility settings")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
+                    Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
+            }.tabItem { Label(store.tr("Sounds"),systemImage:"speaker.wave.2") }
             ShortcutSettings(store: store).padding(16).tabItem { Label(store.tr("Shortcuts"), systemImage: "keyboard") }
             ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Privacy"), systemImage: "lock.shield") }
             ScrollView { VStack(alignment: .leading, spacing: 12) { Text(store.language == "vi" ? "Trao đổi mã hóa Mac / Windows" : "Encrypted Mac / Windows exchange").font(.headline); Text(store.language == "vi" ? "Chỉ văn bản yêu thích. Chọn cùng khóa riêng trên hai máy; không đặt khóa trong thư mục chia sẻ. Chọn tệp trên LAN hoặc cloud; chưa tự đồng bộ." : "Favorite plain text only. Use the same private key on both devices; keep it outside the shared folder. Choose a LAN or cloud file; no automatic sync yet.").font(.caption); HStack { Button(store.language == "vi" ? "Tạo khóa" : "Create key") { store.portableKey() }; Button(store.language == "vi" ? "Gửi văn bản" : "Send text") { store.portableExchange(exporting:true) }; Button(store.language == "vi" ? "Nhận văn bản" : "Receive text") { store.portableExchange(exporting:false) } }; Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.tabItem { Label(store.tr("Data"), systemImage: "externaldrive") }
@@ -1129,7 +1229,16 @@ func runStorageSelfTest() throws {
     broken.flush()
     let remaining = try Data(contentsOf: corrupt)
     try verify(remaining == bytes, "corrupt history preserved")
-    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection")
+    for theme in 0..<5 {
+        for cue in ClipboardCue.allCases {
+            let wav = ClipboardSound.wave(theme:theme,cue:cue,volume:0.35)
+            try verify(wav.count > 44 && String(data:wav.prefix(4),encoding:.ascii) == "RIFF", "sound wave header")
+            try verify(NSSound(data:wav) != nil, "sound decode")
+            let silent = ClipboardSound.wave(theme:theme,cue:cue,volume:0)
+            try verify(silent.dropFirst(44).allSatisfy { $0 == 0 }, "sound mute")
+        }
+    }
+    print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 15 synthesized sound cues")
 }
 if CommandLine.arguments.contains("--self-test") {
     do { try runStorageSelfTest(); exit(0) }
