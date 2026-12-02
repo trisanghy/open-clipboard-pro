@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           tag=v0.2.7-rc.1
           if gh release view "$tag" >/dev/null 2>&1; then echo 'Candidate already exists; never overwrite.'; exit 0; fi
-          git fetch origin main preview-builds windows-preview-builds
+          git fetch origin +refs/heads/main:refs/remotes/origin/main +refs/heads/preview-builds:refs/remotes/origin/preview-builds +refs/heads/windows-preview-builds:refs/remotes/origin/windows-preview-builds
           mac=$(git rev-parse origin/preview-builds)
           win=$(git rev-parse origin/windows-preview-builds)
           mkdir -p release
@@ -55,3 +55,21 @@ jobs:
           cp docs/RELEASE-0.2.7.md /tmp/release.md
           printf '\nBuild source: %s\n' "$sha" >> /tmp/release.md
           gh release create "$tag" release/* --target "$sha" --prerelease --title "Open Clipboard Pro v0.2.7 RC 1" --notes-file /tmp/release.md
+          # Refresh all README screenshot references with immutable commits from this candidate.
+          if [[ "$(git rev-parse HEAD)" == "$sha" ]]; then
+            python3 - "$mac" "$win" "$sha" <<'PY'
+          import pathlib,sys
+          mac,win,sha=sys.argv[1:]
+          for path in pathlib.Path('.').glob('README*.md'):
+              s=path.read_text()
+              s=s.replace('677826cc3765e432fcd349f8d731e0592f05e3b1',mac).replace('854f201bbbd0dfa7bb40e087e726f48e62fd1f2f',win).replace('ffcb877',sha[:7])
+              path.write_text(s)
+          PY
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add README*.md
+            if ! git diff --cached --quiet; then
+              git commit -m "Refresh README screenshots for v0.2.7 RC 1"
+              git push origin HEAD:main || echo 'README update skipped because main changed; release assets remain available.'
+            fi
+          fi

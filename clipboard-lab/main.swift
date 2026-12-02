@@ -1986,6 +1986,9 @@ func runStorageSelfTest() throws {
     try verify((try? PortableSync.open(tampered,key:testKey)) == nil, "portable tamper rejection")
     let store = Store(directory: root)
     defer { store.timer?.invalidate(); store.syncTimer?.invalidate() }
+    let originalLanguage=store.language
+    for (code,_) in Store.localeNames {store.language=code;try verify(!store.tr("Copy").isEmpty && (code=="en" || store.tr("Copy") != "Copy"),"localized core copy "+code)}
+    store.language=originalLanguage
     let a = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("hello tiếng Việt".utf8)])], app: "CI", bundle: "test")
     let b = Clip(items: [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data("second".utf8)])], app: "CI", bundle: "test")
     try verify(BatchClipboard.compose([a,b])?.formats[NSPasteboard.PasteboardType.string.rawValue] == Data("hello tiếng Việt\nsecond".utf8),"batch text order")
