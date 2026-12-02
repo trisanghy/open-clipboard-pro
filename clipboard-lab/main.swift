@@ -1040,22 +1040,23 @@ final class Store: ObservableObject {
             alert.addButton(withTitle:local("Tiếp tục","Continue"));alert.addButton(withTitle:local("Hủy","Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else{return false}
         }
-        // Word's bulk RTF import may silently omit images; send native images
-        // separately from text for direct paste, including Select All.
-        if direct,items.contains(where:{$0.files.isEmpty && $0.kind=="Image"}),
-           let controller=controller, let target=controller.pasteDestination(),
-           target.bundleIdentifier?.lowercased()=="com.microsoft.word" {
+        // Do not fall back to a giant rich document when the target is WPS,
+        // Word, Pages or any other editor with a different bundle identifier.
+        let hasPictures=items.contains(where:{$0.files.isEmpty && $0.kind=="Image"})
+        if direct && hasPictures {
+            guard let controller=controller,let target=controller.pasteDestination() else{
+                error=local("Hãy mở tài liệu đích, gọi Clipboard bằng phím tắt rồi bấm Dán tất cả.","Open the destination document, summon Clipboard, then choose Paste all.")
+                return false
+            }
             guard let steps=BatchClipboard.nativeSteps(items,failure:{vi,en in self.error=self.local(vi,en)}) else{return false}
             return controller.pasteNativeBatch(steps,to:target)
         }
         guard let payload=BatchClipboard.compose(items,failure:{vi,en in self.error=self.local(vi,en)}) else{return false}
         let item=NSPasteboardItem()
         let rtfType=NSPasteboard.PasteboardType.rtf.rawValue
-        let wordTarget=direct && controller?.pasteDestination()?.bundleIdentifier?.lowercased()=="com.microsoft.word"
-        // Word receives standard RTF only for mixed batches, preventing selection
-        // of a plain-text fallback or unsupported HTML data URL representation.
-        let types=wordTarget && payload.formats[rtfType] != nil ? [rtfType] :
-            [rtfType,NSPasteboard.PasteboardType.rtfd.rawValue,NSPasteboard.PasteboardType.html.rawValue,NSPasteboard.PasteboardType.string.rawValue].filter{payload.formats[$0] != nil}
+        // Manual copy of mixed data must not silently advertise a text-only fallback.
+        let supported=[rtfType,NSPasteboard.PasteboardType.rtfd.rawValue,NSPasteboard.PasteboardType.html.rawValue,NSPasteboard.PasteboardType.string.rawValue]
+        let types=supported.filter{payload.formats[$0] != nil && (!hasPictures || $0 != NSPasteboard.PasteboardType.string.rawValue)}
         for type in types {guard let bytes=payload.formats[type],item.setData(bytes,forType:NSPasteboard.PasteboardType(type)) else{error=local("Không ghi được dữ liệu dán.","Could not write paste data.");return false}}
         let pb=NSPasteboard.general;pb.clearContents()
         let ok=pb.writeObjects([item]);lastChange=pb.changeCount
@@ -1424,6 +1425,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return front?.processIdentifier==ProcessInfo.processInfo.processIdentifier ? previous : front
     }
     private var nativeBatchRunning=false
+    private var nativeBatchLog:[String]=[]
+    private func batchTrace(_ line:String) {
+        nativeBatchLog.append(line)
+        let dir=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs",isDirectory:true)
+        try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let url=dir.appendingPathComponent("OpenClipboardPro-batch.log")
+        try? Data(nativeBatchLog.joined(separator:"\n").utf8).write(to:url,options:.atomic)
+        try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+    }
     private func focusedWindow(_ target:NSRunningApplication)->CFTypeRef? {
         var value:CFTypeRef?
         let app=AXUIElementCreateApplication(target.processIdentifier)
@@ -1431,7 +1441,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return value
     }
     private func stopNativeBatch(_ message:String) {
-        nativeBatchRunning=false;store.status=message
+        nativeBatchRunning=false;store.status=message;batchTrace("END "+message)
     }
     @discardableResult func pasteNativeBatch(_ steps:[BatchClipboard.NativeStep],to target:NSRunningApplication)->Bool {
         guard !nativeBatchRunning else{store.error=store.local("Đang dán nhóm trước.","A batch is already being pasted.");return false}
@@ -1442,9 +1452,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard !steps.isEmpty,!target.isTerminated else{return false}
         nativeBatchRunning=true
+        nativeBatchLog=[]
+        let pictures=steps.reduce(0){ count,step in if case .picture = step {return count+1};return count }
+        batchTrace("build="+BuildInfo.label+" target="+(target.bundleIdentifier ?? "unknown")+" steps=\(steps.count) images=\(pictures)")
         let expected=NSPasteboard.general.changeCount
         window.orderOut(nil);target.activate(options:[.activateIgnoringOtherApps])
-        store.status=store.local("Đang dán ảnh và chữ vào Word…","Pasting images and text into Word…")
+        store.status=store.local("Đang dán ảnh và chữ…","Pasting images and text…")
         DispatchQueue.main.asyncAfter(deadline:.now()+0.45){[weak self] in
             guard let self=self else{return}
             self.sendNativeStep(steps,index:0,target:target,targetWindow:self.focusedWindow(target),expected:expected)
@@ -1463,24 +1476,28 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         guard index<steps.count else{
-            stopNativeBatch(store.local("Đã gửi toàn bộ ảnh và chữ đến Word.","All image and text paste events sent to Word."));store.playCue(.direct);return
+            stopNativeBatch(store.local("Đã gửi toàn bộ ảnh và chữ.","All image and text paste events sent."));store.playCue(.direct);return
         }
         let item=NSPasteboardItem()
         var delay=0.7
+        var detail=""
         switch steps[index] {
         case .text(let value):
             guard item.setString(value,forType:.string) else{stopNativeBatch("Clipboard write failed");return}
-            delay=min(3.0,0.7+Double(value.utf8.count)/500_000)
+            detail="text bytes=\(value.utf8.count)"
+            delay=min(4.0,1.0+Double(value.utf8.count)/400_000)
         case .picture(let bytes,let type):
             guard let image=NSImage(data:bytes),item.setData(bytes,forType:type) else{stopNativeBatch("Image clipboard write failed");return}
             // Native TIFF is a widely accepted Mac Word image clipboard representation.
             if type != .tiff,let tiff=image.tiffRepresentation { _=item.setData(tiff,forType:.tiff) }
-            delay=min(8.0,1.5+Double(bytes.count)/1_500_000)
+            detail="image bytes=\(bytes.count) type=\(type.rawValue)"
+            delay=min(12.0,2.0+Double(bytes.count)/1_000_000)
         }
         pb.clearContents()
         guard pb.writeObjects([item]) else{store.lastChange=pb.changeCount;stopNativeBatch("Clipboard write failed");return}
         store.lastChange=pb.changeCount
         let nextExpected=pb.changeCount
+        batchTrace("step \(index+1)/\(steps.count) "+detail+" types="+(pb.types ?? []).map(\.rawValue).joined(separator:","))
         let source=CGEventSource(stateID:.hidSystemState)
         guard let down=CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:true),
               let up=CGEvent(keyboardEventSource:source,virtualKey:CGKeyCode(kVK_ANSI_V),keyDown:false) else{stopNativeBatch("Paste event unavailable");return}
