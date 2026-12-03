@@ -1,6 +1,6 @@
 # Cross-platform clipboard sync / Đồng bộ clipboard đa nền tảng
 
-Open Clipboard Pro uses a direct, encrypted, two-way connection between two trusted computers on the same private IPv4 Wi-Fi or wired LAN. The current implementation is experimental, not a production security guarantee.
+Open Clipboard Pro lets two trusted computers share new clipboard content directly over a private IPv4 Wi-Fi or wired network. The connection is encrypted and works in both directions. This implementation is still experimental and should not be treated as a guarantee of production-grade security.
 
 ![Connection overview](assets/clipboard-sync.svg)
 
@@ -16,7 +16,7 @@ Open Clipboard Pro uses a direct, encrypted, two-way connection between two trus
 
 Either OS can initiate pairing. The host must explicitly approve. Pairing is limited to 120 seconds and a bounded number of attempts (three in the initial pairing window). Do not accept unexpected requests. The link reconnects automatically when both apps are running on the same reachable private network. The settings panel does not need to remain open.
 
-**Tiếng Việt:** Mở app hai máy trong cùng LAN, một máy cho phép ghép đôi, máy kia quét hoặc nhập IP nội bộ rồi nhập mã 6 số và xác nhận máy chủ. Khi kết nối, copy văn bản/ảnh/tệp nhỏ trên máy này và dán trên máy kia. Ngưỡng tự gửi mặc định 5 MiB, nhập số bất kỳ hoặc 0 để bỏ ngưỡng rồi bấm Lưu. Giới hạn kỹ thuật phụ thuộc RAM và máy đối diện; cập nhật cả hai máy. Không cần mở Cài đặt liên tục. Chọn Quên thiết bị ở cả hai máy nếu muốn hủy ghép đôi.
+**Tiếng Việt:** Hãy kết nối hai máy vào cùng mạng nội bộ và mở Open Clipboard Pro trên cả hai. Trên một máy, bật Cho phép ghép đôi; trên máy còn lại, quét thiết bị hoặc nhập địa chỉ IP nội bộ, nhập mã 6 số rồi xác nhận yêu cầu trên máy đầu tiên. Sau khi kết nối, bạn có thể sao chép văn bản, ảnh hoặc tệp nhỏ trên máy này và dán trên máy kia. Ngưỡng tự gửi mặc định là 5 MiB; bạn có thể nhập số nguyên không âm hoặc nhập 0 để bỏ ngưỡng tự đặt, rồi bấm Lưu. Giới hạn kỹ thuật vẫn phụ thuộc RAM và máy đối diện, vì vậy hãy cập nhật ứng dụng trên cả hai máy. Bạn không cần giữ cửa sổ Cài đặt mở. Khi muốn ngừng đồng bộ, chọn Quên thiết bị trên cả hai máy.
 
 ## What is transferred
 
