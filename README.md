@@ -6,9 +6,9 @@
 
 [**🇻🇳 Tiếng Việt**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.md) · [**🇬🇧 English**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.en.md) · [**🇨🇳 简体中文**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.zh-CN.md) · [**🇯🇵 日本語**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ja.md) · [**🇰🇷 한국어**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ko.md) · [**🇷🇺 Русский**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ru.md) · [**🇪🇸 Español**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.es.md) · [**🇫🇷 Français**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.fr.md)
 
-## Cài/cập nhật bằng một lệnh
+## Cài đặt hoặc cập nhật bằng một lệnh
 
-Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công cụ. Tải Stable mới nhất, xác minh checksum, cài trực tiếp, tạo shortcut Desktop và mở app. macOS mở cài đặt quyền; người dùng xác nhận quyền cần thiết.
+Trước khi cập nhật, hãy thoát ứng dụng. Lệnh dưới đây tự tải bản Stable mới nhất, kiểm tra mã SHA-256 rồi cài và mở ứng dụng. Bạn không cần cài thêm công cụ. Trên macOS, hãy xác nhận các quyền mà ứng dụng yêu cầu.
 
 **macOS — Terminal**
 
@@ -25,17 +25,17 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
 
 
-**Sao chép trên Mac. Dán ngay trên Windows. Và ngược lại.**
+**Sao chép trên Mac, dán trên Windows — và ngược lại.**
 
 
 [![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
 
-Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định dạng để sử dụng lại nhanh chóng. macOS dùng Swift/AppKit/SwiftUI, Windows dùng C++/Win32; không cần Electron hay .NET.
+Lưu văn bản, hình ảnh, đường dẫn tệp và nội dung có định dạng để tìm lại khi cần. Ứng dụng dùng Swift, AppKit và SwiftUI trên macOS, cùng C++ và Win32 trên Windows. Không cần cài Electron hay .NET.
 
 
 ## Một clipboard chung cho macOS và Windows
 
-Open Clipboard Pro kết hợp lịch sử clipboard thông minh với đồng bộ qua mạng nội bộ trong một ứng dụng native mã nguồn mở. Copy đường dẫn trên Mac rồi dán trên PC; chụp ảnh màn hình Windows và lấy lại trên Mac; chuyển tệp nhỏ mà không cần gửi qua Zalo, email hay dịch vụ lưu trữ đám mây.
+Open Clipboard Pro lưu lịch sử sao chép và đồng bộ nội dung giữa các máy trong cùng mạng nội bộ. Bạn có thể sao chép đường dẫn trên Mac rồi dán trên Windows, hoặc gửi ảnh chụp từ Windows sang Mac mà không phải tải lên dịch vụ đám mây.
 
 <p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
