@@ -6,9 +6,9 @@
 
 [**🇻🇳 Tiếng Việt**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.md) · [**🇬🇧 English**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.en.md) · [**🇨🇳 简体中文**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.zh-CN.md) · [**🇯🇵 日本語**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ja.md) · [**🇰🇷 한국어**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ko.md) · [**🇷🇺 Русский**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ru.md) · [**🇪🇸 Español**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.es.md) · [**🇫🇷 Français**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.fr.md)
 
-## Install/update with one command
+## Install or update with one command
 
-Quit the app before updating. No extra tools. Download and verify the latest Stable, install, create a desktop shortcut and launch. Approve required macOS permissions manually.
+Close the app before updating. The commands below download and verify the latest Stable release, install the app, create a desktop shortcut and open it. No additional tools are needed. On macOS, approve the required permissions yourself.
 
 **macOS — Terminal**
 
@@ -30,12 +30,12 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 [![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
 
-Keep reusable text, images, file references and rich clipboard content at your fingertips. Native Swift/AppKit/SwiftUI on macOS and C++/Win32 on Windows; no Electron or .NET runtime.
+Find text, images, file references and formatted content you copied earlier, even after your clipboard has changed. The macOS app uses Swift, AppKit and SwiftUI; the Windows app uses C++ and Win32. Neither requires Electron or .NET.
 
 
 ## One clipboard across macOS and Windows
 
-Open Clipboard Pro brings clipboard history and local-network synchronization into one lightweight, open-source native app. Copy a link on your Mac, paste it on your PC; take a screenshot on Windows, retrieve it on your Mac. No need to send yourself a message or upload a small file to a cloud service.
+Need to paste something on your PC that you just copied on your Mac? Or use a Windows screenshot on your Mac? Open Clipboard Pro keeps your clipboard history and synchronizes new content across your local network, so you can move text, images and small files without messaging yourself or uploading them to the cloud. The app is native and open source.
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
