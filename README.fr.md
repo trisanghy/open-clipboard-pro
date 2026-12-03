@@ -35,7 +35,7 @@ Conservez et réutilisez textes, images, références de fichiers et contenus en
 
 ## Un presse-papiers pour macOS et Windows
 
-Historique natif et synchronisation locale dans une seule application. Copiez un lien sur Mac et utilisez-le sur PC, récupérez des captures ou de petits fichiers Windows sur Mac, sans cloud ni message à vous-même.
+Vous souhaitez coller sur votre PC un lien que vous venez de copier sur votre Mac ? Ou récupérer sur votre Mac une capture d'écran prise sous Windows ? Open Clipboard Pro conserve votre historique et synchronise les nouveaux contenus via le réseau local. Vous pouvez ainsi transférer du texte, des images et de petits fichiers sans passer par le cloud ni vous envoyer de message.
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
