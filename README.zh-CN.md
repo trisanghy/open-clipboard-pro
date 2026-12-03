@@ -35,7 +35,7 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 ## 一个剪贴板，连接 macOS 与 Windows
 
-Open Clipboard Pro 将原生剪贴板历史与局域网同步结合。Mac 上复制链接、Windows 上使用；Windows 上复制截图或小文件、Mac 上接收，无需云盘或给自己发送消息。
+刚在 Mac 上复制的链接，想在 Windows 上直接粘贴？或者想把 Windows 上的截图放到 Mac 上使用？Open Clipboard Pro 会保存剪贴板历史，并通过局域网同步新内容。传输文本、图片和小文件时，不必再借助网盘或给自己发消息。
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
