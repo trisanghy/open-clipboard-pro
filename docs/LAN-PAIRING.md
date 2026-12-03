@@ -1,6 +1,6 @@
 # Cross-platform clipboard sync / Đồng bộ clipboard đa nền tảng
 
-Open Clipboard Pro lets two trusted computers share new clipboard content directly over a private IPv4 Wi-Fi or wired network. The connection is encrypted and works in both directions. This implementation is still experimental and should not be treated as a guarantee of production-grade security.
+With Open Clipboard Pro, you can copy something on one computer and paste it on the other. New clipboard content travels directly between two trusted computers over a private IPv4 Wi-Fi or wired network, with encryption in both directions. The synchronization protocol is still experimental and has not been independently audited.
 
 ![Connection overview](assets/clipboard-sync.svg)
 
@@ -14,7 +14,7 @@ Open Clipboard Pro lets two trusted computers share new clipboard content direct
 | Confirm | Enter the displayed six-digit code and approve on host | Same |
 | Normal use | Copy new content; check Sync | Copy new content; check Sync |
 
-Either OS can initiate pairing. The host must explicitly approve. Pairing is limited to 120 seconds and a bounded number of attempts (three in the initial pairing window). Do not accept unexpected requests. The link reconnects automatically when both apps are running on the same reachable private network. The settings panel does not need to remain open.
+You can start pairing from either a Mac or a Windows PC. The computer displaying the code must approve the request. You have two minutes and up to three attempts during the initial pairing window. Only accept requests you recognize. Once paired, the computers reconnect automatically when both apps are running on the same reachable private network. You can close Settings after pairing.
 
 **Tiếng Việt:** Hãy kết nối hai máy vào cùng mạng nội bộ và mở Open Clipboard Pro trên cả hai. Trên một máy, bật Cho phép ghép đôi; trên máy còn lại, quét thiết bị hoặc nhập địa chỉ IP nội bộ, nhập mã 6 số rồi xác nhận yêu cầu trên máy đầu tiên. Sau khi kết nối, bạn có thể sao chép văn bản, ảnh hoặc tệp nhỏ trên máy này và dán trên máy kia. Ngưỡng tự gửi mặc định là 5 MiB; bạn có thể nhập số nguyên không âm hoặc nhập 0 để bỏ ngưỡng tự đặt, rồi bấm Lưu. Giới hạn kỹ thuật vẫn phụ thuộc RAM và máy đối diện, vì vậy hãy cập nhật ứng dụng trên cả hai máy. Bạn không cần giữ cửa sổ Cài đặt mở. Khi muốn ngừng đồng bộ, chọn Quên thiết bị trên cả hai máy.
 
