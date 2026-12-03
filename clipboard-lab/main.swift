@@ -976,7 +976,10 @@ final class Store: ObservableObject {
         guard let bytes=storageBytes else{return "—"}
         let f=ByteCountFormatter();f.countStyle = .file;f.allowedUnits=[.useKB,.useMB,.useGB,.useTB];return f.string(fromByteCount:bytes)
     }
-    func startStorageUsage(){refreshStorageUsage();storageTimer?.invalidate();storageTimer=Timer.scheduledTimer(withTimeInterval:3,repeats:true){[weak self]_ in self?.refreshStorageUsage()}}
+    func startStorageUsage(){refreshStorageUsage();storageTimer?.invalidate();storageTimer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in
+        guard let self=self,self.controller?.window?.isVisible == true else{return}
+        self.refreshStorageUsage()
+    };storageTimer?.tolerance=3}
     let dir: URL
     private var historyReadable = true
     var archiveURL: URL { dir.appendingPathComponent("history.json") }
@@ -1300,9 +1303,56 @@ final class Store: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
     func chooseSync() { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true; panel.prompt = "Choose sync folder"; if panel.runModal() == .OK, let url = panel.url { syncPath = url.path; sync() } }
+    private let syncIO = DispatchQueue(label: "openclipboard.sync", qos: .utility)
+    private var syncInFlight = false
     func sync() {
-        guard historyReadable, !syncPath.isEmpty else { return }; let folder = URL(fileURLWithPath: syncPath); let url = folder.appendingPathComponent(syncAll ? "OpenClipboard-history-sync.json" : "OpenClipboard-favorites-sync.json")
-        do { if FileManager.default.fileExists(atPath: url.path) { merge(try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url)), favoritesOnly: !syncAll) }; let a = Archive(clips: syncAll ? clips : clips.filter(\.favorite), deleted: tombstones); let data = try JSONEncoder().encode(a); if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }; status = "Synced \(Date().formatted(date: .omitted, time: .shortened))" } catch { status = "Sync failed: \(error.localizedDescription)" }
+        guard historyReadable, !syncPath.isEmpty, !syncInFlight else { return }
+        syncInFlight = true
+        let path = syncPath, all = syncAll, revision = historyRevision
+        let url = URL(fileURLWithPath: path).appendingPathComponent(all ? "OpenClipboard-history-sync.json" : "OpenClipboard-favorites-sync.json")
+        let local = Archive(clips: all ? clips : clips.filter(\.favorite), deleted: tombstones)
+        syncIO.async { [weak self] in
+            do {
+                let existing = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+                let incoming = try existing.map { try JSONDecoder().decode(Archive.self, from: $0) }
+                // Do not re-merge and re-hash a large archive when its logical contents are unchanged.
+                let needsMerge = incoming.map { $0.clips != local.clips || $0.deleted != local.deleted } ?? false
+                DispatchQueue.main.async { [weak self] in
+                    guard let self=self else{return}
+                    guard self.syncPath == path, self.syncAll == all, self.historyRevision == revision else {
+                        self.syncInFlight=false;return
+                    }
+                    if needsMerge,let archive=incoming { self.merge(archive,favoritesOnly: !all) }
+                    let snapshot=Archive(clips: all ? self.clips : self.clips.filter(\.favorite), deleted:self.tombstones)
+                    self.syncIO.async { [weak self] in
+                        let outcome: String
+                        do {
+                            let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+                            let data=try encoder.encode(snapshot)
+                            // Do not overwrite a remote archive that changed since our read.
+                            let current=FileManager.default.fileExists(atPath:url.path) ? try Data(contentsOf:url) : nil
+                            if current != existing { outcome="Sync changed remotely; will retry" }
+                            else {
+                                if current != data {try data.write(to:url,options:.atomic)}
+                                outcome="Synced"
+                            }
+                        } catch {outcome="Sync failed: "+error.localizedDescription}
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self=self else{return}
+                            self.syncInFlight=false
+                            if self.syncPath == path && self.syncAll == all {self.status=outcome}
+                        }
+                    }
+                }
+            } catch {
+                let message=error.localizedDescription
+                DispatchQueue.main.async { [weak self] in
+                    guard let self=self else{return}
+                    self.syncInFlight=false
+                    if self.syncPath == path && self.syncAll == all {self.status="Sync failed: "+message}
+                }
+            }
+        }
     }
 }
 
@@ -1325,14 +1375,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settingsWindow: NSWindow?
     // Move the utility window to the active Space instead of activating its previous Space.
     static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    private func revealOnActiveSpace(_ panel: NSWindow) {
-        panel.collectionBehavior = Self.clipboardSpaceBehavior
-        if panel.isVisible && !panel.isOnActiveSpace { panel.orderOut(nil) }
+    static func hasUsableScreenArea(_ frame: NSRect, screens: [NSRect]) -> Bool {
+        screens.contains { screen in
+            let overlap = frame.intersection(screen)
+            return !overlap.isNull && overlap.width >= 100 && overlap.height >= 60
+        }
+    }
+    private func revealOnActiveSpace(_ panel: NSWindow, moveToActiveSpace: Bool = true) {
+        if moveToActiveSpace && panel.collectionBehavior != Self.clipboardSpaceBehavior {
+            panel.collectionBehavior = Self.clipboardSpaceBehavior
+        }
+        if moveToActiveSpace && panel.isVisible && !panel.isOnActiveSpace { panel.orderOut(nil) }
         if panel.isMiniaturized { panel.deminiaturize(nil) }
-        // Order the requested window first, so app activation does not select a window on an old desktop.
+        if !Self.hasUsableScreenArea(panel.frame, screens: NSScreen.screens.map(\.visibleFrame)) {
+            panel.center()
+        }
+        panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
-        panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        if let sheet = panel.attachedSheet {
+            sheet.orderFrontRegardless()
+            sheet.makeKey()
+        }
     }
     @objc func showSettings() {
         if let panel = settingsWindow {
@@ -1344,7 +1409,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.settingsWindow?.performClose(nil) }))
         panel.contentMinSize = NSSize(width: 440, height: 300)
-        panel.level = store.floating ? .floating : .normal
+        panel.level = store.floating ? .modalPanel : .normal
         panel.collectionBehavior = Self.clipboardSpaceBehavior
         panel.setFrameAutosaveName("OpenClipboardResizableSettings")
         if !panel.setFrameUsingName("OpenClipboardResizableSettings") { panel.center() }
@@ -1360,7 +1425,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func updateFloatingLevel() {
         window?.level = store.floating ? .floating : .normal
-        settingsWindow?.level = store.floating ? .floating : .normal
+        settingsWindow?.level = store.floating ? .modalPanel : .normal
     }
     var statusItem: NSStatusItem!
     func updateMenuBarVisibility() {
@@ -1392,7 +1457,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         panel.level = note.floating ? .floating : .normal
         if !note.visible { store.editNote(id) { $0.visible = true } }
-        if activate { NSApp.activate(ignoringOtherApps:true); panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
+        if activate { revealOnActiveSpace(panel, moveToActiveSpace: false) } else { panel.orderFrontRegardless() }
     }
     func hideNote(_ id: UUID) { noteWindows[id]?.orderOut(nil); store.editNote(id) { $0.visible = false } }
     func deleteNote(_ id: UUID) { if let panel = noteWindows.removeValue(forKey:id) { panel.delegate = nil; panel.close() }; store.notes.removeAll { $0.id == id }; store.saveNotes() }
@@ -1436,6 +1501,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }
         revealOnActiveSpace(window)
+        store.refreshStorageUsage()
+        // A sheet must be reachable even when the app was hidden or the display changed.
+        if let panel = settingsWindow, panel.isVisible && panel.attachedSheet != nil {
+            revealOnActiveSpace(panel)
+        }
     }
     func toggle() {
         if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { window.orderOut(nil) }
@@ -2825,6 +2895,10 @@ func runStorageSelfTest() throws {
     let pinned=OCPUpdater.previewChoice(updatePreview,revision:String(repeating:"c",count:40))
     try verify(pinned?.build=="60" && pinned?.url.absoluteString.contains(String(repeating:"c",count:40))==true, "updater immutable preview selection")
     try verify(OCPUpdater.previewChoice(updatePreview,revision:"preview-builds")==nil, "updater refuses mutable preview reference")
+    let screen=NSRect(x:0,y:0,width:1440,height:900)
+    try verify(Controller.hasUsableScreenArea(NSRect(x:50,y:50,width:560,height:460),screens:[screen]), "visible utility window")
+    try verify(!Controller.hasUsableScreenArea(NSRect(x:2000,y:50,width:560,height:460),screens:[screen]), "recover offscreen utility window")
+    try verify(!Controller.hasUsableScreenArea(NSRect(x:1420,y:50,width:560,height:460),screens:[screen]), "recover barely visible utility window")
     try verify(Controller.startsHidden(arguments: [], loginEvent: true, hasLaunchEvent: true, loginEnabled: true), "login starts hidden")
     try verify(Controller.startsHidden(arguments: [], loginEvent: false, hasLaunchEvent: false, loginEnabled: true), "eventless login starts hidden")
     try verify(!Controller.startsHidden(arguments: [], loginEvent: false, hasLaunchEvent: true, loginEnabled: true), "manual launch with login enabled shows window")
