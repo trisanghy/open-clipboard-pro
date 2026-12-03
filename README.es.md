@@ -35,7 +35,7 @@ Guarda y reutiliza texto, imágenes, referencias a archivos y contenido enriquec
 
 ## Un portapapeles para macOS y Windows
 
-Historial nativo y sincronización local en una sola aplicación. Copia enlaces en Mac y úsalos en el PC; recibe capturas o archivos pequeños de Windows en Mac, sin subirlos a la nube ni enviarte mensajes.
+¿Quieres pegar en tu PC un enlace que acabas de copiar en el Mac? ¿O utilizar en el Mac una captura de pantalla de Windows? Open Clipboard Pro guarda el historial del portapapeles y sincroniza el contenido nuevo por la red local. Puedes compartir texto, imágenes y archivos pequeños sin subirlos a la nube ni enviarte mensajes.
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
