@@ -1,6 +1,6 @@
 # Cross-platform feature parity / Đồng bộ Mac – Windows
 
-Rule: implement changes on both platforms, or document a temporary exception. No stable release while any required feature is missing or unverified.
+This page tracks which features are available on macOS and Windows, and which ones still need work. Changes should reach both platforms, with temporary exceptions clearly documented. A Stable release requires the necessary features to be implemented and verified.
 
 | Feature | macOS | Windows |
 |---|---|---|
@@ -17,7 +17,7 @@ Rule: implement changes on both platforms, or document a temporary exception. No
 | Privacy exclusions, history limits, startup | Implemented | Partial |
 | Native interactive smoke verification | Pending | Pending |
 
-Implemented means source present, not all behavior tested. Update this matrix with evidence for each release.
+In this table, “Implemented” means the feature exists in the source code. It does not mean that every behavior has been tested. The table should be updated with verification results for each release.
 
 ## Verified baseline (22b7fc4)
 
