@@ -35,7 +35,7 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 ## macOS와 Windows를 연결하는 클립보드
 
-네이티브 기록 관리와 LAN 동기화를 한 앱에서 제공합니다. Mac에서 복사한 링크를 PC에서 사용하고 Windows의 스크린샷이나 작은 파일을 Mac에서 받으세요. 클라우드나 자기 자신에게 메시지를 보낼 필요가 없습니다.
+Mac에서 복사한 링크를 Windows PC에 붙여 넣고 싶으신가요? Windows에서 찍은 스크린샷을 Mac에서 쓸 때도 마찬가지입니다. Open Clipboard Pro는 복사 기록을 저장하고 로컬 네트워크로 새 내용을 동기화합니다. 텍스트, 이미지, 작은 파일을 옮길 때 클라우드에 올리거나 자신에게 메시지를 보낼 필요가 없습니다.
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
