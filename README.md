@@ -30,20 +30,20 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 [![macOS CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-lab.yml) [![Windows CI](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml/badge.svg)](https://github.com/trisanghy/open-clipboard-pro/actions/workflows/clipboard-windows.yml) [![License MIT](https://img.shields.io/badge/license-MIT-purple)](LICENSE)
 
-Lưu lại văn bản, hình ảnh, đường dẫn tệp và nội dung định dạng để sử dụng lại nhanh chóng. macOS dùng Swift/AppKit/SwiftUI, Windows dùng C++/Win32; không cần Electron hay .NET.
+Open Clipboard Pro giúp bạn tìm lại những đoạn văn bản, hình ảnh, đường dẫn tệp và nội dung có định dạng đã sao chép, ngay cả khi clipboard hiện tại đã thay đổi. Ứng dụng được viết riêng cho macOS bằng Swift/AppKit/SwiftUI và cho Windows bằng C++/Win32, không cần Electron hay .NET.
 
 
 ## Một clipboard chung cho macOS và Windows
 
-Open Clipboard Pro kết hợp lịch sử clipboard thông minh với đồng bộ qua mạng nội bộ trong một ứng dụng native mã nguồn mở. Copy đường dẫn trên Mac rồi dán trên PC; chụp ảnh màn hình Windows và lấy lại trên Mac; chuyển tệp nhỏ mà không cần gửi qua Zalo, email hay dịch vụ lưu trữ đám mây.
+Bạn đang làm việc trên Mac nhưng cần chuyển một đoạn văn bản sang PC? Hay vừa chụp ảnh màn hình trên Windows và muốn dùng ảnh đó trên Mac? Open Clipboard Pro lưu lại lịch sử sao chép và đồng bộ trực tiếp qua mạng nội bộ. Bạn có thể chuyển cả tệp nhỏ mà không phải gửi qua Zalo, email hoặc dịch vụ lưu trữ đám mây. Mã nguồn của ứng dụng được công khai.
 
 <p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)** — Đã phát hành v0.2.7 Stable. Giao diện chính 8 ngôn ngữ; một số hộp thoại và thông báo động vẫn dùng tiếng Anh. CI hai nền tảng đã đạt; vẫn cần kiểm thử Word/Craft và đồng bộ LAN trên thiết bị thật.
+> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)** — Giao diện chính hỗ trợ 8 ngôn ngữ, dù một số hộp thoại và thông báo vẫn hiển thị bằng tiếng Anh. Các bài kiểm thử CI trên hai nền tảng đã đạt. Việc dán nội dung vào Word/Craft và đồng bộ qua LAN vẫn cần được kiểm tra thêm trên thiết bị thật.
 
 ## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
-Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết nối lại khi mở ứng dụng trong cùng mạng Wi-Fi/LAN. Dữ liệu mới được chuyển hai chiều, không cần mở cửa sổ Cài đặt.
+Bạn chỉ cần ghép đôi hai máy một lần bằng mã 6 số. Sau đó, khi mở ứng dụng trên hai thiết bị trong cùng mạng Wi-Fi hoặc LAN, chúng sẽ tự kết nối lại. Nội dung mới được đồng bộ theo cả hai chiều mà không cần mở cửa sổ Cài đặt.
 
 | Nội dung | Cách đồng bộ |
 |---|---|
@@ -64,9 +64,9 @@ Chỉ ghép đôi một lần bằng mã 6 số. Hai máy tin cậy tự kết n
 
 **Riêng tư:** truyền trực tiếp giữa hai máy, không cần tài khoản hay máy chủ trung gian; mã ghép đôi hết hạn sau 2 phút, giới hạn lượt nhập sai; lưu khóa tin cậy 256-bit, xác thực lại và mã hóa AES-GCM theo phiên. Giao thức thử nghiệm chưa được đánh giá bảo mật độc lập; không mở cổng LAN ra Internet.
 
-**Phạm vi hiện tại:** một cặp thiết bị, tự kết nối lại trong LAN IPv4, hàng đợi RAM có giới hạn. Chưa đồng bộ qua Internet, chưa kết nối nhiều máy và chưa tải tệp theo nhu cầu khi dán. Thiết kế hướng tới độ trễ thấp, chưa đo thực tế giữa hai máy.
+**Những giới hạn hiện tại:** ứng dụng hỗ trợ một cặp thiết bị, tự kết nối lại qua mạng LAN IPv4 và dùng hàng đợi có giới hạn trong RAM. Đồng bộ qua Internet, kết nối nhiều máy cùng lúc và tải tệp theo nhu cầu khi dán chưa được hỗ trợ. Độ trễ thực tế giữa hai thiết bị vẫn chưa được đo.
 
-### Không chỉ là lịch sử clipboard
+### Tìm lại, sắp xếp và sử dụng nội dung đã sao chép
 
 | Tính năng | Trải nghiệm |
 |---|---|
