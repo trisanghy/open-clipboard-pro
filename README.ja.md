@@ -35,7 +35,7 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 
 ## macOS と Windows をつなぐクリップボード
 
-ネイティブの履歴管理と LAN 同期を一つに。Mac でコピーしたリンクを PC で使い、Windows の画像や小ファイルを Mac で受け取れます。クラウドや自分宛てメッセージは不要です。
+Mac でコピーしたリンクを、そのまま Windows の PC で貼り付けたい。Windows で撮ったスクリーンショットを Mac で使いたい。Open Clipboard Pro なら、コピー履歴を保存し、新しい内容を LAN 経由で同期できます。テキストや画像、小さなファイルを渡すために、クラウドや自分宛てのメッセージを使う必要はありません。
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
