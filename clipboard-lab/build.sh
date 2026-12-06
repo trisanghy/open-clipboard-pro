@@ -7,50 +7,10 @@ version="$(sw_vers -productVersion | cut -d. -f1)"
 if (( version < 13 )); then echo 'macOS 13 or newer is required.'; exit 1; fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/openclipboard-build.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-# Verify the SwiftUI macro toolchain before doing the expensive build.
-# Newer SDKs implement @State as a macro; standalone CLT may lack its plugin.
+# The app uses StateObject-backed view state, not the SwiftUI State macro.
 arch="$(uname -m)"
-target="$arch-apple-macos13.0"
-cat > "$work/SwiftUIProbe.swift" <<'SWIFT'
-import SwiftUI
-struct SwiftUIProbe: View {
-    @State private var count = 0
-    var body: some View { Button("Probe") { count += 1 } }
-}
-SWIFT
-probe_swiftui() {
-  xcrun --sdk macosx swiftc -swift-version 5 -sdk "$sdk" -target "$target" "$@" -typecheck "$work/SwiftUIProbe.swift" >"$work/swiftui-probe.log" 2>&1
-}
-select_toolchain() {
-  sdk="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)" || return 1
-  plugin=""
-  if probe_swiftui; then return 0; fi
-  local developer candidate
-  developer="$(xcode-select -p 2>/dev/null)" || return 1
-  for candidate in "$developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" "$developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib"; do
-    [[ -f "$candidate" ]] || continue
-    if probe_swiftui -Xfrontend -load-plugin-library -Xfrontend "$candidate"; then
-      plugin="$candidate"
-      return 0
-    fi
-  done
-  return 1
-}
-if ! select_toolchain; then
-  selected=0
-  for developer in /Applications/Xcode*.app/Contents/Developer "$HOME"/Applications/Xcode*.app/Contents/Developer; do
-    [[ -d "$developer" ]] || continue
-    export DEVELOPER_DIR="$developer"
-    if select_toolchain; then selected=1; break; fi
-  done
-  if [[ "$selected" != 1 ]]; then
-    echo 'SwiftUI compiler preflight failed. Select a compatible full Xcode installation and retry.' >&2
-    echo 'Standalone Command Line Tools may be missing SwiftUIMacros on newer macOS SDKs.' >&2
-    echo 'If Xcode is already installed, open it once to finish setup.' >&2
-    if [[ -f "$work/swiftui-probe.log" ]]; then cat "$work/swiftui-probe.log" >&2; fi
-    exit 1
-  fi
-fi
+target="${arch}-apple-macos13.0"
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
 echo "SwiftUI toolchain: $(xcrun --sdk macosx --find swiftc)"
 echo "macOS SDK: $sdk"
 app="$work/Open Clipboard Pro.app"
@@ -63,9 +23,7 @@ done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 echo "Building Open Clipboard Pro for $arch..."
 xcrun --sdk macosx clang++ -std=c++17 -O2 -isysroot "$sdk" -target "$target" -c lan/lan.cpp -o "$work/lan.o"
-set --
-if [[ -n "$plugin" ]]; then set -- -Xfrontend -load-plugin-library -Xfrontend "$plugin"; fi
-xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" "$@" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
+xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 mkdir -p "$HOME/Applications"
