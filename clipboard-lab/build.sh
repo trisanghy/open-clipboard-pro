@@ -16,7 +16,7 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 arch="$(uname -m)"
-echo "Building Open Clipboard Pro for $arch…"
+echo "Building Open Clipboard Pro for ${arch}..."
 xcrun clang++ -std=c++17 -O2 -target "$arch-apple-macos13.0" -c lan/lan.cpp -o "$work/lan.o"
 xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
 codesign --force --sign - "$app"
