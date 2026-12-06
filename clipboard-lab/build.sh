@@ -26,14 +26,95 @@ xcrun --sdk macosx clang++ -std=c++17 -O2 -isysroot "$sdk" -target "$target" -c 
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-mkdir -p "$HOME/Applications"
-dest="$HOME/Applications/Open Clipboard Pro.app"
+# Preserve the location of an existing installation.
+system="/Applications/Open Clipboard Pro.app"
+user="$HOME/Applications/Open Clipboard Pro.app"
+if [[ ( -e "$system" || -L "$system" ) && ( -e "$user" || -L "$user" ) ]]; then
+  echo 'Two installations exist; remove the obsolete duplicate before updating.' >&2; exit 1
+elif [[ -e "$system" || -L "$system" ]]; then
+  dest="$system"
+else
+  mkdir -p "$HOME/Applications"
+  dest="$user"
+fi
+[[ -w "$(dirname "$dest")" && ! -L "$dest" ]] || { echo 'Installation location is not writable or is a symlink.' >&2; exit 1; }
+# Keep macOS privacy identity across updates without modifying TCC or Keychain.
+# All incoming artifacts must be independently verified before calling this.
+ocp_preserve_signing() {
+  local old="$1" new="$2" scratch="$3"
+  local identity="${OCP_SIGN_IDENTITY:-}" prior="" prior_dr="" new_dr="" info="" identities=""
+  local plist=/usr/libexec/PlistBuddy
+  local bundle=com.openclipboardpro.mac
+  [[ -d "$new" && ! -L "$new" ]] || return 1
+  [[ "$("$plist" -c 'Print :CFBundleIdentifier' "$new/Contents/Info.plist")" == "$bundle" ]] || return 1
+  /usr/bin/codesign --verify --deep --strict "$new" || return 1
+  if [[ -e "$old" || -L "$old" ]]; then
+    [[ -d "$old" && ! -L "$old" ]] || return 1
+    [[ "$("$plist" -c 'Print :CFBundleIdentifier' "$old/Contents/Info.plist")" == "$bundle" ]] || return 1
+    /usr/bin/codesign --verify --deep --strict "$old" || return 1
+    info=$(/usr/bin/codesign -dv --verbose=4 "$old" 2>&1) || return 1
+    if ! printf '%s\n' "$info" | grep -q '^Signature=adhoc$'; then
+      prior_dr=$(/usr/bin/codesign -d -r- "$old" 2>&1 | sed -n 's/^designated => //p')
+      [[ -n "$prior_dr" ]] || { echo 'Cannot read previous designated requirement.' >&2; return 1; }
+      # A distribution-signed replacement may already share the old identity.
+      if [[ -z "$identity" ]] && /usr/bin/codesign --verify --strict -R="$prior_dr" "$new" 2>/dev/null; then
+        new_dr=$(/usr/bin/codesign -d -r- "$new" 2>&1 | sed -n 's/^designated => //p')
+        if [[ -n "$new_dr" ]] && /usr/bin/codesign --verify --strict -R="$new_dr" "$old" 2>/dev/null; then
+          echo 'OCP_SIGNING_IDENTITY_PRESERVED (compatible existing signature)'
+          return 0
+        fi
+      fi
+      /usr/bin/codesign -d --extract-certificates="$scratch/ocp-prior-cert-" "$old" >/dev/null 2>&1 || return 1
+      [[ -s "$scratch/ocp-prior-cert-0" ]] || { echo 'Cannot read previous signing certificate.' >&2; return 1; }
+      prior=$(/usr/bin/shasum -a 1 "$scratch/ocp-prior-cert-0" | awk '{print toupper($1)}')
+      [[ "$prior" =~ ^[0-9A-F]{40}$ ]] || return 1
+      if [[ -n "$identity" && "$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')" != "$prior" ]]; then
+        echo 'Refusing to change an existing persistent signing identity.' >&2; return 1
+      fi
+      identity="$prior"
+      # Never replace an unrelated certificate-signed app with a locally
+      # re-signed foreign package. Our current CI artifacts are ad-hoc.
+      info=$(/usr/bin/codesign -dv --verbose=4 "$new" 2>&1) || return 1
+      if ! printf '%s\n' "$info" | grep -q '^Signature=adhoc$'; then
+        echo 'Incoming certificate-signed package does not match the existing identity.' >&2; return 1
+      fi
+    fi
+  fi
+  if [[ -z "$identity" ]]; then
+    echo 'No persistent local identity requested. Ad-hoc builds may require privacy permissions again.'
+    echo 'For first migration, set OCP_SIGN_IDENTITY to your own valid code-signing certificate SHA-1.'
+    return 0
+  fi
+  [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo 'OCP_SIGN_IDENTITY must be a 40-character certificate SHA-1.' >&2; return 1; }
+  identity=$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')
+  identities=$(/usr/bin/security find-identity -v -p codesigning) || return 1
+  printf '%s\n' "$identities" | awk -v wanted="$identity" '$2==wanted{found=1} END{exit !found}' || {
+    echo 'Signing identity unavailable; existing application retained. No ad-hoc downgrade.' >&2; return 1;
+  }
+  # OCP is a single executable bundle; no nested executable frameworks.
+  /usr/bin/codesign --force --sign "$identity" "$new" || return 1
+  /usr/bin/codesign --verify --deep --strict "$new" || return 1
+  new_dr=$(/usr/bin/codesign -d -r- "$new" 2>&1 | sed -n 's/^designated => //p')
+  [[ -n "$new_dr" ]] || return 1
+  if [[ -n "$prior_dr" ]]; then
+    /usr/bin/codesign --verify --strict -R="$prior_dr" "$new" || return 1
+    /usr/bin/codesign --verify --strict -R="$new_dr" "$old" || return 1
+    echo 'OCP_SIGNING_IDENTITY_PRESERVED (mutually compatible designated requirements)'
+  else
+    echo 'OCP_PERSISTENT_SIGNING_ENABLED; macOS may request consent once for the new identity.'
+  fi
+}
+ocp_preserve_signing "$dest" "$app" "$work"
 if [[ -d "$dest" ]]; then
   osascript -e 'if application id "com.openclipboardpro.mac" is running then tell application id "com.openclipboardpro.mac" to quit' >/dev/null 2>&1 || true
-  sleep 1
+  for ((i=0;i<50;i++)); do
+    if ! /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then break; fi
+    sleep .2
+  done
+  if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
   mv "$dest" "$work/Previous.app"
 fi
-if ! ditto "$app" "$dest"; then
+if ! ditto "$app" "$dest" || ! /usr/bin/codesign --verify --deep --strict "$dest"; then
   if [[ -d "$work/Previous.app" ]]; then rm -rf "$dest"; mv "$work/Previous.app" "$dest"; fi
   exit 1
 fi
@@ -44,7 +125,14 @@ if ! /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then
   "$dest/Contents/MacOS/OpenClipboardPro" &
   pid=$!
   sleep 3
-  if ! kill -0 "$pid" 2>/dev/null; then wait "$pid" || true; echo 'Application did not remain running.'; exit 1; fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid" || true
+    echo 'Application did not remain running.' >&2
+    if [[ -d "$work/Previous.app" ]]; then
+      rm -rf "$dest"; mv "$work/Previous.app" "$dest"; /usr/bin/open "$dest" || true
+    fi
+    exit 1
+  fi
 fi
 /usr/bin/open "$dest"
 echo "Installed and process detected: $dest"

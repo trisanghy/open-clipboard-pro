@@ -12,7 +12,7 @@ Thumbnail tối đa 96 px, cache giới hạn 4 MiB, kích thước ảnh đọc
 
 ## Cài/cập nhật bằng một lệnh
 
-Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công cụ. Tải Stable mới nhất, xác minh checksum, cài trực tiếp, tạo shortcut Desktop và mở app. macOS mở cài đặt quyền; người dùng xác nhận quyền cần thiết.
+Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công cụ. Tải Stable mới nhất, xác minh checksum, cài trực tiếp, tạo shortcut Desktop và mở app. macOS chỉ cần cấp quyền nếu chưa được cấp cho danh tính ký mã hiện tại.
 
 **macOS — Terminal**
 
@@ -107,15 +107,11 @@ Bạn chỉ cần ghép đôi hai máy một lần bằng mã 6 số. Sau đó, 
 
 macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản Stable ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
 
-### macOS: Cấp lại quyền Trợ năng sau khi cập nhật
+### macOS: Giữ quyền Trợ năng và Giám sát đầu vào khi cập nhật
 
-Nếu macOS vẫn yêu cầu cấp quyền dù Open Clipboard Pro đã được bật trong Trợ năng (Accessibility), quyền cũ có thể đang gắn với bản ứng dụng trước đó, nhất là bản ký ad-hoc. Thoát ứng dụng, mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng (System Settings → Privacy & Security → Accessibility), chọn mục Open Clipboard Pro cũ và nhấn dấu trừ (−) để xóa. Nhấn dấu cộng (+), thêm đúng ứng dụng vừa cập nhật (trong Applications hoặc `~/Applications`), bật quyền và mở lại ứng dụng. Chỉ tắt/bật mục cũ có thể không đủ. Nếu lỗi lặp lại sau lần cập nhật tiếp theo, thực hiện lại các bước trên. Thao tác không xóa lịch sử clipboard hoặc cài đặt ứng dụng.
+HEAD hỗ trợ giữ danh tính ký mã khi build từ source, cài bằng Terminal và cập nhật trong app. Chuyển một lần sang chứng chỉ Apple Development hoặc Developer ID hợp lệ có trong Keychain của chính người dùng: xem danh tính bằng `security find-identity -v -p codesigning`, rồi đặt `OCP_SIGN_IDENTITY` bằng SHA-1 (40 ký tự) của chứng chỉ mong muốn khi chạy `bash clipboard-lab/build.sh` hoặc installer. Không đưa chứng chỉ riêng lên GitHub.
 
-Cũng có thể thoát ứng dụng, chạy `tccutil reset Accessibility com.openclipboardpro.mac` trong Terminal rồi cấp lại quyền trong Cài đặt hệ thống. Không cần dùng sudo hoặc vô hiệu hóa bảo mật macOS.
-
-Windows: tải EXE đúng kiến trúc từ trang Release chính thức, hoặc dùng lệnh cài đặt bên dưới. Không cần Electron hay .NET. Windows 7 SP1 chỉ là mục tiêu API, chưa kiểm chứng trên hệ điều hành thật. EXE Stable chưa ký Authenticode.
-
-Cài bản Stable chính thức bằng một lệnh (không cần quyền admin). Lệnh chỉ lấy Release chính thức; không cài bản thử.
+Sau khi đã ký ổn định, các trình cập nhật mới tự nhận lại chứng chỉ của bản đang cài, xác minh designated requirement tương thích hai chiều và không hạ xuống chữ ký ad-hoc nếu thiếu chứng chỉ. Nếu không thể xác minh, giữ bản cũ. Lần chuyển từ ad-hoc có thể cần cấp quyền lại một lần. Không reset TCC, không tự cấp quyền. Không đảm bảo khi người dùng đổi/hủy chứng chỉ, reset quyền, kéo đè DMG ad-hoc trực tiếp hoặc quay lại updater cũ. Bản DMG CI vẫn ký ad-hoc; để giữ quyền hãy dùng các trình cập nhật mới, không kéo đè bằng Finder. Nếu chưa thiết lập danh tính riêng, bản ad-hoc vẫn có thể xin quyền lại. Để phân phối đồng nhất cho mọi máy cần Developer ID và notarization riêng.
 
 **macOS — Terminal**
 
