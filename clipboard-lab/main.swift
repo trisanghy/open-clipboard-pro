@@ -23,7 +23,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
         _storage = StateObject(wrappedValue: ClipboardStateStorage(wrappedValue))
     }
     init(initialValue: Value) { self.init(wrappedValue: initialValue) }
-    init() where Value: ExpressibleByNilLiteral { self.init(wrappedValue: nil) }
+    
     var wrappedValue: Value {
         get { storage.value }
         nonmutating set { storage.value = newValue }
@@ -1054,7 +1054,7 @@ final class Store: ObservableObject {
     func save() {
         guard historyReadable else { return }
         pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL
-        let work = DispatchWorkItem { do { let data = try JSONEncoder().encode(a); try data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } catch { DispatchQueue.main.async { [weak self] in self?.error = "Save failed: \(error.localizedDescription)" } } }
+        let work = DispatchWorkItem { [weak self] in do { let data = try JSONEncoder().encode(a); try data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } catch { DispatchQueue.main.async { [weak self] in self?.error = "Save failed: \(error.localizedDescription)" } } }
         pendingSave = work; disk.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
     func flush() { guard historyReadable else { return }; pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL; disk.sync { if let data = try? JSONEncoder().encode(a) { try? data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } } }
@@ -1791,13 +1791,13 @@ struct MainView: View {
     @ClipboardViewState private var dateFilter = "Any time"
     @Environment(\.colorScheme) private var systemScheme
     @ClipboardViewState private var selection = Set<UUID>()
-    @ClipboardViewState private var selectionAnchor: UUID?
+    @ClipboardViewState private var selectionAnchor: UUID? = nil
     @ClipboardViewState private var explicitlyDeselected = false
-    @ClipboardViewState private var preview: Clip?
+    @ClipboardViewState private var preview: Clip? = nil
     @ClipboardViewState private var showNotes = false
-    @ClipboardViewState private var editingClip: Clip?
+    @ClipboardViewState private var editingClip: Clip? = nil
     @ClipboardViewState private var rename = false
-    @ClipboardViewState private var renameID: UUID?
+    @ClipboardViewState private var renameID: UUID? = nil
     @ClipboardViewState private var label = ""
     @ClipboardViewState private var confirm = false
     @ClipboardViewState private var deleteIDs=Set<UUID>()
@@ -1941,9 +1941,9 @@ struct PasteQueueView: View {
     @ObservedObject var store: Store
     @ClipboardViewState private var name = ""
     @ClipboardViewState private var naming = false
-    @ClipboardViewState private var renameClip: UUID?
-    @ClipboardViewState private var renameSet: UUID?
-    @ClipboardViewState private var selectedSet: UUID?
+    @ClipboardViewState private var renameClip: UUID? = nil
+    @ClipboardViewState private var renameSet: UUID? = nil
+    @ClipboardViewState private var selectedSet: UUID? = nil
     @ClipboardViewState private var confirmLoad = false
     @ClipboardViewState private var confirmClear = false
     @ClipboardViewState private var confirmDeleteSet = false
@@ -2010,7 +2010,7 @@ struct BulkDeleteView:View {
     @ObservedObject var store:Store
     let items:[Clip]
     @Environment(\.dismiss) private var dismiss
-    @ClipboardViewState private var chosen:Set<UUID>
+    @ClipboardViewState private var chosen:Set<UUID> = []
     @ClipboardViewState private var confirmation=false
     init(store:Store,items:[Clip],initial:Set<UUID>){
         self.store=store;self.items=items
@@ -2182,7 +2182,7 @@ struct ClipEditView: View {
     let clip: Clip
     @ObservedObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @ClipboardViewState private var content: String
+    @ClipboardViewState private var content: String = ""
     @ClipboardViewState private var failed = false
     init(clip: Clip, store: Store) {
         self.clip = clip; self.store = store
@@ -2369,9 +2369,9 @@ struct SmoothAccentPicker: View {
     let store: Store
     let current: Color
     let title: String
-    @ClipboardViewState private var draft: Color
-    @ClipboardViewState private var pending: [Double]?
-    @ClipboardViewState private var commitTask: Task<Void,Never>?
+    @ClipboardViewState private var draft: Color = .clear
+    @ClipboardViewState private var pending: [Double]? = nil
+    @ClipboardViewState private var commitTask: Task<Void,Never>? = nil
     init(store:Store,current:Color,title:String) {
         self.store=store;self.current=current;self.title=title
         _draft=ClipboardViewState(initialValue:current)
@@ -2407,10 +2407,10 @@ private struct ResponsiveSettingSlider: View {
     let range:ClosedRange<Double>
     let step:Double
     let title:(Double)->String
-    @ClipboardViewState private var draft:Double
+    @ClipboardViewState private var draft:Double = 0
     @ClipboardViewState private var dragging=false
     @ClipboardViewState private var pending=false
-    @ClipboardViewState private var task:Task<Void,Never>?
+    @ClipboardViewState private var task:Task<Void,Never>? = nil
     init(value:Binding<Double>,in range:ClosedRange<Double>,step:Double,title:@escaping(Double)->String){
         _value=value; self.range=range; self.step=step; self.title=title
         _draft=ClipboardViewState(initialValue:value.wrappedValue)
@@ -2635,7 +2635,7 @@ struct OCPUpdateView: View {
     @ClipboardViewState private var busy=false
     @ClipboardViewState private var notice=""
     @ClipboardViewState private var confirm=false
-    @ClipboardViewState private var localDMG:URL?
+    @ClipboardViewState private var localDMG:URL? = nil
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
     private func check(){
         busy=true;notice=store.local("Đang kiểm tra phiên bản…","Checking versions…")
