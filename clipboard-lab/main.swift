@@ -104,6 +104,69 @@ struct GlobalShortcut: Codable, Equatable {
 struct Payload: Codable, Hashable {
     var formats: [String: Data]
 }
+// History thumbnails are derived on demand; never decode a full-size NSImage
+// for a list row or just to display the source dimensions.
+private final class ClipboardThumbnailCache {
+    static let shared = ClipboardThumbnailCache()
+    private final class Preview {
+        let image: NSImage?
+        init(_ image: NSImage?) { self.image = image }
+    }
+    private let thumbnails = NSCache<NSString, Preview>()
+    private let dimensions = NSCache<NSString, NSString>()
+    private init() {
+        thumbnails.countLimit = 128
+        thumbnails.totalCostLimit = 4 * 1024 * 1024
+        dimensions.countLimit = 512
+    }
+    private func key(_ clip: Clip) -> NSString {
+        // Include the content revision so a synchronized replacement cannot
+        // accidentally reuse the old image; do not hash the full payload.
+        (clip.id.uuidString + ":" + String(clip.updated.timeIntervalSinceReferenceDate)) as NSString
+    }
+    private func source(_ clip: Clip) -> CGImageSource? {
+        for type in [NSPasteboard.PasteboardType.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")] {
+            if let data = clip.first(type),
+               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary) {
+                return source
+            }
+        }
+        return nil
+    }
+    func dimensionLabel(_ clip: Clip) -> String {
+        let id = key(clip)
+        if let value = dimensions.object(forKey:id) { return value as String }
+        var label = "Image"
+        if let source = source(clip),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, [kCGImageSourceShouldCache:false] as CFDictionary) as? [CFString:Any],
+           let width = props[kCGImagePropertyPixelWidth] as? NSNumber,
+           let height = props[kCGImagePropertyPixelHeight] as? NSNumber,
+           width.intValue > 0, height.intValue > 0 {
+            label = "\(width.intValue) × \(height.intValue)"
+        }
+        dimensions.setObject(label as NSString, forKey:id)
+        return label
+    }
+    func thumbnail(_ clip: Clip) -> NSImage? {
+        let id = key(clip)
+        if let hit = thumbnails.object(forKey:id) { return hit.image }
+        guard let source = source(clip),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways:true,
+                  kCGImageSourceCreateThumbnailWithTransform:true,
+                  kCGImageSourceThumbnailMaxPixelSize:96,
+                  kCGImageSourceShouldCacheImmediately:true
+              ] as CFDictionary) else {
+            thumbnails.setObject(Preview(nil), forKey:id, cost:1)
+            return nil
+        }
+        let image = NSImage(cgImage:cg, size:NSSize(width:CGFloat(cg.width),height:CGFloat(cg.height)))
+        thumbnails.setObject(Preview(image), forKey:id, cost:cg.bytesPerRow * cg.height)
+        return image
+    }
+    func clear() { thumbnails.removeAllObjects(); dimensions.removeAllObjects() }
+}
+
 struct Clip: Codable, Identifiable, Hashable {
     var id = UUID()
     var items: [Payload]
@@ -139,7 +202,7 @@ struct Clip: Codable, Identifiable, Hashable {
     }
     var image: NSImage? { for t in [NSPasteboard.PasteboardType.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")] { if let d = first(t), let image = NSImage(data: d) { return image } }; return nil }
     var kind: String { if !files.isEmpty { return "Files" }; if first(.png) != nil || first(.tiff) != nil || first(NSPasteboard.PasteboardType("public.jpeg")) != nil { return "Image" }; if first(.rtf) != nil || first(.html) != nil { return "Rich text" }; if !text.isEmpty { return "Text" }; return "Other" }
-    var summary: String { if !title.isEmpty { return title }; if !files.isEmpty { return files.map(\.lastPathComponent).joined(separator: ", ") }; if kind == "Image" { if let i = image { return "\(Int(i.representations.first?.pixelsWide ?? Int(i.size.width))) × \(Int(i.representations.first?.pixelsHigh ?? Int(i.size.height)))" }; return "Image" }; if !text.isEmpty { return text }; return "\(items.count) clipboard item(s)" }
+    var summary: String { if !title.isEmpty { return title }; if !files.isEmpty { return files.map(\.lastPathComponent).joined(separator: ", ") }; if kind == "Image" { return ClipboardThumbnailCache.shared.dimensionLabel(self) }; if !text.isEmpty { return text }; return "\(items.count) clipboard item(s)" }
 }
 // A single rich clipboard document, in visible list order. Plain text is a fallback.
 enum BatchClipboard {
@@ -2215,7 +2278,7 @@ struct ClipRow: View {
     var sourceIcon: NSImage? { guard !clip.bundle.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: clip.bundle) else { return nil }; return NSWorkspace.shared.icon(forFile: url.path) }
     var body: some View {
         HStack(spacing: 11) {
-            Group { if let image = clip.image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
+            Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(clip.summary).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.text.count) chars" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.padding(.vertical, 4).frame(minHeight: size).accessibilityElement(children: .combine)
     }
