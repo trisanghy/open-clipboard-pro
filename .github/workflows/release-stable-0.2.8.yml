@@ -1,0 +1,61 @@
+name: Publish Open Clipboard Pro v0.2.8 Stable
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-stable-0.2.8.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: ocp-stable-0-2-8
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Wait for matching tested packages and publish once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.2.8
+          sha="$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Already published; immutable release.'; exit 0; fi
+          mkdir -p release
+          ready=0
+          for attempt in $(seq 1 100); do
+            git fetch --quiet origin +refs/heads/preview-builds:refs/remotes/origin/preview-builds +refs/heads/windows-preview-builds:refs/remotes/origin/windows-preview-builds
+            mac=$(git rev-parse origin/preview-builds)
+            win=$(git rev-parse origin/windows-preview-builds)
+            git show "$mac:macos/latest.json" >/tmp/mac.json
+            git show "$win:windows/latest.json" >/tmp/win.json
+            if [[ "$(jq -r .source_sha /tmp/mac.json)" == "$sha" && "$(jq -r .source_sha /tmp/win.json)" == "$sha" && "$(jq -r .version /tmp/mac.json)" == 0.2.8 ]]; then
+              ready=1
+              for info in /tmp/mac.json /tmp/win.json; do
+                id=$(jq -r .run_id "$info")
+                if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" | jq -e --arg sha "$sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null; then ready=0; fi
+              done
+              if [[ "$ready" == 1 ]]; then break; fi
+            fi
+            echo "Awaiting matching CI packages, attempt $attempt"
+            sleep 20
+          done
+          test "$ready" = 1
+          git fetch origin main
+          test "$(git rev-parse FETCH_HEAD)" = "$sha"
+          for name in OpenClipboardPro-universal.dmg OpenClipboardPro-universal.dmg.sha256; do git show "$mac:macos/$name" > "release/$name"; done
+          for name in OpenClipboardPro-i686.exe OpenClipboardPro-x86_64.exe OpenClipboardPro-i686-portable.zip OpenClipboardPro-x86_64-portable.zip SHA256SUMS.txt; do git show "$win:windows/$name" > "release/$name"; done
+          if git cat-file -e "$mac:macos/screenshot.png"; then git show "$mac:macos/screenshot.png" > release/macos-screenshot.png; fi
+          for name in windows-i686.png windows-x86_64.png windows-note-i686.png windows-note-x86_64.png windows-queue-i686.png windows-queue-x86_64.png; do
+            if git cat-file -e "$win:windows/$name"; then git show "$win:windows/$name" > "release/$name"; fi
+          done
+          (cd release && sha256sum -c OpenClipboardPro-universal.dmg.sha256 && sha256sum -c SHA256SUMS.txt)
+          test "$(sha256sum release/OpenClipboardPro-universal.dmg | cut -d' ' -f1)" = "$(jq -r .sha256 /tmp/mac.json)"
+          cp docs/RELEASE-STABLE-0.2.8.md /tmp/release.md
+          printf '\nBuild source: %s\nmacOS CI: %s\nWindows CI: %s\n' "$sha" "$(jq -r .run_id /tmp/mac.json)" "$(jq -r .run_id /tmp/win.json)" >> /tmp/release.md
+          gh release create "$tag" release/* --target "$sha" --latest --title "Open Clipboard Pro v0.2.8 Stable" --notes-file /tmp/release.md

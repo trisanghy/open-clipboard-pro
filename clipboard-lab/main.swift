@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.7"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.8"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -3095,6 +3095,20 @@ func runStorageSelfTest() throws {
     let largeRTF=String(data:largeBatch?.formats[NSPasteboard.PasteboardType.rtf.rawValue] ?? Data(),encoding:.ascii) ?? ""
     try verify(largeRTF.components(separatedBy:"\\pngblip").count==36,"one 70-item batch retains all 35 inline pictures")
     try verify(largeRTF.components(separatedBy:"hello ti").count==36 && largeBatch?.formats[NSPasteboard.PasteboardType.rtfd.rawValue] != nil && largeBatch?.formats[NSPasteboard.PasteboardType.html.rawValue] != nil && largeBatch?.formats[NSPasteboard.PasteboardType.string.rawValue] != nil,"one mixed batch exposes all rich and text representations")
+    // Streaming output must be readable by the existing archive decoder,
+    // including original image bytes, tombstones, ordering and Unicode.
+    let streamURL = root.appendingPathComponent("stream-test.json")
+    let streamArchive = Archive(clips:[a,batchPhoto,b],deleted:[UUID():Date(timeIntervalSinceReferenceDate:123)])
+    try HistoryArchiveWriter.write(streamArchive,to:streamURL)
+    let streamReload = try JSONDecoder().decode(Archive.self,from:Data(contentsOf:streamURL))
+    try verify(streamReload.clips == streamArchive.clips && streamReload.deleted == streamArchive.deleted,"stream archive round trip including original image and tombstones")
+    try verify(ClipboardThumbnailCache.shared.dimensionLabel(batchPhoto) == "2 × 2","image dimensions without full decode")
+    let smallImage = ClipboardThumbnailCache.shared.thumbnail(batchPhoto)
+    try verify(smallImage != nil && (smallImage?.size.width ?? 0) <= 96 && (smallImage?.size.height ?? 0) <= 96,"bounded thumbnail")
+    ClipboardThumbnailCache.shared.clear()
+    try HistoryArchiveWriter.write(Archive(clips:[],deleted:[:]),to:streamURL)
+    let emptyReload = try JSONDecoder().decode(Archive.self,from:Data(contentsOf:streamURL))
+    try verify(emptyReload.clips.isEmpty && emptyReload.deleted.isEmpty,"atomic replacement with empty archive")
     store.clips = [a,b]; store.rebuildIndex()
     store.addQueue([a.id,b.id,a.id])
     try verify(store.queue == [a.id,b.id], "queue unique ordered IDs")

@@ -2,6 +2,10 @@
 
 # Open Clipboard Pro
 
+### 0.2.8 — Tối ưu bộ nhớ macOS
+
+Thumbnail tối đa 96 px, cache giới hạn 4 MiB, kích thước ảnh đọc từ metadata. Khởi động ẩn không dựng danh sách; giải phóng giao diện sau 10 giây ẩn. Ghi JSON theo từng mục và thay thế nguyên tử, trì hoãn ghi 0,8 giây; không đổi định dạng lịch sử, không giảm chất lượng dữ liệu gốc. Chưa chuyển sang SQLite; cần đo lại RAM trên thiết bị thật. [Bản phát hành mới nhất](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
+
 ## 🌐 Languages / Ngôn ngữ
 
 [**🇻🇳 Tiếng Việt**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.md) · [**🇬🇧 English**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.en.md) · [**🇨🇳 简体中文**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.zh-CN.md) · [**🇯🇵 日本語**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ja.md) · [**🇰🇷 한국어**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ko.md) · [**🇷🇺 Русский**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ru.md) · [**🇪🇸 Español**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.es.md) · [**🇫🇷 Français**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.fr.md)

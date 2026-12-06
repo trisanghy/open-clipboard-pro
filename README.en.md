@@ -2,6 +2,10 @@
 
 # Open Clipboard Pro
 
+### 0.2.8 — macOS memory optimization
+
+96px history thumbnails, bounded 4 MiB cache, metadata-only image dimensions, lazy history UI on hidden launch and release after 10 seconds hidden. Stream the existing JSON archive one clip at a time with atomic replacement and 0.8s write debounce. Original data is preserved. SQLite migration and measured hardware performance remain outstanding. [Latest release](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
+
 ## 🌐 Languages / Ngôn ngữ
 
 [**🇻🇳 Tiếng Việt**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.md) · [**🇬🇧 English**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.en.md) · [**🇨🇳 简体中文**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.zh-CN.md) · [**🇯🇵 日本語**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ja.md) · [**🇰🇷 한국어**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ko.md) · [**🇷🇺 Русский**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ru.md) · [**🇪🇸 Español**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.es.md) · [**🇫🇷 Français**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.fr.md)
