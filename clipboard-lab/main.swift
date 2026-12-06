@@ -1305,42 +1305,95 @@ final class Store: ObservableObject {
     func chooseSync() { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true; panel.prompt = "Choose sync folder"; if panel.runModal() == .OK, let url = panel.url { syncPath = url.path; sync() } }
     private let syncIO = DispatchQueue(label: "openclipboard.sync", qos: .utility)
     private var syncInFlight = false
-    func sync() {
+    // A completed sync is reusable only for the same local revision, path,
+    // mode and exact remote file identity. Missing/failed reads are never cached.
+    private struct SyncStamp: Equatable {
+        let size: UInt64
+        let modified: Date
+        let created: Date
+        let inode: UInt64
+        let device: UInt64
+        static func read(_ url: URL) -> SyncStamp? {
+            guard let a = try? FileManager.default.attributesOfItem(atPath:url.path),
+                  let size = a[.size] as? NSNumber,
+                  let modified = a[.modificationDate] as? Date,
+                  let created = a[.creationDate] as? Date,
+                  let inode = a[.systemFileNumber] as? NSNumber,
+                  let device = a[.systemNumber] as? NSNumber else { return nil }
+            return SyncStamp(size:size.uint64Value,modified:modified,created:created,inode:inode.uint64Value,device:device.uint64Value)
+        }
+    }
+    private struct CompletedSync {
+        let path: String
+        let all: Bool
+        let revision: UInt64
+        let stamp: SyncStamp
+    }
+    private var completedSync: CompletedSync?
+    func sync(force: Bool = false) {
         guard historyReadable, !syncPath.isEmpty, !syncInFlight else { return }
         syncInFlight = true
         let path = syncPath, all = syncAll, revision = historyRevision
         let url = URL(fileURLWithPath: path).appendingPathComponent(all ? "OpenClipboard-history-sync.json" : "OpenClipboard-favorites-sync.json")
+        let last = completedSync
         let local = Archive(clips: all ? clips : clips.filter(\.favorite), deleted: tombstones)
         syncIO.async { [weak self] in
             do {
+                let before = SyncStamp.read(url)
+                if !force, let before, let last,
+                   last.path == path, last.all == all, last.revision == revision, last.stamp == before {
+                    DispatchQueue.main.async { [weak self] in self?.syncInFlight=false }
+                    return
+                }
                 let existing = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+                guard before == SyncStamp.read(url) else {
+                    DispatchQueue.main.async { [weak self] in self?.syncInFlight=false }
+                    return
+                }
                 let incoming = try existing.map { try JSONDecoder().decode(Archive.self, from: $0) }
-                // Do not re-merge and re-hash a large archive when its logical contents are unchanged.
                 let needsMerge = incoming.map { $0.clips != local.clips || $0.deleted != local.deleted } ?? false
                 DispatchQueue.main.async { [weak self] in
                     guard let self=self else{return}
                     guard self.syncPath == path, self.syncAll == all, self.historyRevision == revision else {
                         self.syncInFlight=false;return
                     }
+                    if !needsMerge, let before, existing != nil, before == SyncStamp.read(url) {
+                        self.completedSync=CompletedSync(path:path,all:all,revision:revision,stamp:before)
+                        self.syncInFlight=false
+                        return
+                    }
                     if needsMerge,let archive=incoming { self.merge(archive,favoritesOnly: !all) }
                     let snapshot=Archive(clips: all ? self.clips : self.clips.filter(\.favorite), deleted:self.tombstones)
+                    let snapshotRevision=self.historyRevision
                     self.syncIO.async { [weak self] in
                         let outcome: String
+                        var verified: SyncStamp?
                         do {
                             let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
                             let data=try encoder.encode(snapshot)
-                            // Do not overwrite a remote archive that changed since our read.
+                            // Keep the existing remote-change guard. Never overwrite
+                            // a file that has changed since we read it.
                             let current=FileManager.default.fileExists(atPath:url.path) ? try Data(contentsOf:url) : nil
-                            if current != existing { outcome="Sync changed remotely; will retry" }
+                            if current != existing || before != SyncStamp.read(url) { outcome="Sync changed remotely; will retry" }
                             else {
                                 if current != data {try data.write(to:url,options:.atomic)}
+                                // Record a stamp only if the written content is still
+                                // the expected content, including a concurrent peer.
+                                let after=SyncStamp.read(url)
+                                if let after, try Data(contentsOf:url) == data, after == SyncStamp.read(url) {verified=after}
                                 outcome="Synced"
                             }
                         } catch {outcome="Sync failed: "+error.localizedDescription}
+                        let stamp=verified
                         DispatchQueue.main.async { [weak self] in
                             guard let self=self else{return}
                             self.syncInFlight=false
-                            if self.syncPath == path && self.syncAll == all {self.status=outcome}
+                            if self.syncPath == path && self.syncAll == all {
+                                if let stamp,self.historyRevision==snapshotRevision {
+                                    self.completedSync=CompletedSync(path:path,all:all,revision:snapshotRevision,stamp:stamp)
+                                }else{self.completedSync=nil}
+                                self.status=outcome
+                            }
                         }
                     }
                 }
@@ -1349,6 +1402,7 @@ final class Store: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self=self else{return}
                     self.syncInFlight=false
+                    self.completedSync=nil
                     if self.syncPath == path && self.syncAll == all {self.status="Sync failed: "+message}
                 }
             }
@@ -2678,7 +2732,7 @@ struct SettingsView: View {
           case "Updates":
             OCPUpdateView(store:store)
           default:
-            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync() }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
