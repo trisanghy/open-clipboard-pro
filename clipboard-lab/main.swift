@@ -8,6 +8,7 @@ import Security
 import Combine
 import ImageIO
 import UniformTypeIdentifiers
+import Darwin
 
 // Compatibility state for standalone CLT SDKs where SwiftUI.State is a macro
 // whose compiler plugin is not installed. StateObject preserves storage for
@@ -297,6 +298,42 @@ enum BatchClipboard {
     }
 }
 struct Archive: Codable { var clips: [Clip]; var deleted: [UUID: Date] = [:] }
+
+// Preserve the existing JSON format and atomic replacement semantics, but
+// encode one clip at a time instead of allocating an entire base64 archive.
+private enum HistoryArchiveWriter {
+    static func write(_ archive: Archive, to url: URL) throws {
+        let fm = FileManager.default
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".history-" + UUID().uuidString + ".tmp")
+        defer { try? fm.removeItem(at: temp) }
+        guard fm.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let handle = try FileHandle(forWritingTo: temp)
+        defer { try? handle.close() }
+        let encoder = JSONEncoder()
+        try handle.write(contentsOf: Data("{\"clips\":[".utf8))
+        for (index, clip) in archive.clips.enumerated() {
+            try autoreleasepool {
+                if index > 0 { try handle.write(contentsOf: Data([44])) }
+                try handle.write(contentsOf: encoder.encode(clip))
+            }
+        }
+        try handle.write(contentsOf: Data("],\"deleted\":".utf8))
+        try handle.write(contentsOf: encoder.encode(archive.deleted))
+        try handle.write(contentsOf: Data([125]))
+        try handle.synchronize()
+        try handle.close()
+        // POSIX rename on the same volume is atomic; on failure keep old file.
+        let status = temp.withUnsafeFileSystemRepresentation { src in
+            url.withUnsafeFileSystemRepresentation { dst in
+                guard let src, let dst else { return Int32(-1) }
+                return Darwin.rename(src, dst)
+            }
+        }
+        guard status == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
 
 enum PortableSync {
     static let magic = Data([79,67,80,49])
@@ -1063,7 +1100,7 @@ final class Store: ObservableObject {
         guard let bytes=storageBytes else{return "—"}
         let f=ByteCountFormatter();f.countStyle = .file;f.allowedUnits=[.useKB,.useMB,.useGB,.useTB];return f.string(fromByteCount:bytes)
     }
-    func startStorageUsage(){refreshStorageUsage();storageTimer?.invalidate();storageTimer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in
+    func startStorageUsage(){if controller?.window?.isVisible == true { refreshStorageUsage() };storageTimer?.invalidate();storageTimer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in
         guard let self=self,self.controller?.window?.isVisible == true else{return}
         self.refreshStorageUsage()
     };storageTimer?.tolerance=3}
@@ -1076,6 +1113,9 @@ final class Store: ObservableObject {
     var timer: Timer?
     var syncTimer: Timer?
     var pendingSave: DispatchWorkItem?
+    private var saveGeneration: UInt64 = 0
+    // Accessed exclusively on the serial disk queue.
+    private var persistedGeneration: UInt64?
     let disk = DispatchQueue(label: "openclipboard.disk")
     weak var controller: Controller?
     init(directory: URL? = nil) {
@@ -1083,7 +1123,9 @@ final class Store: ObservableObject {
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted } } catch { historyReadable = false; self.error = "Original history retained; could not read local history: \(error.localizedDescription)" }
         loadNotes(); rebuildIndex(); loadQueues(); prune()
         timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in self?.poll() }
+        timer?.tolerance = 0.08
         syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.sync() }
+        syncTimer?.tolerance = 5
     }
     func rebuildIndex() { fingerprints = [:]; for c in clips { fingerprints[c.fingerprint] = c.id } }
     func poll() {
@@ -1116,11 +1158,41 @@ final class Store: ObservableObject {
     func prune() { if limit > 0 { let queued = protectedQueueIDs; var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned || queued.contains(c.id) { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
     func save() {
         guard historyReadable else { return }
-        pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL
-        let work = DispatchWorkItem { [weak self] in do { let data = try JSONEncoder().encode(a); try data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } catch { DispatchQueue.main.async { [weak self] in self?.error = "Save failed: \(error.localizedDescription)" } } }
-        pendingSave = work; disk.asyncAfter(deadline: .now() + 0.25, execute: work)
+        saveGeneration &+= 1
+        pendingSave?.cancel()
+        let generation = saveGeneration
+        // Debounce on the main queue, so canceled writes do not retain large
+        // snapshots of the clipboard while waiting for the disk queue.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.saveGeneration == generation else { return }
+            self.pendingSave = nil
+            let archive = Archive(clips: self.clips, deleted: self.tombstones)
+            self.disk.async { [weak self] in
+                guard let self else { return }
+                do {
+                    try HistoryArchiveWriter.write(archive, to: self.archiveURL)
+                    self.persistedGeneration = generation
+                } catch {
+                    DispatchQueue.main.async { [weak self] in self?.error = "Save failed: \(error.localizedDescription)" }
+                }
+            }
+        }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
-    func flush() { guard historyReadable else { return }; pendingSave?.cancel(); let a = Archive(clips: clips, deleted: tombstones); let url = archiveURL; disk.sync { if let data = try? JSONEncoder().encode(a) { try? data.write(to: url, options: .atomic); try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) } } }
+    func flush() {
+        guard historyReadable else { return }
+        pendingSave?.cancel(); pendingSave = nil
+        let archive = Archive(clips: clips, deleted: tombstones)
+        let generation = saveGeneration
+        disk.sync {
+            guard persistedGeneration != generation else { return }
+            do {
+                try HistoryArchiveWriter.write(archive, to: archiveURL)
+                persistedGeneration = generation
+            } catch { self.error = "Save failed: \(error.localizedDescription)" }
+        }
+    }
     func favorite(_ ids: Set<UUID>) { let target = !clips.filter { ids.contains($0.id) }.allSatisfy(\.favorite); for i in clips.indices where ids.contains(clips[i].id) { clips[i].favorite = target; clips[i].updated = Date() }; prune(); save() }
     func togglePin(_ id: UUID) {
         guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
@@ -1514,6 +1586,35 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }()
     var window: NSWindow!
     private var settingsWindow: NSWindow?
+    private var releaseHistoryView: DispatchWorkItem?
+    private func ensureHistoryView() {
+        releaseHistoryView?.cancel(); releaseHistoryView = nil
+        if !(window.contentView is NSHostingView<MainView>) {
+            window.contentView = NSHostingView(rootView: MainView(store: store))
+        }
+    }
+    private func scheduleHistoryViewRelease() {
+        releaseHistoryView?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let window = self.window,
+                  (!window.isVisible || window.isMiniaturized),
+                  window.attachedSheet == nil else { return }
+            window.contentView = NSView(frame: .zero)
+            ClipboardThumbnailCache.shared.clear()
+        }
+        releaseHistoryView = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+    }
+    private func hideHistoryWindow() {
+        window.orderOut(nil)
+        scheduleHistoryViewRelease()
+    }
+    func windowDidMiniaturize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === window { scheduleHistoryViewRelease() }
+    }
+    func windowDidDeminiaturize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === window { ensureHistoryView() }
+    }
     // Move the utility window to the active Space instead of activating its previous Space.
     static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     static func hasUsableScreenArea(_ frame: NSRect, screens: [NSRect]) -> Bool {
@@ -1621,7 +1722,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
         window.collectionBehavior = Self.clipboardSpaceBehavior
-        window.contentView = NSHostingView(rootView: MainView(store: store))
+        if !hidden { ensureHistoryView() }
         if !window.setFrameUsingName("OpenClipboardCompactMain") { window.center() }
         window.isRestorable = false
         if !hidden { window.makeKeyAndOrderFront(nil) }
@@ -1641,6 +1742,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func show() {
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }
+        ensureHistoryView()
         revealOnActiveSpace(window)
         store.refreshStorageUsage()
         // A sheet must be reachable even when the app was hidden or the display changed.
@@ -1649,10 +1751,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     func toggle() {
-        if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { window.orderOut(nil) }
+        if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { hideHistoryWindow() }
         else { show() }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; sender.orderOut(nil); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; hideHistoryWindow(); return false }
     private var queueTap: CFMachPort?
     private var queueTapSource: CFRunLoopSource?
     private var queuePasteKeyHeld = false
@@ -1750,7 +1852,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let own = ProcessInfo.processInfo.processIdentifier; let target = pasteDestination()
         guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; store.playCue(.copy); completion?(false); return }
         let expectedClipboard = NSPasteboard.general.changeCount
-        window.orderOut(nil); target.activate(options: [.activateIgnoringOtherApps])
+        hideHistoryWindow(); target.activate(options: [.activateIgnoringOtherApps])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
             guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; self?.store.playCue(.copy); completion?(false); return }
             let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); guard let down = down, let up = up else { self?.store.playCue(.copy); completion?(false); return }; self?.ignoreManualPasteUntil = ProcessInfo.processInfo.systemUptime + 0.45; down.flags = .maskCommand; up.flags = .maskCommand; down.setIntegerValueField(.eventSourceUserData,value:Self.syntheticPasteMarker); up.setIntegerValueField(.eventSourceUserData,value:Self.syntheticPasteMarker); down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); self?.store.status = "Paste sent"; self?.store.playCue(.direct); completion?(true)
