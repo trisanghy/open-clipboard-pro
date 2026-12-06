@@ -9,6 +9,30 @@ import Combine
 import ImageIO
 import UniformTypeIdentifiers
 
+// Compatibility state for standalone CLT SDKs where SwiftUI.State is a macro
+// whose compiler plugin is not installed. StateObject preserves storage for
+// the view identity; the Binding exposes the same writable view-local value.
+private final class ClipboardStateStorage<Value>: ObservableObject {
+    @Published var value: Value
+    init(_ value: Value) { self.value = value }
+}
+@propertyWrapper
+private struct ClipboardViewState<Value>: DynamicProperty {
+    @StateObject private var storage: ClipboardStateStorage<Value>
+    init(wrappedValue: Value) {
+        _storage = StateObject(wrappedValue: ClipboardStateStorage(wrappedValue))
+    }
+    init(initialValue: Value) { self.init(wrappedValue: initialValue) }
+    init() where Value: ExpressibleByNilLiteral { self.init(wrappedValue: nil) }
+    var wrappedValue: Value {
+        get { storage.value }
+        nonmutating set { storage.value = newValue }
+    }
+    var projectedValue: Binding<Value> {
+        Binding(get: { storage.value }, set: { storage.value = $0 })
+    }
+}
+
 enum BuildInfo {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.7"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
@@ -1757,29 +1781,29 @@ private final class VisibleHistoryCache {
     }
 }
 struct MainView: View {
-    @State private var visibleCache=VisibleHistoryCache()
+    @ClipboardViewState private var visibleCache=VisibleHistoryCache()
     @ObservedObject var store: Store
-    @State private var search = ""
-    @State private var tab = "All"
-    @State private var filter = "All types"
-    @State private var sortOrder = "Newest"
-    @State private var sourceFilter = ""
-    @State private var dateFilter = "Any time"
+    @ClipboardViewState private var search = ""
+    @ClipboardViewState private var tab = "All"
+    @ClipboardViewState private var filter = "All types"
+    @ClipboardViewState private var sortOrder = "Newest"
+    @ClipboardViewState private var sourceFilter = ""
+    @ClipboardViewState private var dateFilter = "Any time"
     @Environment(\.colorScheme) private var systemScheme
-    @State private var selection = Set<UUID>()
-    @State private var selectionAnchor: UUID?
-    @State private var explicitlyDeselected = false
-    @State private var preview: Clip?
-    @State private var showNotes = false
-    @State private var editingClip: Clip?
-    @State private var rename = false
-    @State private var renameID: UUID?
-    @State private var label = ""
-    @State private var confirm = false
-    @State private var deleteIDs=Set<UUID>()
-    @State private var bulkDelete=false
-    @State private var bulkItems:[Clip]=[]
-    @State private var clearHistory = false
+    @ClipboardViewState private var selection = Set<UUID>()
+    @ClipboardViewState private var selectionAnchor: UUID?
+    @ClipboardViewState private var explicitlyDeselected = false
+    @ClipboardViewState private var preview: Clip?
+    @ClipboardViewState private var showNotes = false
+    @ClipboardViewState private var editingClip: Clip?
+    @ClipboardViewState private var rename = false
+    @ClipboardViewState private var renameID: UUID?
+    @ClipboardViewState private var label = ""
+    @ClipboardViewState private var confirm = false
+    @ClipboardViewState private var deleteIDs=Set<UUID>()
+    @ClipboardViewState private var bulkDelete=false
+    @ClipboardViewState private var bulkItems:[Clip]=[]
+    @ClipboardViewState private var clearHistory = false
     @FocusState private var searchFocused: Bool
     var results: [Clip] {
         let key=VisibleHistoryCache.Key(revision:store.historyRevision,query:search,tab:tab,filter:filter,sort:sortOrder,source:sourceFilter,date:dateFilter,queue:tab=="Queue" ? store.queue:[],minute:dateFilter=="Any time" ? 0:Int(Date().timeIntervalSince1970/60))
@@ -1915,14 +1939,14 @@ struct MainView: View {
 }
 struct PasteQueueView: View {
     @ObservedObject var store: Store
-    @State private var name = ""
-    @State private var naming = false
-    @State private var renameClip: UUID?
-    @State private var renameSet: UUID?
-    @State private var selectedSet: UUID?
-    @State private var confirmLoad = false
-    @State private var confirmClear = false
-    @State private var confirmDeleteSet = false
+    @ClipboardViewState private var name = ""
+    @ClipboardViewState private var naming = false
+    @ClipboardViewState private var renameClip: UUID?
+    @ClipboardViewState private var renameSet: UUID?
+    @ClipboardViewState private var selectedSet: UUID?
+    @ClipboardViewState private var confirmLoad = false
+    @ClipboardViewState private var confirmClear = false
+    @ClipboardViewState private var confirmDeleteSet = false
     private var items: [Clip] {
         let map=Dictionary(store.clips.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
         return store.queue.compactMap{map[$0]}
@@ -1986,11 +2010,11 @@ struct BulkDeleteView:View {
     @ObservedObject var store:Store
     let items:[Clip]
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen:Set<UUID>
-    @State private var confirmation=false
+    @ClipboardViewState private var chosen:Set<UUID>
+    @ClipboardViewState private var confirmation=false
     init(store:Store,items:[Clip],initial:Set<UUID>){
         self.store=store;self.items=items
-        _chosen=State(initialValue:initial.intersection(Set(items.map(\.id))))
+        _chosen=ClipboardViewState(initialValue:initial.intersection(Set(items.map(\.id))))
     }
     var vi:Bool{store.language=="vi"}
     var body:some View{
@@ -2026,7 +2050,7 @@ struct BulkDeleteView:View {
 struct NoteListView: View {
     @ObservedObject var store: Store
     @Environment(\.dismiss) var dismiss
-    @State private var deleteID: UUID? = nil
+    @ClipboardViewState private var deleteID: UUID? = nil
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack { Text(store.tr("Notes")).font(.title2.bold()); Spacer(); Button(store.tr("New note")) { store.newNote() }; Button(store.tr("Done")) { dismiss() } }
@@ -2055,7 +2079,7 @@ struct NoteListView: View {
 struct PinnedNoteView: View {
     @ObservedObject var store: Store
     let id: UUID
-    @State private var confirmDelete = false
+    @ClipboardViewState private var confirmDelete = false
     var note: PinnedNote? { store.notes.first(where: { $0.id == id }) }
     var paper: Color {
         switch note?.color {
@@ -2115,7 +2139,7 @@ struct ClipInteractiveRow: View {
     let clip: Clip
     @ObservedObject var store: Store
     let onClick: (NSEvent.ModifierFlags, Int) -> Void
-    @State private var hovering = false
+    @ClipboardViewState private var hovering = false
     var body: some View {
         HStack(spacing: 5) {
             ClipRow(clip: clip, size: store.rowSize, fontSize: store.fontSize, kindLabel: store.tr(clip.kind), language: store.language)
@@ -2158,11 +2182,11 @@ struct ClipEditView: View {
     let clip: Clip
     @ObservedObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var content: String
-    @State private var failed = false
+    @ClipboardViewState private var content: String
+    @ClipboardViewState private var failed = false
     init(clip: Clip, store: Store) {
         self.clip = clip; self.store = store
-        _content = State(initialValue: clip.text)
+        _content = ClipboardViewState(initialValue: clip.text)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2202,15 +2226,15 @@ struct PreviewView: View {
 }
 struct ShortcutSettings: View {
     @ObservedObject var store: Store
-    @State private var recording: String? = nil
-    @State private var monitor: Any? = nil
-    @State private var message = ""
-    @State private var choosing: String? = nil
-    @State private var chosenCode: UInt32 = 9
-    @State private var command = false
-    @State private var control = false
-    @State private var option = false
-    @State private var shift = false
+    @ClipboardViewState private var recording: String? = nil
+    @ClipboardViewState private var monitor: Any? = nil
+    @ClipboardViewState private var message = ""
+    @ClipboardViewState private var choosing: String? = nil
+    @ClipboardViewState private var chosenCode: UInt32 = 9
+    @ClipboardViewState private var command = false
+    @ClipboardViewState private var control = false
+    @ClipboardViewState private var option = false
+    @ClipboardViewState private var shift = false
     var keyChoices: [GlobalShortcut] {
         let choices = GlobalShortcut.selectableKeys
         if let name = choosing, let current = store.globalShortcuts[name], !choices.contains(where: { $0.code == current.code }) {
@@ -2345,12 +2369,12 @@ struct SmoothAccentPicker: View {
     let store: Store
     let current: Color
     let title: String
-    @State private var draft: Color
-    @State private var pending: [Double]?
-    @State private var commitTask: Task<Void,Never>?
+    @ClipboardViewState private var draft: Color
+    @ClipboardViewState private var pending: [Double]?
+    @ClipboardViewState private var commitTask: Task<Void,Never>?
     init(store:Store,current:Color,title:String) {
         self.store=store;self.current=current;self.title=title
-        _draft=State(initialValue:current)
+        _draft=ClipboardViewState(initialValue:current)
     }
     private func commit() {
         commitTask?.cancel();commitTask=nil
@@ -2383,13 +2407,13 @@ private struct ResponsiveSettingSlider: View {
     let range:ClosedRange<Double>
     let step:Double
     let title:(Double)->String
-    @State private var draft:Double
-    @State private var dragging=false
-    @State private var pending=false
-    @State private var task:Task<Void,Never>?
+    @ClipboardViewState private var draft:Double
+    @ClipboardViewState private var dragging=false
+    @ClipboardViewState private var pending=false
+    @ClipboardViewState private var task:Task<Void,Never>?
     init(value:Binding<Double>,in range:ClosedRange<Double>,step:Double,title:@escaping(Double)->String){
         _value=value; self.range=range; self.step=step; self.title=title
-        _draft=State(initialValue:value.wrappedValue)
+        _draft=ClipboardViewState(initialValue:value.wrappedValue)
     }
     private func commit(){
         task?.cancel();task=nil
@@ -2606,12 +2630,12 @@ exit 1
 }
 struct OCPUpdateView: View {
     @ObservedObject var store:Store
-    @State private var choices:[OCPUpdateChoice]=[]
-    @State private var selected:String=""
-    @State private var busy=false
-    @State private var notice=""
-    @State private var confirm=false
-    @State private var localDMG:URL?
+    @ClipboardViewState private var choices:[OCPUpdateChoice]=[]
+    @ClipboardViewState private var selected:String=""
+    @ClipboardViewState private var busy=false
+    @ClipboardViewState private var notice=""
+    @ClipboardViewState private var confirm=false
+    @ClipboardViewState private var localDMG:URL?
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
     private func check(){
         busy=true;notice=store.local("Đang kiểm tra phiên bản…","Checking versions…")
@@ -2674,8 +2698,8 @@ struct OCPUpdateView: View {
 struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
-    @State private var login = SMAppService.mainApp.status == .enabled
-    @State private var selectedTab = "General"
+    @ClipboardViewState private var login = SMAppService.mainApp.status == .enabled
+    @ClipboardViewState private var selectedTab = "General"
     private let tabs=["General","Appearance","Sounds","Shortcuts","Privacy","Data","Updates"]
     var body: some View { VStack(alignment: .leading, spacing: 12) {
         HStack { Text(store.tr("Settings")).font(.title2.bold()); Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }
@@ -2758,15 +2782,15 @@ private final class LANKey { let key = P256.KeyAgreement.PrivateKey() }
 }
 struct LANPairView: View {
     @ObservedObject var store: Store
-    @State private var limitText=""
-    @State private var limitError=false
-    @State private var state = 0
-    @State private var remaining = 0
-    @State private var info = ""
-    @State private var code = ""
-    @State private var ip = ""
-    @State private var entered = ""
-    @State private var result = ""
+    @ClipboardViewState private var limitText=""
+    @ClipboardViewState private var limitError=false
+    @ClipboardViewState private var state = 0
+    @ClipboardViewState private var remaining = 0
+    @ClipboardViewState private var info = ""
+    @ClipboardViewState private var code = ""
+    @ClipboardViewState private var ip = ""
+    @ClipboardViewState private var entered = ""
+    @ClipboardViewState private var result = ""
     let clock = Timer.publish(every:0.25,on:.main,in:.common).autoconnect()
     func tr(_ vi:String,_ en:String)->String { store.local(vi,en) }
     func read(_ f:(UnsafeMutablePointer<CChar>?,Int32)->Int32)->String {
