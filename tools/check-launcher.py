@@ -105,3 +105,11 @@ with tempfile.TemporaryDirectory() as tmp:
     (fixture/"accepted.patch").write_text(patch+"+changed\n")
     assert module.recover(root2,"b"*40)==""
 print("PASS large patch recovery and exact SHA256 guard")
+
+# Structural checks for guarded submit; real Chrome delivery needs a local session.
+assert b"AMBIGUOUS_SEND" in body
+assert b"canonical(text())===canonical(msg)" in body
+assert b"Hybrid composer verify:" in body
+assert b"Hybrid composer submit:" in body
+assert b"do not click or press Enter again" in body
+print("PASS guarded composer submit source checks")

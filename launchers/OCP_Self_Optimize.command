@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v3.0. Runs only the experimental branch.
+# OCP one-click launcher v3.1. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -118,7 +118,7 @@ def save_failure(logpath,stage,code,extra=""):
     report_text=redact_report(
         "=== OCP DEBUG REPORT ===\n"
         +"Time: "+datetime.datetime.now().isoformat()+"\n"
-        +"Project: Open Clipboard Pro\nWatcher: 3.0\n"
+        +"Project: Open Clipboard Pro\nWatcher: 3.1\n"
         +f"App: {current_version}\nCommit: {current_full_commit}\nRound: {last_round}\nStage: {stage}\nExit: {code}\n"
         +"=== SYSTEM ===\n"+command(["/usr/bin/sw_vers"])+"\n"+command(["/usr/bin/uname","-m"])+"\n"
         +"=== FAILURE ===\n"+extra+"\n"
@@ -416,6 +416,11 @@ COMPOSER_JS=r"""((action,msg,marker)=>{
  const form=e.closest('form')||e.closest('[data-type="unified-composer"]')||e.parentElement?.parentElement;
  if(!form)return 'NO_COMPOSER';
  const text=()=>e.value??e.innerText??'';
+ const norm=x=>x.replace(/\r\n/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\u200c\u200d\ufeff]/g,'').trim();
+ // ProseMirror may represent line breaks as paragraphs and empty trailing blocks.
+ // Preserve non-whitespace characters exactly; ignore layout-only whitespace.
+ const canonical=x=>norm(x).replace(/\s+/g,' ');
+ const same=()=>canonical(text())===canonical(msg)&&text().includes(marker);
  const attachments=[...form.querySelectorAll('button[aria-label],button[title],[data-testid]')].some(b=>visible(b)&&/remove (file|attachment)|delete attachment|xóa (tệp|tệp đính kèm)|gỡ tệp|file-attachment|pasted-text/i.test((b.getAttribute('aria-label')||'')+' '+(b.title||'')+' '+(b.getAttribute('data-testid')||'')));
  if(action==='ready')return text().trim()||attachments?'DRAFT_EXISTS':'READY';
  if(action==='insert'){
@@ -425,11 +430,18 @@ COMPOSER_JS=r"""((action,msg,marker)=>{
   else{const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;if(!setter)return 'INSERT_FAILED';setter.call(e,msg);e.dispatchEvent(new Event('input',{bubbles:true}));}
   return 'INSERTED';
  }
- const norm=x=>x.replace(/\r\n/g,'\n').replace(/\u00a0/g,' ').trim();
- if(attachments||norm(text())!==norm(msg))return 'DRAFT_CHANGED';
- const buttons=[...form.querySelectorAll('button')].filter(b=>visible(b)&&b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]'));
- if(buttons.length!==1||buttons[0].disabled||buttons[0].getAttribute('aria-disabled')==='true')return 'NO_SEND';
- if(action==='send'){buttons[0].click();return 'CLICKED';}
+ if(attachments||!same())return 'DRAFT_CHANGED';
+ const label=b=>[b.getAttribute('aria-label'),b.title,b.getAttribute('data-testid')].filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').trim().toLowerCase();
+ const isSend=b=>b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]')||/^(send( prompt| message)?|gui( loi nhac| tin nhan| yeu cau)?)(\s|$)/.test(label(b));
+ let button=null;
+ for(let root=e.parentElement,n=0;root&&n<14&&root!==document.body&&root.tagName!=='MAIN';root=root.parentElement,n++){
+  if(root.querySelector('[data-message-author-role]'))break;
+  const candidates=[...root.querySelectorAll('button')].filter(b=>visible(b)&&isSend(b));
+  if(candidates.length>1)return 'AMBIGUOUS_SEND';
+  if(candidates.length===1){button=candidates[0];break;}
+ }
+ if(!button||button.disabled||button.matches(':disabled')||button.getAttribute('aria-disabled')==='true')return 'NO_SEND';
+ if(action==='send'){button.click();return 'CLICKED';}
  return 'READY_TO_SEND';
 })"""
 def send_hybrid(path,sha,report_sha=None):
@@ -466,19 +478,24 @@ def send_hybrid(path,sha,report_sha=None):
     if stop or remote()!=sha:return "SUPERSEDED"
     receipt.write_text("UNCERTAIN")
     if js("insert",msg)!="INSERTED":return "UNCERTAIN"
-    for _ in range(8):
+    for _ in range(30):
         if stop:return "UNCERTAIN"
-        time.sleep(.4)
+        time.sleep(.5)
         state=js("verify",msg)
+        log("Hybrid composer verify:",state or "NO_RESPONSE")
         if state=="READY_TO_SEND":break
         if state=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
     else:return "UNCERTAIN"
     if stop or remote()!=sha:return "UNCERTAIN"
-    if js("send",msg)!="CLICKED":return "UNCERTAIN"
-    for _ in range(10):
+    clicked=js("send",msg)
+    log("Hybrid composer submit:",clicked or "NO_RESPONSE")
+    if clicked=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+    if clicked!="CLICKED":return "UNCERTAIN"
+    for _ in range(30):
         if stop:return "UNCERTAIN"
         time.sleep(.5)
         if js("probe")=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+    log("Hybrid delivery not confirmed; do not click or press Enter again.")
     return "UNCERTAIN"
 
 def deliver_report(path,sha,report_sha=None):
@@ -520,7 +537,7 @@ def recover_previous(src,sha,work):
         log("Báo cáo phục hồi:",saved)
     return result
 
-log("OCP watcher v3.0 | Hybrid full patch recovery + four-line stage detail")
+log("OCP watcher v3.1 | reviewed Hybrid app candidate + guarded auto-send")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
     try:open_chat()

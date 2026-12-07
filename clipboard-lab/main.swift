@@ -180,6 +180,7 @@ struct Clip: Codable, Identifiable, Hashable {
     var isPinned: Bool { pinnedAt != nil }
     var canEditText: Bool { files.isEmpty && kind != "Image" && (first(.string) != nil || first(.rtf) != nil || first(.html) != nil || first(.URL) != nil) }
     var updated = Date()
+    private static let hexDigits = Array("0123456789abcdef".utf8)
     var fingerprint: String {
         var hash = SHA256()
         for item in items {
@@ -188,9 +189,20 @@ struct Clip: Codable, Identifiable, Hashable {
             }
             hash.update(data: Data([255]))
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        var hex = [UInt8]()
+        hex.reserveCapacity(SHA256.Digest.byteCount * 2)
+        for byte in hash.finalize() {
+            hex.append(Self.hexDigits[Int(byte >> 4)])
+            hex.append(Self.hexDigits[Int(byte & 15)])
+        }
+        return String(decoding: hex, as: UTF8.self)
     }
-    func first(_ type: NSPasteboard.PasteboardType) -> Data? { items.lazy.compactMap { $0.formats[type.rawValue] }.first }
+    func first(_ type: NSPasteboard.PasteboardType) -> Data? {
+        for item in items {
+            if let data = item.formats[type.rawValue] { return data }
+        }
+        return nil
+    }
     var files: [URL] { items.compactMap { p in
         guard let d = p.formats[NSPasteboard.PasteboardType.fileURL.rawValue], let s = String(data: d, encoding: .utf8) else { return nil }; return URL(string: s)
     } }
@@ -202,7 +214,8 @@ struct Clip: Codable, Identifiable, Hashable {
         return ""
     }
     var image: NSImage? { for t in [NSPasteboard.PasteboardType.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")] { if let d = first(t), let image = NSImage(data: d) { return image } }; return nil }
-    var kind: String { if !files.isEmpty { return "Files" }; if first(.png) != nil || first(.tiff) != nil || first(NSPasteboard.PasteboardType("public.jpeg")) != nil { return "Image" }; if first(.rtf) != nil || first(.html) != nil { return "Rich text" }; if !text.isEmpty { return "Text" }; return "Other" }
+    var hasImageData: Bool { first(.png) != nil || first(.tiff) != nil || first(NSPasteboard.PasteboardType("public.jpeg")) != nil }
+    var kind: String { if !files.isEmpty { return "Files" }; if hasImageData { return "Image" }; if first(.rtf) != nil || first(.html) != nil { return "Rich text" }; if !text.isEmpty { return "Text" }; return "Other" }
     var summary: String { if !title.isEmpty { return title }; if !files.isEmpty { return files.map(\.lastPathComponent).joined(separator: ", ") }; if kind == "Image" { return ClipboardThumbnailCache.shared.dimensionLabel(self) }; if !text.isEmpty { return text }; return "\(items.count) clipboard item(s)" }
 }
 // A single rich clipboard document, in visible list order. Plain text is a fallback.
@@ -253,13 +266,14 @@ enum BatchClipboard {
         func fail(_ vi:String,_ en:String)->Payload? { failure?(vi,en);return nil }
         guard clips.count>=2,clips.count<=maxItems else{return fail("Chọn từ 2–1.000 mục.","Select 2–1,000 items.")}
         let rich=NSMutableAttributedString(string:"")
-        let hasImage=clips.contains { $0.files.isEmpty && $0.kind=="Image" }
-        var html="<html><body>",texts:[String]=[],size=0
+        let hasImage=clips.contains { $0.hasImageData && $0.files.isEmpty }
+        var html="<html><body>",texts:[String]=[],size=0,textBytes=0
         var rtf=Data("{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0{\\fonttbl{\\f0 Helvetica;}}\\f0\\fs22\n".utf8)
         for (index,c) in clips.enumerated(){
             func tooLarge()->Payload? { fail("Vượt 1.024 MiB tại mục \(index+1). Hãy chia nhóm nhỏ hơn.","Batch exceeds 1,024 MiB at item \(index+1). Split the batch.") }
             if hasImage && index>0 {rich.append(NSAttributedString(string:"\n"));html+="<br>";rtf.append(contentsOf:"\\par\n".utf8)}
-            if c.files.isEmpty && c.kind=="Image" {
+            let files = c.files
+            if files.isEmpty && c.hasImageData {
                 var png=c.first(.png)
                 if png==nil,let tiff=c.image?.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff){png=rep.representation(using:.png,properties:[:])}
                 guard let bytes=png,!bytes.isEmpty,let image=NSImage(data:bytes) else{return fail("Ảnh ở mục \(index+1) không đọc được.","Image at item \(index+1) cannot be decoded.")}
@@ -272,10 +286,13 @@ enum BatchClipboard {
                 rich.append(NSAttributedString(attachment:attachment))
                 html+="<img src=\"data:image/png;base64,\(bytes.base64EncodedString())\">"
             }else{
-                let value=c.files.isEmpty ? c.text : c.files.map(\.path).joined(separator:"\n")
+                let value=files.isEmpty ? c.text : files.map(\.path).joined(separator:"\n")
                 guard !value.isEmpty else{return fail("Mục \(index+1) không đọc được. Hãy bỏ chọn riêng mục đó.","Item \(index+1) is unreadable. Deselect it.")}
-                guard value.utf8.count<=maxBytes-size else{return tooLarge()}
-                size+=value.utf8.count;texts.append(value)
+                let byteCount = value.utf8.count
+                guard byteCount <= maxBytes - size else { return tooLarge() }
+                size += byteCount
+                textBytes += byteCount
+                texts.append(value)
                 if hasImage {
                     let encoded=rtfText(value)
                     guard encoded.count<=maxRichBytes-rtf.count-1 else{return tooLarge()}
@@ -285,7 +302,14 @@ enum BatchClipboard {
             }
         }
         var formats:[String:Data]=[:]
-        if !texts.isEmpty {formats[NSPasteboard.PasteboardType.string.rawValue]=Data(texts.joined(separator:"\n").utf8)}
+        if !texts.isEmpty {
+            var plain = Data(capacity: textBytes + texts.count - 1)
+            for (index, text) in texts.enumerated() {
+                if index > 0 { plain.append(10) }
+                plain.append(contentsOf: text.utf8)
+            }
+            formats[NSPasteboard.PasteboardType.string.rawValue] = plain
+        }
         if hasImage {
             guard rtf.count<maxRichBytes else{return fail("RTF gộp vượt 2 GiB.","Combined RTF exceeds 2 GiB.")}
             rtf.append(125)
@@ -312,14 +336,27 @@ private enum HistoryArchiveWriter {
         let handle = try FileHandle(forWritingTo: temp)
         defer { try? handle.close() }
         let encoder = JSONEncoder()
-        try handle.write(contentsOf: Data("{\"clips\":[".utf8))
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let bufferLimit = 64 * 1024
+        var buffer = Data("{\"clips\":[".utf8)
+        buffer.reserveCapacity(bufferLimit)
         for (index, clip) in archive.clips.enumerated() {
             try autoreleasepool {
-                if index > 0 { try handle.write(contentsOf: Data([44])) }
-                try handle.write(contentsOf: encoder.encode(clip))
+                let encoded = try encoder.encode(clip)
+                if index > 0 { buffer.append(44) }
+                if encoded.count > bufferLimit - buffer.count {
+                    try handle.write(contentsOf: buffer)
+                    buffer.removeAll(keepingCapacity: true)
+                }
+                if encoded.count >= bufferLimit {
+                    try handle.write(contentsOf: encoded)
+                } else {
+                    buffer.append(encoded)
+                }
             }
         }
-        try handle.write(contentsOf: Data("],\"deleted\":".utf8))
+        buffer.append(contentsOf: "],\"deleted\":".utf8)
+        try handle.write(contentsOf: buffer)
         try handle.write(contentsOf: encoder.encode(archive.deleted))
         try handle.write(contentsOf: Data([125]))
         try handle.synchronize()
@@ -1129,7 +1166,11 @@ final class Store: ObservableObject {
         syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.sync() }
         syncTimer?.tolerance = 5
     }
-    func rebuildIndex() { fingerprints = [:]; for c in clips { fingerprints[c.fingerprint] = c.id } }
+    func rebuildIndex() {
+        fingerprints.removeAll(keepingCapacity: true)
+        fingerprints.reserveCapacity(clips.count)
+        for clip in clips { fingerprints[clip.fingerprint] = clip.id }
+    }
     func poll() {
         let pb = NSPasteboard.general; let count = pb.changeCount
         guard count != lastChange else { return }; lastChange = count
@@ -1265,7 +1306,11 @@ final class Store: ObservableObject {
     }
     @discardableResult func copyBatch(_ items:[Clip],direct:Bool=false)->Bool {
         guard !items.isEmpty else{return false}
-        if items.count==1 {if direct{paste(items[0]);return true};return copy(items[0])}
+        if items.count == 1 {
+            guard copy(items[0], feedback: !direct) else { return false }
+            if direct { controller?.directPaste() }
+            return true
+        }
         guard items.count>=2,items.count<=BatchClipboard.maxItems else{error=local("Chọn từ 2–1.000 mục.","Select 2–1,000 items.");return false}
         if items.allSatisfy({ !$0.files.isEmpty }) {
             let files=items.flatMap(\.files)
@@ -1935,24 +1980,46 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 enum SmartFind {
     static func normalize(_ s:String)->String {
-        s.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"vi")).lowercased().replacingOccurrences(of:"đ",with:"d")
+        if s.utf8.allSatisfy({ $0 < 128 }) { return s.lowercased() }
+        let folded = s.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"vi")).lowercased()
+        return folded.contains("đ") ? folded.replacingOccurrences(of:"đ",with:"d") : folded
     }
     static func words(_ s:String)->[String] { s.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init) }
     static func near(_ a:String,_ b:String)->Bool {
         let x=Array(a), y=Array(b), limit=x.count>=7 ? 2:1
         guard x.count>=3, x.count<=40, abs(x.count-y.count)<=limit else{return false}
-        var prev=Array(0...y.count), older=prev
+        var prev=Array(0...y.count)
+        var older=Array(repeating:0,count:y.count+1)
+        var row=older
         for i in 1...x.count {
-            var row=[i]+Array(repeating:0,count:y.count)
+            row[0]=i
             if !y.isEmpty { for j in 1...y.count {
                 row[j]=min(prev[j]+1,row[j-1]+1,prev[j-1]+(x[i-1]==y[j-1] ? 0:1))
                 if i>1 && j>1 && x[i-1]==y[j-2] && x[i-2]==y[j-1] {row[j]=min(row[j],older[j-2]+1)}
             }}
-            older=prev;prev=row
+            swap(&older, &prev)
+            swap(&prev, &row)
         }
         return prev[y.count]<=limit
     }
     struct Query {
+        // Reuse comparisons for words shared across clips during this search.
+        private final class WordMatches {
+            var values: [String: [Substring: Bool]] = [:]
+            var count = 0
+
+            func matches(_ token: String, _ word: Substring) -> Bool {
+                if let match = values[token]?[word] { return match }
+                let match = SmartFind.near(token, String(word))
+                if count < 512 {
+                    // Own the word's bytes so the cache cannot retain an entire clip.
+                    values[token, default: [:]][Substring(String(word))] = match
+                    count += 1
+                }
+                return match
+            }
+        }
+        private let wordMatches = WordMatches()
         let normalized:String
         let tokens:[String]
         init(_ input:String) {
@@ -1971,9 +2038,32 @@ enum SmartFind {
             let hay=folded.joined(separator:" ")
             let missing=tokens.filter{!hay.contains($0)}
             if missing.isEmpty {return 1}
-            let ws=Array(SmartFind.words(String(hay.prefix(24000))).prefix(1500))
-            for t in missing {guard ws.contains(where:{SmartFind.near(t,$0)}) else{return nil}}
-            return 1+2*missing.count
+            var pending = missing.map { (token: $0, length: $0.count) }
+            guard pending.allSatisfy({ (3...40).contains($0.length) }) else { return nil }
+            let prefix = hay.prefix(24000)
+            var cursor = prefix.startIndex
+            var wordCount = 0
+            while cursor < prefix.endIndex && wordCount < 1500 {
+                let start = cursor
+                var length = 0
+                while cursor < prefix.endIndex {
+                    let character = prefix[cursor]
+                    guard character.isLetter || character.isNumber else { break }
+                    length += 1
+                    prefix.formIndex(after: &cursor)
+                }
+                if length > 0 {
+                    wordCount += 1
+                    let word = prefix[start..<cursor]
+                    pending.removeAll {
+                        abs($0.length - length) <= ($0.length >= 7 ? 2 : 1)
+                            && wordMatches.matches($0.token, word)
+                    }
+                    if pending.isEmpty { return 1 + 2 * missing.count }
+                }
+                if cursor < prefix.endIndex { prefix.formIndex(after: &cursor) }
+            }
+            return nil
         }
     }
     static func score(_ query:String,_ fields:[String])->Int? { Query(query).score(fields) }
@@ -2025,21 +2115,28 @@ struct MainView: View {
     }
     private func computeResults() -> [Clip] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let queueIDs=Set(store.queue)
-        let queueOrder=Dictionary(uniqueKeysWithValues:store.queue.enumerated().map{($0.element,$0.offset)})
+        let queueIDs = tab == "Queue" ? Set(store.queue) : []
         let query=SmartFind.Query(q)
         let cutoff=Date().addingTimeInterval(-7 * 86400)
-        let candidates = store.clips.filter { c in
+        let unfiltered = tab == "All" && filter == "All types" && sourceFilter.isEmpty && dateFilter == "Any time"
+        let candidates = unfiltered ? store.clips : store.clips.filter { c in
             (sourceFilter.isEmpty || c.app == sourceFilter) && (dateFilter == "Any time" || (dateFilter == "Today" && Calendar.current.isDateInToday(c.date)) || (dateFilter == "Last 7 days" && c.date >= cutoff)) && (tab == "All" || (tab == "Favorites" && c.favorite) || (tab == "Queue" && queueIDs.contains(c.id))) && (filter == "All types" || c.kind == filter)
         }
-        let scored: [(Clip,Int)] = q.isEmpty ? candidates.map{($0,0)} : candidates.compactMap { c -> (Clip,Int)? in guard let score = query.score([c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
-        let matching = scored.map{$0.0}
-        if tab == "Queue" { return matching.sorted { (queueOrder[$0.id] ?? Int.max) < (queueOrder[$1.id] ?? Int.max) } }
+        let scored: [(Clip,Int)] = q.isEmpty ? [] : candidates.compactMap { c -> (Clip,Int)? in guard let score = query.score([c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
+        let matching = q.isEmpty ? candidates : scored.map{$0.0}
+        if tab == "Queue" {
+            let queueOrder = Dictionary(uniqueKeysWithValues: store.queue.enumerated().map { ($0.element, $0.offset) })
+            return matching.sorted { (queueOrder[$0.id] ?? Int.max) < (queueOrder[$1.id] ?? Int.max) }
+        }
         let pinned = matching.filter(\.isPinned).sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
-        let normal = matching.filter { !$0.isPinned }
+        if q.isEmpty && sortOrder == "Newest" && pinned.isEmpty { return matching }
+        let normal = pinned.isEmpty ? matching : matching.filter { !$0.isPinned }
         if !q.isEmpty && sortOrder == "Newest" { return pinned + scored.filter{!$0.0.isPinned}.enumerated().sorted{ $0.element.1 == $1.element.1 ? $0.offset < $1.offset : $0.element.1 < $1.element.1 }.map{$0.element.0} }
         if sortOrder == "Oldest" { return pinned + normal.sorted { $0.date < $1.date } }
-        if sortOrder == "A–Z" { return pinned + normal.sorted { $0.summary.localizedStandardCompare($1.summary) == .orderedAscending } }
+        if sortOrder == "A–Z" {
+            return pinned + normal.map { ($0, $0.summary) }
+                .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map { $0.0 }
+        }
         return pinned + normal
     }
     var selected: [Clip] { let visible=results; if selection.isEmpty {return explicitlyDeselected ? [] : Array(visible.prefix(1))}; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty && !explicitlyDeselected ? Array(visible.prefix(1)) : s }
@@ -2100,7 +2197,8 @@ struct MainView: View {
     func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
     var body: some View {
         let visible=results
-        let active=selected.first
+        let activeSelection = selected
+        let active = activeSelection.first
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "clipboard.fill").font(.system(size: 22)).foregroundStyle(accent)
@@ -2129,13 +2227,13 @@ struct MainView: View {
                 Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden()
                 Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 14).padding(.bottom, 8)
-            if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
+            if activeSelection.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(activeSelection.count) mục" : "\(activeSelection.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
-            else { List { ForEach(visible) { c in
+            else { List(visible) { c in
                 ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowBackground(selection.contains(c.id) ? accent.opacity(0.23) : Color.clear).contextMenu {
                     Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.local("Đổi tên gợi nhớ","Rename clipping")) { renameID = c.id; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
-            } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
+            }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
             Divider()
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
@@ -2199,7 +2297,7 @@ struct PasteQueueView: View {
                         HStack(spacing:6){
                             Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
                             Text(String((store.queue.firstIndex(of:clip.id) ?? 0)+1)).monospacedDigit().foregroundStyle(.secondary)
-                            ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,kindLabel:store.tr(clip.kind),language:store.language)
+                            ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,translate:store.tr,language:store.language)
                             Button{renameClip=clip.id;renameSet=nil;name=clip.title;naming=true}label:{Image(systemName:"pencil")}.buttonStyle(.borderless).help(store.local("Đổi tên gợi nhớ","Rename clipping"))
                             Button{store.removeFromQueue([clip.id])}label:{Image(systemName:"minus.circle")}.buttonStyle(.borderless).help(store.local("Chỉ bỏ khỏi hàng đợi","Remove from queue only"))
                         }.disabled(store.queuePastePending)
@@ -2359,14 +2457,15 @@ struct ClipInteractiveRow: View {
     let onClick: (NSEvent.ModifierFlags, Int) -> Void
     @ClipboardViewState private var hovering = false
     var body: some View {
+        let row = ClipRow(clip: clip, size: store.rowSize, fontSize: store.fontSize, translate: store.tr, language: store.language)
         HStack(spacing: 5) {
-            ClipRow(clip: clip, size: store.rowSize, fontSize: store.fontSize, kindLabel: store.tr(clip.kind), language: store.language)
+            row
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .overlay { ClipRowClickTarget(action:onClick) }
             VStack(alignment:.trailing,spacing:2) {
                 TimelineView(.periodic(from: Date(), by: 60)) { context in
-                    Text(ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,kindLabel:store.tr(clip.kind),language:store.language).age(context.date)).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    Text(row.age(context.date)).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 }
                 HStack(spacing:5) {
             Button { store.favorite([clip.id]) } label: {
@@ -2421,7 +2520,7 @@ struct ClipEditView: View {
     }
 }
 struct ClipRow: View {
-    let clip: Clip; let size: Double; let fontSize: Double; let kindLabel: String; let language: String
+    let clip: Clip; let size: Double; let fontSize: Double; let translate: (String) -> String; let language: String
     func age(_ now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(clip.date) / 60))
         if minutes == 0 { return language == "vi" ? "Vừa xong" : "Just now" }
@@ -2441,9 +2540,11 @@ struct ClipRow: View {
         return image
     }
     var body: some View {
-        HStack(spacing: 11) {
-            Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(String(clip.summary.prefix(512))).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.first(.string)?.count ?? clip.text.utf8.count) B" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
+        let kind = clip.kind
+        let kindLabel = translate(kind)
+        return HStack(spacing: 11) {
+            Group { if kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(String(clip.summary.prefix(512))).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (kind == "Text" ? "  •  \(clip.first(.string)?.count ?? clip.text.utf8.count) B" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.padding(.vertical, 4).frame(minHeight: size).accessibilityElement(children: .combine)
     }
 }
@@ -3006,7 +3107,22 @@ struct OCPUpdateView: View {
 struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
-    @ClipboardViewState private var login = SMAppService.mainApp.status == .enabled
+    @ClipboardViewState private var login = false
+    private var loginBinding: Binding<Bool> {
+        Binding(get: { login }, set: { enabled in
+            let service = SMAppService.mainApp
+            do {
+                if enabled { try service.register() } else { try service.unregister() }
+            } catch {
+                store.status = "Login item: \(error.localizedDescription)"
+            }
+            login = service.status == .enabled
+        })
+    }
+    private func refreshLoginStatus() {
+        let enabled = SMAppService.mainApp.status == .enabled
+        if login != enabled { login = enabled }
+    }
     @ClipboardViewState private var selectedTab = "General"
     private let tabs=["General","Appearance","Sounds","Shortcuts","Privacy","Data","Updates"]
     var body: some View { VStack(alignment: .leading, spacing: 12) {
@@ -3015,7 +3131,7 @@ struct SettingsView: View {
         Group {
           switch selectedTab {
           case "General":
-            ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames.map{$0.0},id:\.self){code in Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)} }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
+            ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames, id: \.0) { locale in Text(locale.1).tag(locale.0) } }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: loginBinding).onAppear(perform: refreshLoginStatus).onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLoginStatus() }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
                 Picker(store.tr("Theme"),selection:$store.theme){ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"],id:\.self){Text(store.tr($0)).tag($0)}}
