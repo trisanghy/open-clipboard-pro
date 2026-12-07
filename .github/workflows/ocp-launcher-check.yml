@@ -1,0 +1,17 @@
+name: OCP launcher syntax checks
+on:
+  push:
+    branches: [experiment/self-optimize]
+    paths:
+      - 'launchers/**'
+      - 'tools/check-launcher.py'
+      - '.github/workflows/ocp-launcher-check.yml'
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/check-launcher.py

@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.1. Runs only the experimental branch.
+# OCP one-click launcher v2.2. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -10,8 +10,9 @@ if ! xcrun --find swiftc >/dev/null 2>&1; then
   exit 2
 fi
 for exe in git python3 codex; do command -v "$exe" >/dev/null || { echo "Thiếu $exe. Cần cài đặt và đăng nhập Codex CLI trước."; exit 2; }; done
+export OCP_RUNNING_LAUNCHER_SHA="$(/usr/bin/shasum -a 256 "$0" | /usr/bin/awk '{print $1}')"
 exec python3 - "$@" <<'PY'
-import datetime, fcntl, json, os, pathlib, re, signal, subprocess, sys, tempfile, time, urllib.parse
+import datetime, fcntl, hashlib, json, os, pathlib, re, signal, subprocess, sys, tempfile, time, urllib.parse
 REPO="https://github.com/trisanghy/open-clipboard-pro.git"
 BRANCH="experiment/self-optimize"
 CONFIG=pathlib.Path.home()/"Library/Application Support/OCP Self Optimize"
@@ -128,8 +129,39 @@ def terminate(p):
         try:os.killpg(p.pid,signal.SIGKILL)
         except ProcessLookupError:pass
         p.wait()
-log("OCP watcher v2.1 | 10 vòng/commit | kiểm tra GitHub mỗi 15 giây")
-open_chat()
+def stage_launcher(src):
+    candidate=src/"launchers/OCP_Self_Optimize.command"
+    content=candidate.read_bytes()
+    if hashlib.sha256(content).hexdigest()==os.environ.get("OCP_RUNNING_LAUNCHER_SHA"):
+        return None
+    subprocess.run(["/bin/bash","-n",str(candidate)],check=True)
+    # Validate the embedded Python too, because bash -n cannot parse heredocs.
+    header=b"exec python3 - "+b'"$@"'+b" <<'PY'\n"
+    if header in content:
+        embedded=content.split(header,1)[1].rsplit(b"\nPY",1)[0]
+        compile(embedded,str(candidate),"exec")
+    fd,temp=tempfile.mkstemp(prefix="launcher-",suffix=".command",dir=CONFIG)
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(content);f.flush();os.fsync(f.fileno())
+        os.chmod(temp,0o700)
+        destination=CONFIG/"latest-launcher.command"
+        os.replace(temp,destination)
+        return destination
+    finally:
+        if os.path.exists(temp):os.unlink(temp)
+
+def reload_launcher(path):
+    log("Đã xác minh cú pháp launcher mới; nạp lại ngay trong Terminal hiện tại.")
+    env=os.environ.copy()
+    env["OCP_WATCHER_RELOADED"]="1"
+    # The old runner has already stopped and its temporary clone is removed.
+    # Release the lock so the replacement process can acquire it normally.
+    LOG.flush();LOG.close();LOCK.close()
+    os.execve("/bin/bash",["/bin/bash",str(path)],env)
+
+log("OCP watcher v2.2 | tự cập nhật launcher + runner | 10 vòng/commit")
+if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":open_chat()
 last=""
 while not stop:
     sha=remote()
@@ -139,6 +171,7 @@ while not stop:
             time.sleep(1)
         continue
     log("Commit mới:",sha)
+    reload_path=None
     with tempfile.TemporaryDirectory(prefix="ocp-watch-") as work:
         src=pathlib.Path(work)/"source"
         try:
@@ -146,27 +179,33 @@ while not stop:
             actual=command(["git","-C",str(src),"rev-parse","HEAD"])
             if actual!=sha:
                 log("Commit thay đổi khi tải; tải lại.");continue
-            runner=src/"tools/self-optimize.sh"
-            subprocess.run(["/bin/bash","-n",str(runner)],check=True)
-            child=subprocess.Popen(["/bin/bash",str(runner),"--optimize","10"],cwd=src,start_new_session=True)
-            next_sha=""
-            while child.poll() is None and not stop:
-                for _ in range(15):
-                    if child.poll() is not None or stop:break
-                    time.sleep(1)
-                if stop or child.poll() is not None:break
-                v=remote()
-                if v and v!=sha:
-                    next_sha=v;log("Phát hiện runner/commit mới:",v);break
-            if stop or next_sha:terminate(child)
-            else:log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
-            last=sha
-        except (OSError,subprocess.SubprocessError) as e:
+            reload_path=stage_launcher(src)
+            if reload_path is not None:
+                log("Phát hiện thay đổi nội dung launcher trên GitHub.")
+            else:
+                runner=src/"tools/self-optimize.sh"
+                subprocess.run(["/bin/bash","-n",str(runner)],check=True)
+                child=subprocess.Popen(["/bin/bash",str(runner),"--optimize","10"],cwd=src,start_new_session=True)
+                next_sha=""
+                while child.poll() is None and not stop:
+                    for _ in range(15):
+                        if child.poll() is not None or stop:break
+                        time.sleep(1)
+                    if stop or child.poll() is not None:break
+                    v=remote()
+                    if v and v!=sha:
+                        next_sha=v;log("Phát hiện runner/commit mới:",v);break
+                if stop or next_sha:terminate(child)
+                else:log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
+                last=sha
+        except (OSError,subprocess.SubprocessError,SyntaxError) as e:
             log("Không chạy được:",e)
             for _ in range(15):
                 if stop:break
                 time.sleep(1)
         finally:
             if child is not None:terminate(child);child=None
+    if reload_path is not None and not stop:
+        reload_launcher(reload_path)
 log("Đã dừng watcher. Báo cáo:",LOGROOT)
 PY
