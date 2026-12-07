@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.6. Runs only the experimental branch.
+# OCP one-click launcher v2.7. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -27,6 +27,7 @@ last_display=None
 last_round=0
 current_version="—"
 current_commit="—"
+current_full_commit="—"
 def project_header(version,commit,columns):
     full=f"Open Clipboard Pro | v{version} | {commit}"
     short=f"OCP | v{version} | {commit}"
@@ -64,21 +65,54 @@ def read_progress(path):
     except (OSError,ValueError):pass
     return ""
 
-def save_failure(logpath,stage,code):
-    # Only synthetic benchmark logs; never inspect real clipboard history.
+def redact_report(value):
+    value=value.replace(str(pathlib.Path.home()),"~")
+    value=re.sub(r"https://(?:chatgpt\.com|chat\.openai\.com)/(?:g/|c/)[^\s\"']+","[private chat URL]",value)
+    value=re.sub(r"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/\-=]+|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})","[redacted credential]",value)
+    value=re.sub(r"(?im)^([^\n]*(?:api[_ -]?key|access[_ -]?token|password|authorization)\s*[:=]\s*)[^\n]+",r"\1[redacted]",value)
+    return value
+
+def tail_file(path,limit):
+    if path is None:return ""
     try:
-        raw=logpath.read_text(errors="replace")
-        detail=raw[-12000:]
-        # Resolve the exact per-stage output path reported by the runner.
-        paths=re.findall(r"^FAIL_LOG: (.+)$",raw,re.M)
-        if paths:
-            p=pathlib.Path(paths[-1])
-            if p.is_file() and LOGROOT in p.resolve().parents:
-                detail+="\n\n"+str(p)+"\n"+p.read_text(errors="replace")[-20000:]
+        with path.open("rb") as f:
+            f.seek(0,2);f.seek(max(0,f.tell()-limit))
+            return f.read(limit).decode("utf-8","replace")
+    except OSError:return ""
+
+def save_failure(logpath,stage,code,extra=""):
+    raw=tail_file(logpath,24000)
+    detail=""
+    paths=re.findall(r"^FAIL_LOG: (.+)$",raw,re.M)
+    if paths:
+        p=pathlib.Path(paths[-1])
+        if p.is_file() and LOGROOT.resolve() in p.resolve().parents:detail=tail_file(p,24000)
+    report_text=redact_report(
+        "=== OCP DEBUG REPORT ===\n"
+        +"Time: "+datetime.datetime.now().isoformat()+"\n"
+        +"Project: Open Clipboard Pro\nWatcher: 2.7\n"
+        +f"App: {current_version}\nCommit: {current_full_commit}\nRound: {last_round}\nStage: {stage}\nExit: {code}\n"
+        +"=== SYSTEM ===\n"+command(["/usr/bin/sw_vers"])+"\n"+command(["/usr/bin/uname","-m"])+"\n"
+        +"=== FAILURE ===\n"+extra+"\n"
+        +"=== RUNNER LOG ===\n"+(raw or "(No runner output)")+"\n"
+        +"=== STAGE LOG ===\n"+(detail or "(No separate stage log)")+"\n"
+        +"=== WATCHER LOG ===\n"+tail_file(pathlib.Path(LOG.name),12000)+"\n")
+    try:
         report=LOGROOT/"latest-error.txt"
-        report.write_text(f"Commit: {current_commit}\nGiai đoạn: {stage}\nExit: {code}\nRunner log: {logpath}\n\n"+detail)
+        tmp=LOGROOT/("error-"+str(time.time_ns())+".tmp")
+        tmp.write_text(report_text,encoding="utf-8")
+        os.replace(tmp,report)
         log("Chi tiết lỗi:",report)
     except OSError as e:log("Không ghi được báo cáo lỗi:",e)
+    try:
+        env=os.environ.copy();env.update({"LANG":"en_US.UTF-8","LC_ALL":"en_US.UTF-8"})
+        subprocess.run(["/usr/bin/pbcopy"],input=report_text.encode("utf-8"),timeout=5,check=True,capture_output=True,env=env)
+        log("Đã copy báo cáo lỗi vào clipboard.")
+        return True
+    except (OSError,subprocess.SubprocessError) as e:
+        log("Không copy được báo cáo lỗi:",e)
+        return False
+
 def command(args,timeout=15):
     try:
         p=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
@@ -165,72 +199,118 @@ on run argv
  return ""
 end run
 ''',url)=="found"
-def sidebar_links():
-    # Read only navigation link labels and URLs, not messages, composer or account data.
-    js="""JSON.stringify(Array.from(document.querySelectorAll('nav a[href], aside a[href], [data-testid="sidebar"] a[href]')).map(a=>({label:(a.innerText||a.getAttribute('aria-label')||'').trim(),url:a.href})).filter(x=>/^https:\\/\\/chatgpt\\.com\\/g\\/g-p-/.test(x.url)))"""
-    result=apple('''
+def active_route():
+    return apple('tell application "Google Chrome" to get URL of active tab of front window')
+def active_id():
+    return apple('tell application "Google Chrome" to get id of active tab of front window')
+def chrome_js(js):
+    # OMP-style check: bind to exact active tab ID and URL before reading link metadata.
+    u=active_route();tid=active_id()
+    if not tid or not re.match(r"^https://(?:chatgpt\.com|chat\.openai\.com)(?:/|$)",u):return ""
+    return apple('''
 on run argv
  tell application "Google Chrome"
-  if (count of windows) = 0 then return ""
+  if (count of windows) is 0 then error "No Chrome window"
   set t to active tab of front window
-  if URL of t starts with "https://chatgpt.com/" then return execute t javascript (item 1 of argv)
+  if ((id of t) as text) is not (item 3 of argv) then error "Chrome tab changed"
+  considering case
+   if (URL of t as text) is not (item 1 of argv) then error "Conversation changed"
+  end considering
+  tell t to execute javascript (item 2 of argv)
  end tell
- return ""
 end run
-''',js)
-    try:return json.loads(result)
-    except (ValueError,TypeError):return []
+''',u,js,tid)
+PROJECT_JS=r"""(()=>{
+ const n=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').trim().toLowerCase();
+ const clean=a=>{try{const u=new URL(a.href,location.href);if(u.origin!==location.origin)return '';return u.origin+u.pathname.replace(/\/$/,'')}catch{return ''}};
+ const links=[...document.querySelectorAll('a[href]')].filter(a=>[a.innerText,a.getAttribute('aria-label'),a.getAttribute('title')].some(x=>['ocp','open clipboard pro'].includes(n(x)))).map(clean).filter(x=>/^https:\/\/(chatgpt\.com|chat\.openai\.com)\/g\/g-p-[A-Za-z0-9_-]+\/project$/.test(x));
+ const unique=[...new Set(links)];return unique.length===1?unique[0]:'';
+})()"""
+CHAT_JS=r"""(()=>{
+ const m=location.pathname.replace(/\/$/,'').match(/^(\/g\/g-p-[A-Za-z0-9_-]+)\/project$/);if(!m)return '';
+ const n=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').trim().toLowerCase();
+ const names=['toi uu open clipboard pro','open clipboard pro self optimize','ocp self optimize'];
+ const candidates=new Map();
+ for(const a of document.querySelectorAll('main a[href],[role="main"] a[href]')){
+  try{const u=new URL(a.href,location.href),p=u.pathname.replace(/\/$/,'');if(u.origin!==location.origin||!(p.startsWith(m[1]+'/c/')||/^\/c\/[A-Za-z0-9_-]+$/.test(p)))continue;
+   const label=[a.innerText,a.getAttribute('aria-label'),a.title].some(x=>names.includes(n(x)));
+   if(label)candidates.set(p.split('/').pop(),u.origin+p);
+  }catch{}
+ }
+ return candidates.size===1?[...candidates.values()][0]:'';
+})()"""
+def chat_key(url):
+    u=valid(url)
+    return u.rsplit("/",1)[-1] if u and not valid(u,True) else ""
+def same_chat(a,b):
+    return bool(chat_key(a) and chat_key(a)==chat_key(b))
+def read_route(path):
+    try:return valid(path.read_text().strip())
+    except OSError:return ""
+def write_route(path,url):
+    tmp=path.with_suffix(".tmp")
+    tmp.write_text(url+"\n");os.replace(tmp,path)
 def open_chat():
     saved=CONFIG/"chat-url.txt"
-    try:url=valid(saved.read_text().strip()) if saved.exists() else ""
-    except OSError:url=""
+    project_file=CONFIG/"project-url.txt"
+    url=read_route(saved);project=read_route(project_file)
+    if not valid(project,True):project=""
     status,tabs=chrome_tabs()
     chosen=matching_tab(tabs,url)
-    if chosen:
-        saved.write_text(chosen+"\n")
-        if not focus(chosen):log("Tab OCP đã tồn tại; không mở trùng dù không thể kích hoạt.")
-        else:log("Đã dùng tab OCP đang mở.")
+    # Recognize scoped and unscoped aliases of the same conversation.
+    if not chosen and chat_key(url):
+        chosen=next((valid(u) for u,_ in tabs if same_chat(u,url)),"")
+    if chosen and not valid(chosen,True):
+        write_route(saved,chosen)
+        if "/g/g-p-" in chosen:write_route(project_file,chosen.rsplit("/c/",1)[0]+"/project")
+        if focus(chosen):log("Đã dùng tab OCP đang mở.")
+        else:log("Tab OCP tồn tại; không mở trùng.")
         return
-    if status=="unavailable":
-        log("Không đọc được danh sách tab Chrome; không mở tab mới. Cấp Automation cho Terminal nếu cần.")
-        return
-    if url and not valid(url,True):
-        # A saved exact chat URL is the only direct launch target.
-        if status=="ok" and any(valid(u)==url for u,_ in tabs):
-            focus(url);return
+    if status=="unavailable":log("Không đọc được Chrome; không mở thêm tab.");return
+    if chat_key(url):
         chrome_open(url);log("Đã yêu cầu mở chat OCP đã lưu.");return
-    home=next((u for u,_ in tabs if u.rstrip("/")=="https://chatgpt.com"),"")
-    any_chat=next((u for u,_ in tabs if valid(u)),"")
-    if not (home or any_chat):
-        log("Chưa có URL OCP đã xác minh. Không mở trang chủ ChatGPT. Dùng OCP_Bind_Chat.command một lần nếu cần.");return
-    if not focus(home.rstrip("/") if home else valid(any_chat)):
-        log("Không kích hoạt được tab ChatGPT hiện có; không mở thêm.");return
-    project=""
-    for _ in range(6):
-        time.sleep(2)
-        candidates={valid(x.get("url",""),True) for x in sidebar_links() if isinstance(x,dict) and x.get("label","").strip().casefold() in ("ocp","open clipboard pro")}
-        candidates.discard("")
-        if len(candidates)==1:project=candidates.pop();break
-        if len(candidates)>1:break
-    if project:
-        # Never open a project page or blank chat as a fallback. Reuse only a verified existing tab.
-        prefix=project.rsplit("/",1)[0]+"/c/"
-        status,tabs=chrome_tabs()
-        candidates={valid(u) for u,title in tabs if valid(u).startswith(prefix) and title_is_ocp(title)}
-        if len(candidates)==1:
-            selected=candidates.pop()
-            saved.write_text(selected+"\n");focus(selected);log("Đã nhận diện chat OCP trong dự án.");return
-        candidates={valid(x.get("url","")) for x in sidebar_links() if isinstance(x,dict) and title_is_ocp(x.get("label",""))}
-        candidates={u for u in candidates if u.startswith(prefix)}
-        if len(candidates)==1 and status=="ok":
-            selected=candidates.pop()
-            saved.write_text(selected+"\n")
-            if not any(valid(u)==selected for u,_ in tabs):chrome_open(selected)
-            else:focus(selected)
-            log("Đã xác minh chat OCP từ sidebar.");return
-    log("Chưa đọc được sidebar OCP. Chrome có thể cần quyền Automation và View > Developer > Allow JavaScript from Apple Events. Không tự đoán URL.")
-    # Do not interrupt optimization with a modal. Let the user explicitly save a tab later.
-    log("Mở đúng chat OCP rồi dùng file OCP_Bind_Chat.command đi kèm.")
+    # No blank homepage fallback. Reuse an existing ChatGPT tab to locate OCP.
+    if not project:
+        existing=next((u for u,_ in tabs if re.match(r"^https://(?:chatgpt\.com|chat\.openai\.com)(?:/|$)",u)),"")
+        if not existing or not focus(existing):log("Chưa xác minh được chat OCP; không mở tab mới.");return
+        for _ in range(8):
+            project=valid(chrome_js(PROJECT_JS),True)
+            if project:break
+            time.sleep(.5)
+        if not project:log("Không tìm thấy project OCP; dùng OCP_Bind_Chat.command nếu cần.");return
+        write_route(project_file,project)
+    base=project.rsplit("/",1)[0]
+    status,tabs=chrome_tabs()
+    scoped={valid(u) for u,title in tabs if valid(u).startswith(base+"/c/") and title_is_ocp(title)}
+    if len(scoped)==1:
+        url=scoped.pop();write_route(saved,url);focus(url);return
+    if status!="ok":return
+    # Like OMP, use the verified project page to discover an exact conversation.
+    # Navigate an existing blank/home ChatGPT tab if available; otherwise open only the verified project page.
+    if not focus(project):
+        blank=next((u for u,_ in tabs if u.rstrip("/")=="https://chatgpt.com"),"")
+        if blank and focus(blank):
+            apple('''
+on run argv
+ tell application "Google Chrome"
+  set t to active tab of front window
+  if URL of t is "https://chatgpt.com/" or URL of t is "https://chatgpt.com" then set URL of t to item 1 of argv
+ end tell
+end run
+''',project)
+        else:chrome_open(project)
+    for _ in range(12):
+        if valid(active_route(),True)==project:
+            url=valid(chrome_js(CHAT_JS))
+            if chat_key(url):
+                write_route(saved,url)
+                status,tabs=chrome_tabs()
+                existing=next((valid(u) for u,_ in tabs if same_chat(u,url)),"")
+                if existing:focus(existing)
+                elif status=="ok":chrome_open(url)
+                log("Đã xác minh chat OCP từ trang dự án.");return
+        time.sleep(.5)
+    log("Project OCP đã xác minh nhưng chưa có chat duy nhất; không mở chat ngẫu nhiên.")
 def remote():
     v=command(["git","ls-remote","--exit-code",REPO,"refs/heads/"+BRANCH],20).split()
     return v[0] if v and re.fullmatch("[0-9a-f]{40}",v[0]) else ""
@@ -282,7 +362,7 @@ def reload_launcher(path):
     if compact and last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.6 | no blank ChatGPT tabs + preparation diagnostics")
+log("OCP watcher v2.7 | OMP-style project routing + automatic error copy")
 display(0,"Đang chuẩn bị",0)
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
     try:open_chat()
@@ -298,6 +378,8 @@ while not stop:
     log("Commit mới:",sha)
     display(0,"Đang tải mã nguồn",0)
     reload_path=None
+    logpath=None
+    current_full_commit=sha
     with tempfile.TemporaryDirectory(prefix="ocp-watch-") as work:
         src=pathlib.Path(work)/"source"
         try:
@@ -337,12 +419,13 @@ while not stop:
                     log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
                     if child.returncode==0:display(last_round,"Đã kết thúc • Chờ commit mới")
                     else:
-                        save_failure(logpath,stage or "Khởi động",child.returncode)
-                        display(last_round,"Lỗi: "+(stage or "Khởi động")+" | log")
+                        copied=save_failure(logpath,stage or "Khởi động",child.returncode)
+                        display(last_round,"Lỗi: "+(stage or "Khởi động")+(" | Đã copy" if copied else " | Xem log"))
                 last=sha
         except (OSError,subprocess.SubprocessError,SyntaxError) as e:
             log("Không chạy được:",e)
-            display(0,"Lỗi tải/khởi chạy • Xem log")
+            copied=save_failure(logpath,"Tải/khởi chạy",getattr(e,"returncode",1),str(e))
+            display(0,"Lỗi tải/khởi chạy"+(" | Đã copy" if copied else " | Xem log"))
             for _ in range(15):
                 if stop:break
                 time.sleep(1)

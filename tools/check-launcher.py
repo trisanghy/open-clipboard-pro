@@ -42,5 +42,19 @@ def policy(text):
     return text.split("ocp_preserve_signing() {",1)[1].split("\n}\n",1)[0]
 policies=[policy((root/x).read_text()) for x in ("clipboard-lab/build.sh","install/macos.sh","clipboard-lab/main.swift","launchers/Mo_Open_Clipboard_Pro.command")]
 assert all(x==policies[0] for x in policies), "Signing policy diverged"
-assert 'chrome_open("https://chatgpt.com/")' not in body
+assert b'chrome_open("https://chatgpt.com/")' not in body
 print("PASS all preparation shell scripts, shared signing policy, no blank ChatGPT launch")
+
+nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"redact_report","tail_file","valid","chat_key","same_chat"}]
+ns={"pathlib":pathlib,"re":re,"urllib":urllib}
+exec(compile(ast.Module(body=nodes,type_ignores=[]),str(p),"exec"),ns)
+example=str(pathlib.Path.home())+"/test https://chatgpt.com/c/private-chat\nAPI_KEY=secret\nBearer abcdef"
+clean=ns["redact_report"](example)
+assert "private-chat" not in clean and "secret" not in clean and "abcdef" not in clean
+assert ns["tail_file"](None,10)==""
+assert ns["same_chat"]("https://chatgpt.com/c/123","https://chatgpt.com/g/g-p-abc/c/123")
+assert not ns["same_chat"]("https://chatgpt.com/c/123","https://chatgpt.com/c/456")
+with tempfile.TemporaryDirectory() as tmp:
+    file=pathlib.Path(tmp)/"log";file.write_bytes(b"0123456789")
+    assert ns["tail_file"](file,4)=="6789"
+print("PASS diagnostic redaction, bounded log reads and chat alias matching")

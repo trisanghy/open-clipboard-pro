@@ -30,3 +30,6 @@ Enumerate all existing Chrome tabs and match the exact OCP conversation title be
 
 ## v2.6 preparation and Chrome fix
 Repair preview launcher signing policy (two accidentally corrupted shell conditions), validate every preparation script and policy parity in CI. Show the exact preparation step and keep its diagnostic log. Use local clone without hardlinks. Never open ChatGPT home or a project-only tab as a fallback; open only an exact verified conversation URL, otherwise retain existing tabs and log binding instructions. Do not re-run Chrome discovery during hot reload. Full native baseline pending.
+
+## v2.7 OMP-style routing and error clipboard
+Use verified project-name discovery from OMP, bind Chrome JS to exact tab ID/URL, reuse a matching conversation including scoped/unscoped aliases, discover exact OCP chat title only on verified project page. No blank ChatGPT home launch. If a runner or launcher execution fails, save a bounded, best-effort-redacted diagnostic report locally and copy it to clipboard (overwrites current clipboard, never sends automatically). User can paste with Cmd+V. Normal performance candidate rejection is not a fatal error. Fixed CI bytes/str assertion. Real macOS/Chrome validation pending.

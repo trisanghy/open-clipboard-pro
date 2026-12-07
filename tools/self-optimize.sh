@@ -1,5 +1,6 @@
 #!/bin/bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'rc=$?; printf "ERROR: runner line %s (exit %s)\n" "$LINENO" "$rc" >&2' ERR
 [[ "$(uname -s)" == Darwin ]] || { echo "macOS required"; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 branch=experiment/self-optimize
@@ -81,7 +82,7 @@ for ((i=1;i<=rounds;i++)); do
   prompt="Optimize Open Clipboard Pro SwiftUI responsiveness and functional correctness. Only edit clipboard-lab/main.swift before func runStorageSelfTest(). Preserve all features, privacy, permissions, data formats, benchmark and self-test. Focus on measurable improvements in search, list layout, settings, batch and archive; do not change signing, updater, network policy, or test thresholds. Baseline metrics: $(grep '^METRIC ' "$out/$best/benchmark.log"); memory and report: $(cat "$out/$best/report.json" | head -c 1800). Make a small targeted change, no commits, no installs, no network."
   progress "$round" 5 "Tối ưu mã nguồn"
   if ! python3 "$src/tools/ocp-timeout.py" 900 codex exec --sandbox workspace-write -C "$src" "$prompt" >"$out/$label/codex.log" 2>&1; then
-    echo "Codex failed; candidate rejected"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; break
+    echo "Codex failed; candidate rejected"; printf "FAIL_LOG: %s\n" "$out/$label/codex.log"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; exit 1
   fi
   if ! python3 - "$scratch/best.swift" "$src/clipboard-lab/main.swift" <<'PY'
 import sys,pathlib
@@ -93,9 +94,9 @@ if mark in a:
     assert a.split(mark,1)[1].split("struct OCPUpdateView",1)[0]==b.split(mark,1)[1].split("struct OCPUpdateView",1)[0], "Updater changed"
 assert a!=b, "No change"
 PY
-  then cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; break; fi
+  then echo "Candidate rejected: validation failed"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; exit 1; fi
   if [[ "$(git -C "$src" status --porcelain)" != " M clipboard-lab/main.swift" ]]; then
-    echo "Unexpected file changes; reject and stop."; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; break
+    echo "Unexpected file changes; reject and stop."; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; exit 1
   fi
   if build_test "$label" && python3 "$src/tools/ocp-report.py" "$out/$label/benchmark.log" "$out/$best/benchmark.log" | tee "$out/$label/comparison.log"
   then best="$label"; echo "Accepted $label"
