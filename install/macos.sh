@@ -127,6 +127,11 @@ ocp_preserve_signing() {
     fi
   fi
   if [[ -z "$identity" ]]; then
+    if [[ "${OCP_REQUIRE_PERSISTENT_SIGNING:-0}" == 1 ]]; then
+      echo 'Persistent signing requires a valid local code-signing identity (OCP_SIGN_IDENTITY); existing app retained.' >&2
+      /usr/bin/security find-identity -v -p codesigning >&2 || true
+      return 1
+    fi
     echo 'No persistent local identity requested. Ad-hoc builds may require privacy permissions again.'
     echo 'For first migration, set OCP_SIGN_IDENTITY to your own valid code-signing certificate SHA-1.'
     return 0

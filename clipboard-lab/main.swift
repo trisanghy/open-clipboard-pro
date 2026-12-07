@@ -2735,6 +2735,11 @@ ocp_preserve_signing() {
     fi
   fi
   if [[ -z "$identity" ]]; then
+    if [[ "${OCP_REQUIRE_PERSISTENT_SIGNING:-0}" == 1 ]]; then
+      echo 'Persistent signing requires a valid local code-signing identity (OCP_SIGN_IDENTITY); existing app retained.' >&2
+      /usr/bin/security find-identity -v -p codesigning >&2 || true
+      return 1
+    fi
     echo 'No persistent local identity requested. Ad-hoc builds may require privacy permissions again.'
     echo 'For first migration, set OCP_SIGN_IDENTITY to your own valid code-signing certificate SHA-1.'
     return 0
@@ -3253,6 +3258,63 @@ func runStorageSelfTest() throws {
     }
     print("PASS macOS: pin, duplicate edit, text edit, note persistence, corrupt history protection, 250 synthesized sound cues")
 }
+
+func runOptimizationBenchmark() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-benchmark-" + UUID().uuidString, isDirectory:true)
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+    defer { try? FileManager.default.removeItem(at:root) }
+    let _ = NSApplication.shared
+    let store = Store(directory:root)
+    store.timer?.invalidate(); store.syncTimer?.invalidate()
+    let fixtures = (0..<1000).map { i in
+        Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("Điện thoại Clipboard fixture \(i) — dữ liệu thử nghiệm".utf8)])],app:"Benchmark",bundle:"test.fixture")
+    }
+    store.clips=fixtures
+    func measure(_ name:String, _ body:() throws -> Void) rethrows {
+        try body()
+        var samples:[Double]=[]
+        for _ in 0..<7 {
+            let start=ProcessInfo.processInfo.systemUptime
+            try autoreleasepool { try body() }
+            samples.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+        }
+        samples.sort()
+        print("METRIC \(name) \(samples[3]) \(samples[6])")
+    }
+    measure("index_1000") { store.rebuildIndex() }
+    try measure("search_1000") {
+        let n=fixtures.filter { SmartFind.score("dien thoai",[$0.text,$0.app]) != nil }.count
+        guard n==1000 else {throw CocoaError(.fileReadCorruptFile)}
+    }
+    try measure("batch_70") {
+        guard BatchClipboard.compose(Array(fixtures.prefix(70)))?.formats[NSPasteboard.PasteboardType.string.rawValue] != nil else {throw CocoaError(.fileReadCorruptFile)}
+    }
+    let archive=root.appendingPathComponent("benchmark.json")
+    try measure("archive_1000") { try HistoryArchiveWriter.write(Archive(clips:fixtures),to:archive) }
+    let rect=NSRect(x:0,y:0,width:900,height:650)
+    measure("history_layout") {
+        let view=NSHostingView(rootView:MainView(store:store))
+        view.frame=rect; view.layoutSubtreeIfNeeded(); _ = view.fittingSize
+    }
+    measure("settings_layout") {
+        let view=NSHostingView(rootView:SettingsView(store:store,onClose:{}))
+        view.frame=rect; view.layoutSubtreeIfNeeded(); _ = view.fittingSize
+    }
+    if let path=ProcessInfo.processInfo.environment["OCP_BENCH_SCREENSHOT"], !path.isEmpty {
+        let view=NSHostingView(rootView:MainView(store:store))
+        view.frame=rect; view.layoutSubtreeIfNeeded()
+        if let bitmap=view.bitmapImageRepForCachingDisplay(in:rect) {
+            view.cacheDisplay(in:rect,to:bitmap)
+            if let data=bitmap.representation(using:.png,properties:[:]) { try data.write(to:URL(fileURLWithPath:path)) }
+        }
+    }
+    print("PASS synthetic optimization benchmark; no global clipboard writes")
+}
+if CommandLine.arguments.contains("--optimization-benchmark") {
+    do { try runOptimizationBenchmark(); exit(0) }
+    catch { fputs("FAIL optimization benchmark: \(error)\n",stderr); exit(1) }
+}
+
 if CommandLine.arguments.contains("--self-test") {
     do { try runStorageSelfTest(); exit(0) }
     catch { fputs("FAIL macOS self-test: \(error)\n", stderr); exit(1) }
