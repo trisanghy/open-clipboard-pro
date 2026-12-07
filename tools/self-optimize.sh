@@ -16,6 +16,8 @@ out="$HOME/Library/Logs/OpenClipboardPro/SelfOptimize/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$out"; chmod 700 "$out"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ocp-opt.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 git clone --quiet --no-local --single-branch --branch "$branch" "$root" "$scratch/src"
 src="$scratch/src"
 cp "$src/clipboard-lab/main.swift" "$scratch/original.swift"

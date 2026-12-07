@@ -1,0 +1,172 @@
+#!/bin/bash
+# OCP one-click launcher v2.1. Runs only the experimental branch.
+set -euo pipefail
+umask 077
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+[[ "$(uname -s)" == Darwin ]] || { echo "Chỉ hỗ trợ macOS."; exit 1; }
+if ! xcrun --find swiftc >/dev/null 2>&1; then
+  echo "Cần Xcode Command Line Tools. Cài xong, mở lại launcher."
+  /usr/bin/xcode-select --install || true
+  exit 2
+fi
+for exe in git python3 codex; do command -v "$exe" >/dev/null || { echo "Thiếu $exe. Cần cài đặt và đăng nhập Codex CLI trước."; exit 2; }; done
+exec python3 - "$@" <<'PY'
+import datetime, fcntl, json, os, pathlib, re, signal, subprocess, sys, tempfile, time, urllib.parse
+REPO="https://github.com/trisanghy/open-clipboard-pro.git"
+BRANCH="experiment/self-optimize"
+CONFIG=pathlib.Path.home()/"Library/Application Support/OCP Self Optimize"
+LOGROOT=pathlib.Path.home()/"Library/Logs/OpenClipboardPro/SelfOptimize"
+CONFIG.mkdir(parents=True,exist_ok=True); LOGROOT.mkdir(parents=True,exist_ok=True)
+LOCK=open(CONFIG/"watcher.lock","a+")
+try:fcntl.flock(LOCK,fcntl.LOCK_EX|fcntl.LOCK_NB)
+except BlockingIOError:print("Runner OCP đang chạy.");sys.exit(1)
+LOG=open(LOGROOT/("watcher-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+".log"),"a",buffering=1)
+def log(*args):
+    s=" ".join(map(str,args)); print(s,flush=True); print(datetime.datetime.now().isoformat(),s,file=LOG,flush=True)
+def command(args,timeout=15):
+    try:
+        p=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+        return p.stdout.strip() if p.returncode==0 else ""
+    except (OSError,subprocess.TimeoutExpired):return ""
+def apple(script,*args):
+    return command(["/usr/bin/osascript","-",*args] ,timeout=15) if not script else _apple(script,args)
+def _apple(script,args):
+    try:
+        p=subprocess.run(["/usr/bin/osascript","-",*args],input=script,text=True,capture_output=True,timeout=20)
+        return p.stdout.strip() if p.returncode==0 else ""
+    except (OSError,subprocess.TimeoutExpired):return ""
+def valid(url,project_only=False):
+    try:
+        p=urllib.parse.urlparse(url)
+        if p.scheme!="https" or p.netloc not in ("chatgpt.com","chat.openai.com"):return ""
+        path=p.path.rstrip("/")
+        pattern=r"/g/g-p-[A-Za-z0-9_-]+/project" if project_only else r"/(?:c/[A-Za-z0-9_-]+|g/g-p-[A-Za-z0-9_-]+/(?:project|c/[A-Za-z0-9_-]+))"
+        return "https://chatgpt.com"+path if re.fullmatch(pattern,path) else ""
+    except ValueError:return ""
+def chrome_open(url):
+    subprocess.run(["/usr/bin/open","-a","Google Chrome",url],check=False)
+def focus(url):
+    return apple('''
+on run argv
+ set wanted to item 1 of argv
+ if not (application "Google Chrome" is running) then return ""
+ tell application "Google Chrome"
+  repeat with w in windows
+   repeat with t in tabs of w
+    set u to URL of t
+    if u is wanted or u starts with (wanted & "?") or u starts with (wanted & "/") then
+     set active tab index of w to index of t
+     set index of w to 1
+     activate
+     return "found"
+    end if
+   end repeat
+  end repeat
+ end tell
+ return ""
+end run
+''',url)=="found"
+def sidebar_links():
+    # Read only navigation link labels and URLs, not messages, composer or account data.
+    js="""JSON.stringify(Array.from(document.querySelectorAll('nav a[href], aside a[href], [data-testid="sidebar"] a[href]')).map(a=>({label:(a.innerText||a.getAttribute('aria-label')||'').trim(),url:a.href})).filter(x=>/^https:\\/\\/chatgpt\\.com\\/g\\/g-p-/.test(x.url)))"""
+    result=apple('''
+on run argv
+ tell application "Google Chrome"
+  if (count of windows) = 0 then return ""
+  set t to active tab of front window
+  if URL of t starts with "https://chatgpt.com/" then return execute t javascript (item 1 of argv)
+ end tell
+ return ""
+end run
+''',js)
+    try:return json.loads(result)
+    except (ValueError,TypeError):return []
+def open_chat():
+    saved=CONFIG/"chat-url.txt"
+    url=valid(saved.read_text().strip()) if saved.exists() else ""
+    if url:
+        if not focus(url):chrome_open(url)
+        log("Đã yêu cầu mở chat OCP đã lưu.");return
+    chrome_open("https://chatgpt.com/")
+    project=""
+    for _ in range(6):
+        time.sleep(2)
+        candidates={valid(x.get("url",""),True) for x in sidebar_links() if isinstance(x,dict) and x.get("label","").strip().casefold() in ("ocp","open clipboard pro")}
+        candidates.discard("")
+        if len(candidates)==1:project=candidates.pop();break
+        if len(candidates)>1:break
+    if project:
+        if not focus(project):chrome_open(project)
+        selected=project
+        prefix=project.rsplit("/",1)[0]+"/c/"
+        for _ in range(4):
+            time.sleep(2)
+            candidates={valid(x.get("url","")) for x in sidebar_links() if isinstance(x,dict) and x.get("label","").strip().casefold() in ("tối ưu open clipboard pro","open clipboard pro self optimize","ocp self optimize") }
+            candidates={u for u in candidates if u.startswith(prefix)}
+            if len(candidates)==1:selected=candidates.pop();break
+        if selected!=project and not focus(selected):chrome_open(selected)
+        saved.write_text(selected+"\n"); log("Đã nhận diện dự án OCP và lưu URL cục bộ.");return
+    log("Chưa đọc được sidebar OCP. Chrome có thể cần quyền Automation và View > Developer > Allow JavaScript from Apple Events. Không tự đoán URL.")
+    # Do not interrupt optimization with a modal. Let the user explicitly save a tab later.
+    log("Mở đúng chat OCP rồi dùng file OCP_Bind_Chat.command đi kèm.")
+def remote():
+    v=command(["git","ls-remote","--exit-code",REPO,"refs/heads/"+BRANCH],20).split()
+    return v[0] if v and re.fullmatch("[0-9a-f]{40}",v[0]) else ""
+stop=False
+child=None
+def on_signal(*_):
+    global stop
+    stop=True
+signal.signal(signal.SIGINT,on_signal);signal.signal(signal.SIGTERM,on_signal)
+def terminate(p):
+    if p.poll() is not None:return
+    log("Dừng lượt cũ an toàn.")
+    try:os.killpg(p.pid,signal.SIGTERM)
+    except ProcessLookupError:return
+    try:p.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        try:os.killpg(p.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
+        p.wait()
+log("OCP watcher v2.1 | 10 vòng/commit | kiểm tra GitHub mỗi 15 giây")
+open_chat()
+last=""
+while not stop:
+    sha=remote()
+    if not sha or sha==last:
+        for _ in range(15):
+            if stop:break
+            time.sleep(1)
+        continue
+    log("Commit mới:",sha)
+    with tempfile.TemporaryDirectory(prefix="ocp-watch-") as work:
+        src=pathlib.Path(work)/"source"
+        try:
+            subprocess.run(["git","clone","--quiet","--single-branch","--depth","1","--branch",BRANCH,REPO,str(src)],check=True,timeout=120)
+            actual=command(["git","-C",str(src),"rev-parse","HEAD"])
+            if actual!=sha:
+                log("Commit thay đổi khi tải; tải lại.");continue
+            runner=src/"tools/self-optimize.sh"
+            subprocess.run(["/bin/bash","-n",str(runner)],check=True)
+            child=subprocess.Popen(["/bin/bash",str(runner),"--optimize","10"],cwd=src,start_new_session=True)
+            next_sha=""
+            while child.poll() is None and not stop:
+                for _ in range(15):
+                    if child.poll() is not None or stop:break
+                    time.sleep(1)
+                if stop or child.poll() is not None:break
+                v=remote()
+                if v and v!=sha:
+                    next_sha=v;log("Phát hiện runner/commit mới:",v);break
+            if stop or next_sha:terminate(child)
+            else:log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
+            last=sha
+        except (OSError,subprocess.SubprocessError) as e:
+            log("Không chạy được:",e)
+            for _ in range(15):
+                if stop:break
+                time.sleep(1)
+        finally:
+            if child is not None:terminate(child);child=None
+log("Đã dừng watcher. Báo cáo:",LOGROOT)
+PY
