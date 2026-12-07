@@ -109,35 +109,51 @@ ocp_preserve_signing() {
     echo 'OCP_PERSISTENT_SIGNING_ENABLED; macOS may request consent once for the new identity.'
   fi
 }
-ocp_preserve_signing "$dest" "$app" "$work"
+# Stage on the installation volume; never delete the old app on interruption.
+stage=$(mktemp -d "$(dirname "$dest")/.ocp-build.XXXXXX")
+committed=0; moved_new=0
+finish() {
+  local rc=$?
+  trap - EXIT INT TERM
+  if [[ "$committed" == 1 ]]; then
+    rm -rf "$stage" "$work"
+  else
+    if [[ "$moved_new" == 1 && -d "$dest" ]]; then
+      if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then
+        echo "Quit the replacement; recovery files retained in $stage" >&2
+        rm -rf "$work"; exit 1
+      fi
+      mv "$dest" "$stage/failed.app" || true
+    fi
+    if [[ -d "$stage/Previous.app" && ! -e "$dest" ]]; then
+      mv "$stage/Previous.app" "$dest" || true
+    fi
+    if [[ -d "$stage/Previous.app" || -d "$stage/failed.app" ]]; then
+      echo "Recovery files: $stage" >&2
+    else rm -rf "$stage"; fi
+    rm -rf "$work"
+  fi
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+ditto "$app" "$stage/new.app"
+ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
 if [[ -d "$dest" ]]; then
   osascript -e 'if application id "com.openclipboardpro.mac" is running then tell application id "com.openclipboardpro.mac" to quit' >/dev/null 2>&1 || true
   for ((i=0;i<50;i++)); do
     if ! /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then break; fi
     sleep .2
   done
-  if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
-  mv "$dest" "$work/Previous.app"
 fi
-if ! ditto "$app" "$dest" || ! /usr/bin/codesign --verify --deep --strict "$dest"; then
-  if [[ -d "$work/Previous.app" ]]; then rm -rf "$dest"; mv "$work/Previous.app" "$dest"; fi
-  exit 1
-fi
+if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
+if [[ -d "$dest" ]]; then mv "$dest" "$stage/Previous.app"; fi
+mv "$stage/new.app" "$dest"
+moved_new=1
+/usr/bin/codesign --verify --deep --strict "$dest"
 /usr/bin/open "$dest"
-sleep 3
-if ! /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then
-  echo 'Application exited after launch. Starting executable directly to capture the error…'
-  "$dest/Contents/MacOS/OpenClipboardPro" &
-  pid=$!
-  sleep 3
-  if ! kill -0 "$pid" 2>/dev/null; then
-    wait "$pid" || true
-    echo 'Application did not remain running.' >&2
-    if [[ -d "$work/Previous.app" ]]; then
-      rm -rf "$dest"; mv "$work/Previous.app" "$dest"; /usr/bin/open "$dest" || true
-    fi
-    exit 1
-  fi
-fi
-/usr/bin/open "$dest"
+sleep 4
+/usr/bin/pgrep -x OpenClipboardPro >/dev/null || { echo "App exited; restoring previous version." >&2; exit 1; }
+committed=1
 echo "Installed and process detected: $dest"

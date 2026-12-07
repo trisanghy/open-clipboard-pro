@@ -8,7 +8,7 @@ exec > >(tee "$log") 2>&1
 work=$(/usr/bin/mktemp -d "$TMPDIR/openclipboard.XXXXXX")
 mounted=0; pid=''
 cleanup(){
-  rc=$?; trap - EXIT
+  rc=${1:-$?}; trap - EXIT
   if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   if [[ "$mounted" == 1 ]]; then /usr/bin/hdiutil detach "$work/mount" >/dev/null 2>&1 || { echo "Khong thao duoc DMG: $work/mount"; exit 1; }; fi
   rm -rf -- "$work"
@@ -161,12 +161,12 @@ if [[ "${1:-}" == --persistent ]]; then
         echo "Recovery files: $stage" >&2
       fi
     elif [[ "$rc" == 0 ]]; then rm -rf "$stage"; fi
-    cleanup
+    cleanup "$rc"
   }
   trap persistent_cleanup EXIT
   ditto "$app" "$stage/new.app"
   ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
-  ! /usr/bin/pgrep -x OpenClipboardPro >/dev/null
+  if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then echo "Quit Open Clipboard Pro first." >&2; exit 1; fi
   if [[ -e "$dest" ]]; then mv "$dest" "$stage/previous.app"; fi
   mv "$stage/new.app" "$dest"
   codesign --verify --deep --strict "$dest"

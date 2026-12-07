@@ -19,6 +19,7 @@ trap 'rm -rf "$scratch"' EXIT
 git clone --quiet --no-local --single-branch --branch "$branch" "$root" "$scratch/src"
 src="$scratch/src"
 cp "$src/clipboard-lab/main.swift" "$scratch/original.swift"
+for script in tools/self-optimize.sh clipboard-lab/build.sh install/macos.sh launchers/Mo_Open_Clipboard_Pro.command; do bash -n "$src/$script"; done
 build_test(){
   local label="$1" app="$scratch/OCPBenchmark.app" dir="$out/$1"
   mkdir -p "$dir" "$app/Contents/MacOS"
