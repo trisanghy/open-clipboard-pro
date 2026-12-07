@@ -87,6 +87,12 @@ for ((i=1;i<=rounds;i++)); do
     echo "Codex failed; candidate rejected"; printf "FAIL_LOG: %s\n" "$out/$label/codex.log"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; exit 1
   fi
   progress "$round" 10 "Kiểm tra bản vá Codex"
+  if cmp -s "$scratch/best.swift" "$src/clipboard-lab/main.swift"; then
+    changes="$(git -C "$src" status --porcelain)"
+    if [[ -z "$changes" || "$changes" == " M clipboard-lab/main.swift" ]]; then
+      echo "No code change; continue to next round"; progress "$round" 100 "Không có thay đổi"; continue
+    fi
+  fi
   if ! python3 - "$scratch/best.swift" "$src/clipboard-lab/main.swift" <<'PY'
 import sys,pathlib
 a,b=[pathlib.Path(x).read_text() for x in sys.argv[1:]]
@@ -111,3 +117,8 @@ git -C "$src" diff -- clipboard-lab/main.swift >"$out/accepted.patch"
 echo "Best: $best" | tee "$out/result.txt"
 cp "$out/$best/report.json" "$out/best-report.json"
 echo "Review $out/accepted.patch before applying; no push or release."
+if [[ "$mode" == --optimize && -n "${OCP_HANDOFF_FILE:-}" ]]; then
+  progress "$round" 100 "Tổng hợp báo cáo Hybrid"
+  python3 "$src/tools/ocp-hybrid-report.py" "$out" "$OCP_HANDOFF_FILE"
+  cp "$OCP_HANDOFF_FILE" "$out/hybrid-report.txt"
+fi

@@ -67,3 +67,22 @@ assert ns["terminal_lines"]("0.2.10","abcdef0",3,"Lỗi | Đã copy",None,"Biên
 assert ns["benchmark_detail"]("STEP index_1000\nMETRIC index_1000 1 2\nSTEP ui_scroll\n")=="Cuộn giao diện (1/20)"
 assert ns["benchmark_detail"]("arbitrary sensitive log text")==""
 print("PASS four-line layout and actual benchmark stage detail")
+
+# Synthetic-only Hybrid report fixture.
+import importlib.util,json
+spec=importlib.util.spec_from_file_location("hybrid_report",root/"tools/ocp-hybrid-report.py")
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+with tempfile.TemporaryDirectory() as tmp:
+    fixture=pathlib.Path(tmp);(fixture/"baseline").mkdir();(fixture/"round-1").mkdir()
+    (fixture/"source-sha.txt").write_text("a"*40)
+    data={"metrics":{"index_1000":[1,2],"PRIVATE_UNKNOWN":[3,4]},"peak_rss_mib":99}
+    (fixture/"baseline/report.json").write_text(json.dumps(data))
+    (fixture/"best-report.json").write_text(json.dumps(data))
+    (fixture/"result.txt").write_text("Best: baseline\n")
+    (fixture/"accepted.patch").write_text("")
+    marker,msg=module.summary(fixture)
+    assert marker.startswith("OCP-HYBRID-aaaaaaaaaaaa-") and "PRIVATE_UNKNOWN" not in msg
+    assert '"patch_included":false' in msg and "experiment/self-optimize" in msg
+    (fixture/"accepted.patch").write_text("diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n+let token = \"sk-abcdefghijklmnop\"\n")
+    assert "sk-abcdefghijklmnop" not in module.summary(fixture)[1]
+print("PASS bounded Hybrid report and secret-filter fixture")

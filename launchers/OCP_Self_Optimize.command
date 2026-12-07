@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.8. Runs only the experimental branch.
+# OCP one-click launcher v2.9. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -118,7 +118,7 @@ def save_failure(logpath,stage,code,extra=""):
     report_text=redact_report(
         "=== OCP DEBUG REPORT ===\n"
         +"Time: "+datetime.datetime.now().isoformat()+"\n"
-        +"Project: Open Clipboard Pro\nWatcher: 2.8\n"
+        +"Project: Open Clipboard Pro\nWatcher: 2.9\n"
         +f"App: {current_version}\nCommit: {current_full_commit}\nRound: {last_round}\nStage: {stage}\nExit: {code}\n"
         +"=== SYSTEM ===\n"+command(["/usr/bin/sw_vers"])+"\n"+command(["/usr/bin/uname","-m"])+"\n"
         +"=== FAILURE ===\n"+extra+"\n"
@@ -390,7 +390,97 @@ def reload_launcher(path):
     if compact and last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.8 | four-line live stage detail + automatic error copy")
+def pinned_js(url,tid,js):
+    return apple('''
+on run argv
+ tell application "Google Chrome"
+  if (count of windows) is 0 then error "No Chrome window"
+  set t to active tab of front window
+  if ((id of t) as text) is not (item 3 of argv) then error "Chrome tab changed"
+  considering case
+   if (URL of t as text) is not (item 1 of argv) then error "Conversation changed"
+  end considering
+  tell t to execute javascript (item 2 of argv)
+ end tell
+end run
+''',url,js,tid)
+
+COMPOSER_JS=r"""((action,msg,marker)=>{
+ const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ const turns=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-turn="user"]')];
+ if(turns.some(e=>!e.closest('form,[contenteditable=true]')&&(e.innerText||e.textContent||'').includes(marker)))return 'DELIVERED';
+ if(action==='probe')return 'NOT_YET';
+ if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
+ const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
+ if(!e||e.disabled||e.getAttribute('aria-disabled')==='true')return 'NO_EDITOR';
+ const form=e.closest('form')||e.closest('[data-type="unified-composer"]')||e.parentElement?.parentElement;
+ if(!form)return 'NO_COMPOSER';
+ const text=()=>e.value??e.innerText??'';
+ const attachments=[...form.querySelectorAll('button[aria-label],button[title],[data-testid]')].some(b=>visible(b)&&/remove (file|attachment)|delete attachment|xóa (tệp|tệp đính kèm)|gỡ tệp|file-attachment|pasted-text/i.test((b.getAttribute('aria-label')||'')+' '+(b.title||'')+' '+(b.getAttribute('data-testid')||'')));
+ if(action==='ready')return text().trim()||attachments?'DRAFT_EXISTS':'READY';
+ if(action==='insert'){
+  if(text().trim()||attachments)return 'DRAFT_EXISTS';
+  e.focus();
+  if(e.isContentEditable){if(!document.execCommand('insertText',false,msg))return 'INSERT_FAILED';}
+  else{const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;if(!setter)return 'INSERT_FAILED';setter.call(e,msg);e.dispatchEvent(new Event('input',{bubbles:true}));}
+  return 'INSERTED';
+ }
+ const norm=x=>x.replace(/\r\n/g,'\n').replace(/\u00a0/g,' ').trim();
+ if(attachments||norm(text())!==norm(msg))return 'DRAFT_CHANGED';
+ const buttons=[...form.querySelectorAll('button')].filter(b=>visible(b)&&b.matches('[data-testid="send-button"],#composer-submit-button,[data-testid="composer-send-button"]'));
+ if(buttons.length!==1||buttons[0].disabled||buttons[0].getAttribute('aria-disabled')==='true')return 'NO_SEND';
+ if(action==='send'){buttons[0].click();return 'CLICKED';}
+ return 'READY_TO_SEND';
+})"""
+def send_hybrid(path,sha):
+    msg=path.read_text(encoding="utf-8")
+    marker=msg.splitlines()[0]
+    if len(msg.encode())>22000 or not re.fullmatch(r"OCP-HYBRID-"+sha[:12]+r"-[0-9a-f]{12}",marker):return "INVALID"
+    receipt=CONFIG/("handoff-"+marker+".state")
+    if receipt.exists():return receipt.read_text().strip()
+    saved=read_route(CONFIG/"chat-url.txt")
+    if not chat_key(saved):
+        open_chat();saved=read_route(CONFIG/"chat-url.txt")
+    if not chat_key(saved):return "NO_ROUTE"
+    project=read_route(CONFIG/"project-url.txt")
+    if not valid(project,True):return "NO_PROJECT"
+    status,tabs=chrome_tabs()
+    existing=next((valid(u) for u,_ in tabs if same_chat(u,saved)),"")
+    if not existing:
+        if status not in ("ok","not_running"):return "NO_ROUTE"
+        chrome_open(saved)
+        for _ in range(5):
+            if stop:return "STOP"
+            time.sleep(.5)
+            if same_chat(active_route(),saved):break
+    elif not focus(existing):return "NO_ROUTE"
+    u=active_route();tid=active_id()
+    if not tid or not same_chat(u,saved):return "NO_ROUTE"
+    if "/g/g-p-" in valid(u) and not valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):return "NO_PROJECT"
+    def js(action,body=""):
+        return pinned_js(u,tid,COMPOSER_JS+"("+",".join(json.dumps(x,ensure_ascii=True) for x in (action,body,marker))+")")
+    ready=js("ready")
+    if ready=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+    if ready!="READY":return ready or "NO_EDITOR"
+    if stop or remote()!=sha:return "SUPERSEDED"
+    receipt.write_text("UNCERTAIN")
+    if js("insert",msg)!="INSERTED":return "UNCERTAIN"
+    for _ in range(8):
+        if stop:return "UNCERTAIN"
+        time.sleep(.4)
+        state=js("verify",msg)
+        if state=="READY_TO_SEND":break
+        if state=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+    else:return "UNCERTAIN"
+    if stop or remote()!=sha:return "UNCERTAIN"
+    if js("send",msg)!="CLICKED":return "UNCERTAIN"
+    for _ in range(10):
+        if stop:return "UNCERTAIN"
+        time.sleep(.5)
+        if js("probe")=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+    return "UNCERTAIN"
+
+log("OCP watcher v2.9 | Hybrid Codex + ChatGPT | four-line stage detail")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
     try:open_chat()
@@ -427,10 +517,13 @@ while not stop:
                 progress_file=pathlib.Path(work)/"progress.tsv"
                 progress_key=None
                 display(0,"Đang xử lý",0,"Khởi động runner")
-                env=os.environ.copy();env["OCP_PROGRESS_FILE"]=str(progress_file)
+                handoff_file=pathlib.Path(work)/"hybrid-report.txt"
+                env=os.environ.copy();env["OCP_PROGRESS_FILE"]=str(progress_file);env["OCP_HANDOFF_FILE"]=str(handoff_file)
+                rounds=env.get("OCP_HYBRID_ROUNDS","3")
+                if not re.fullmatch(r"[1-9]|10",rounds):rounds="3"
                 logpath=LOGROOT/("runner-"+sha[:12]+"-"+str(time.time_ns())+".log")
                 with logpath.open("ab",buffering=0) as runner_log:
-                    child=subprocess.Popen(["/bin/bash",str(runner),"--optimize","10"],cwd=src,start_new_session=True,env=env,stdout=runner_log,stderr=subprocess.STDOUT)
+                    child=subprocess.Popen(["/bin/bash",str(runner),"--optimize",rounds],cwd=src,start_new_session=True,env=env,stdout=runner_log,stderr=subprocess.STDOUT)
                 next_sha=""
                 while child.poll() is None and not stop:
                     for _ in range(15):
@@ -447,7 +540,22 @@ while not stop:
                     terminate(child)
                 else:
                     log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
-                    if child.returncode==0:display(last_round,"Đã kết thúc • Chờ commit mới",detail="Đã lưu báo cáo; theo dõi GitHub")
+                    if child.returncode==0:
+                        if handoff_file.is_file():
+                            display(last_round,"Hybrid | 100%",detail="Gửi kết quả vào ChatGPT OCP")
+                            result="NO_ROUTE"
+                            deadline=time.monotonic()+180
+                            while not stop and time.monotonic()<deadline:
+                                if remote()!=sha:result="SUPERSEDED";break
+                                result=send_hybrid(handoff_file,sha)
+                                log("Hybrid handoff:",result)
+                                if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER"):break
+                                display(last_round,"Hybrid | 100%",detail="Chờ ChatGPT sẵn sàng: "+result)
+                                time.sleep(5)
+                            if result=="DELIVERED":display(last_round,"Đã gửi | Chờ commit",detail="ChatGPT phân tích Hybrid")
+                            elif result=="SUPERSEDED":display(last_round,"Đang tải bản mới",detail="GitHub đã có commit mới")
+                            else:display(last_round,"Đã lưu | Chờ commit",detail="Handoff: "+result+"; xem hybrid-report.txt")
+                        else:display(last_round,"Đã kết thúc • Chờ commit mới",detail="Đã lưu báo cáo; theo dõi GitHub")
                     else:
                         copied=save_failure(logpath,stage or "Khởi động",child.returncode)
                         display(last_round,"Lỗi | Đã copy" if copied else "Lỗi | Xem log",detail=stage or "Khởi động")
