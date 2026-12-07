@@ -554,6 +554,66 @@ def ensure_high(u,tid,sha):
         time.sleep(1)
     log("OCP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao manually.")
     return False
+LATEST_PROJECT_CHAT_JS=r"""(()=>{
+ const p=location.pathname.replace(/\/$/,'');
+ if(!/^\/g\/g-p-[A-Za-z0-9_-]+\/project$/.test(p))return '';
+ const base=p.slice(0,-8),rows=new Map();
+ const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+ for(const a of document.querySelectorAll('main a[href],[role=main] a[href]')){
+  if(!visible(a))continue;
+  try{
+   const u=new URL(a.href,location.href),k=u.pathname.replace(/\/$/,'');
+   if(u.origin!==location.origin||!k.startsWith(base+'/c/')||!/^\/g\/g-p-[A-Za-z0-9_-]+\/c\/[A-Za-z0-9_-]+$/.test(k))continue;
+   const t=a.querySelector('time[datetime]')||a.closest('li,article,[role=listitem]')?.querySelector('time[datetime]');
+   if(!rows.has(k))rows.set(k,{url:u.origin+k,stamp:t?Date.parse(t.getAttribute('datetime')):NaN});
+  }catch{}
+ }
+ const list=[...rows.values()];
+ if(list.every(x=>Number.isFinite(x.stamp)))list.sort((a,b)=>b.stamp-a.stamp);
+ return list.length?list[0].url:'';
+})()"""
+def latest_ocp_route(project,saved):
+    base=project.rsplit("/",1)[0]
+    def scoped(url):
+        return valid(url).startswith(base+"/c/")
+    def trusted(url):
+        u=valid(url)
+        return scoped(u) or (scoped(saved) and u.startswith("https://chatgpt.com/c/") and same_chat(u,saved))
+    live=active_route();tid=active_id()
+    if tid and trusted(live):
+        log("OCP: dùng chat đang mở thuộc đúng project")
+        return live,tid
+    if valid(live,True)!=project and not focus(project):chrome_open(project)
+    for _ in range(40):
+        if stop:return "", ""
+        live=active_route();tid=active_id()
+        if tid and trusted(live):return live,tid
+        if tid and valid(live,True)==project:
+            candidate=valid(pinned_js(live,tid,LATEST_PROJECT_CHAT_JS))
+            if scoped(candidate):
+                if focus(candidate):target=active_id()
+                else:
+                    result=apple("""on run argv
+tell application "Google Chrome"
+set t to active tab of front window
+if ((id of t) as text) is not (item 1 of argv) then return "CHANGED"
+if ((URL of t) as text) is not (item 2 of argv) then return "CHANGED"
+set URL of t to item 3 of argv
+return "OK"
+end tell
+end run""",tid,live,candidate)
+                    if result!="OK":return "", ""
+                    target=tid
+                for _ in range(40):
+                    if stop:return "", ""
+                    now=active_route()
+                    if active_id()==target and same_chat(now,candidate) and (scoped(now) or valid(now).startswith("https://chatgpt.com/c/")):
+                        log("OCP: dùng chat từ danh sách project hiện tại")
+                        return now,target
+                    time.sleep(.5)
+                return "", ""
+        time.sleep(.5)
+    return "", ""
 def send_direct(path,sha,report_sha=None):
     msg=path.read_text(encoding="utf-8")
     marker=msg.splitlines()[0]
@@ -562,32 +622,19 @@ def send_direct(path,sha,report_sha=None):
     receipt=CONFIG/("handoff-"+marker+".state")
     if receipt.exists():return receipt.read_text().strip()
     saved=read_route(CONFIG/"chat-url.txt")
-    if not chat_key(saved):
-        open_chat();saved=read_route(CONFIG/"chat-url.txt")
     project=read_route(CONFIG/"project-url.txt")
+    if not valid(project,True):
+        open_chat();saved=read_route(CONFIG/"chat-url.txt");project=read_route(CONFIG/"project-url.txt")
     if not valid(project,True):return "NO_PROJECT"
-    fresh=not chat_key(saved)
-    if fresh:
-        # Only an already verified project page may be used for a new chat.
-        if not focus(project):return "NO_ROUTE"
-    else:
-        status,tabs=chrome_tabs()
-        existing=next((valid(u) for u,_ in tabs if same_chat(u,saved)),"")
-        if not existing:
-            if status not in ("ok","not_running"):return "NO_ROUTE"
-            chrome_open(saved)
-            for _ in range(5):
-                if stop:return "STOP"
-                time.sleep(.5)
-                if same_chat(active_route(),saved):break
-        elif not focus(existing):return "NO_ROUTE"
-    u=active_route();tid=active_id()
-    if not tid:return "NO_ROUTE"
-    if fresh:
-        if valid(u,True)!=project:return "NO_ROUTE"
-        if not ensure_high(u,tid,sha):return "HIGH_UNVERIFIED"
-    elif not same_chat(u,saved):return "NO_ROUTE"
-    if not fresh and "/g/g-p-" in valid(u) and not valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):return "NO_PROJECT"
+    u,tid=latest_ocp_route(project,saved)
+    if not tid or active_id()!=tid or active_route()!=u:return "NO_LATEST_CHAT"
+    fresh=False
+    if valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):
+        write_route(CONFIG/"chat-url.txt",valid(u))
+    elif not (valid(u).startswith("https://chatgpt.com/c/") and same_chat(u,saved)):
+        # A canonical alias reached from a verified project list is safe for
+        # this pinned delivery; retain the prior scoped binding for future discovery.
+        log("OCP: canonical alias from verified project navigation")
     def js(action,body=""):
         return pinned_js(u,tid,COMPOSER_JS+"("+",".join(json.dumps(x,ensure_ascii=True) for x in (action,body,marker))+")")
     ready=js("ready")
@@ -636,7 +683,7 @@ def deliver_report(path,sha,report_sha=None):
             time.sleep(5);continue
         result=send_direct(path,sha,report_sha)
         log("Direct handoff:",result)
-        if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER"):break
+        if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER","NO_LATEST_CHAT"):break
         display(last_round,"ChatGPT | 100%",detail="Chờ ChatGPT sẵn sàng: "+result)
         time.sleep(5)
     return result
@@ -776,7 +823,7 @@ def install_pending(src,sha,work):
 
 log("OCP unified v4.0 | direct ChatGPT + five verified app trees")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
-if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
+if os.environ.pop("OCP_WATCHER_RELOADED","")!="1" and not valid(read_route(CONFIG/"project-url.txt"),True):
     try:open_chat()
     except (OSError,ValueError) as e:log("Chrome discovery:",e)
 last=""
