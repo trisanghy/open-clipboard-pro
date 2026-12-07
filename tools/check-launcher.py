@@ -34,3 +34,13 @@ assert ns["matching_tab"]([(omp,"Phân tích benchmark UI")])==""
 assert ns["matching_tab"]([(ocp,"new title")],ocp)==ocp
 assert ns["matching_tab"]([(ocp,"Tối ưu Open Clipboard Pro"),("https://chatgpt.com/c/999","Tối ưu Open Clipboard Pro")])==""
 print("PASS exact OCP tab match and ambiguity handling")
+
+# The runner checks these scripts before building. Check the same set in CI.
+for relative in ("tools/self-optimize.sh","clipboard-lab/build.sh","install/macos.sh","launchers/Mo_Open_Clipboard_Pro.command"):
+    subprocess.run(["bash","-n",str(root/relative)],check=True)
+def policy(text):
+    return text.split("ocp_preserve_signing() {",1)[1].split("\n}\n",1)[0]
+policies=[policy((root/x).read_text()) for x in ("clipboard-lab/build.sh","install/macos.sh","clipboard-lab/main.swift","launchers/Mo_Open_Clipboard_Pro.command")]
+assert all(x==policies[0] for x in policies), "Signing policy diverged"
+assert 'chrome_open("https://chatgpt.com/")' not in body
+print("PASS all preparation shell scripts, shared signing policy, no blank ChatGPT launch")

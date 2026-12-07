@@ -70,13 +70,7 @@ ocp_preserve_signing() {
     [[ "$("$plist" -c 'Print :CFBundleIdentifier' "$old/Contents/Info.plist")" == "$bundle" ]] || return 1
     /usr/bin/codesign --verify --deep --strict "$old" || return 1
     info=$(/usr/bin/codesign -dv --verbose=4 "$old" 2>&1) || return 1
-    if ! printf '%s\n' "$info" | grep -q '^Signature=adhoc
-"$app/Contents/MacOS/OpenClipboardPro" --temporary &
-pid=$!
-sleep 3
-if ! kill -0 "$pid" 2>/dev/null; then wait "$pid" || true; pid=''; echo 'App tu thoat khi khoi dong'; exit 1; fi
-wait "$pid"; pid=''
-; then
+    if ! printf '%s\n' "$info" | grep -q '^Signature=adhoc$'; then
       prior_dr=$(/usr/bin/codesign -d -r- "$old" 2>&1 | sed -n 's/^designated => //p')
       [[ -n "$prior_dr" ]] || { echo 'Cannot read previous designated requirement.' >&2; return 1; }
       # A distribution-signed replacement may already share the old identity.
@@ -98,13 +92,7 @@ wait "$pid"; pid=''
       # Never replace an unrelated certificate-signed app with a locally
       # re-signed foreign package. Our current CI artifacts are ad-hoc.
       info=$(/usr/bin/codesign -dv --verbose=4 "$new" 2>&1) || return 1
-      if ! printf '%s\n' "$info" | grep -q '^Signature=adhoc
-"$app/Contents/MacOS/OpenClipboardPro" --temporary &
-pid=$!
-sleep 3
-if ! kill -0 "$pid" 2>/dev/null; then wait "$pid" || true; pid=''; echo 'App tu thoat khi khoi dong'; exit 1; fi
-wait "$pid"; pid=''
-; then
+      if ! printf '%s\n' "$info" | grep -q '^Signature=adhoc$'; then
         echo 'Incoming certificate-signed package does not match the existing identity.' >&2; return 1
       fi
     fi

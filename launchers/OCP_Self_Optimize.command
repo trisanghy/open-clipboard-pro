@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.5. Runs only the experimental branch.
+# OCP one-click launcher v2.6. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -104,18 +104,22 @@ def chrome_open(url):
 def chrome_tabs():
     raw=apple('''
 if not (application "Google Chrome" is running) then return "NOT_RUNNING"
+set tabSeparator to ASCII character 9
+set rowSeparator to ASCII character 10
+set rows to {"OK"}
 tell application "Google Chrome"
- set rows to {"OK"}
  repeat with w in windows
   repeat with t in tabs of w
-   try
-    set end of rows to ((URL of t) & tab & (title of t))
-   end try
+   set tabURL to URL of t
+   set tabTitle to title of t
+   if tabURL is not missing value and tabTitle is not missing value then
+    set end of rows to ((tabURL as text) & tabSeparator & (tabTitle as text))
+   end if
   end repeat
  end repeat
- set AppleScript's text item delimiters to linefeed
- return rows as text
 end tell
+set AppleScript's text item delimiters to rowSeparator
+return rows as text
 ''')
     if raw=="NOT_RUNNING":return "not_running",[]
     if raw!="OK" and not raw.startswith("OK\n"):return "unavailable",[]
@@ -190,16 +194,17 @@ def open_chat():
     if status=="unavailable":
         log("Không đọc được danh sách tab Chrome; không mở tab mới. Cấp Automation cho Terminal nếu cần.")
         return
-    if url:
-        # Only open the saved URL after a successful enumeration or when Chrome is not running.
+    if url and not valid(url,True):
+        # A saved exact chat URL is the only direct launch target.
+        if status=="ok" and any(valid(u)==url for u,_ in tabs):
+            focus(url);return
         chrome_open(url);log("Đã yêu cầu mở chat OCP đã lưu.");return
     home=next((u for u,_ in tabs if u.rstrip("/")=="https://chatgpt.com"),"")
     any_chat=next((u for u,_ in tabs if valid(u)),"")
-    if home or any_chat:
-        if not focus(home or valid(any_chat)):
-            log("Không kích hoạt được tab ChatGPT hiện có; không mở thêm.");return
-    elif status in ("ok","not_running"):
-        chrome_open("https://chatgpt.com/")
+    if not (home or any_chat):
+        log("Chưa có URL OCP đã xác minh. Không mở trang chủ ChatGPT. Dùng OCP_Bind_Chat.command một lần nếu cần.");return
+    if not focus(home.rstrip("/") if home else valid(any_chat)):
+        log("Không kích hoạt được tab ChatGPT hiện có; không mở thêm.");return
     project=""
     for _ in range(6):
         time.sleep(2)
@@ -208,16 +213,21 @@ def open_chat():
         if len(candidates)==1:project=candidates.pop();break
         if len(candidates)>1:break
     if project:
-        if not focus(project):chrome_open(project)
-        selected=project
+        # Never open a project page or blank chat as a fallback. Reuse only a verified existing tab.
         prefix=project.rsplit("/",1)[0]+"/c/"
-        for _ in range(4):
-            time.sleep(2)
-            candidates={valid(x.get("url","")) for x in sidebar_links() if isinstance(x,dict) and x.get("label","").strip().casefold() in ("tối ưu open clipboard pro","open clipboard pro self optimize","ocp self optimize") }
-            candidates={u for u in candidates if u.startswith(prefix)}
-            if len(candidates)==1:selected=candidates.pop();break
-        if selected!=project and not focus(selected):chrome_open(selected)
-        saved.write_text(selected+"\n"); log("Đã nhận diện dự án OCP và lưu URL cục bộ.");return
+        status,tabs=chrome_tabs()
+        candidates={valid(u) for u,title in tabs if valid(u).startswith(prefix) and title_is_ocp(title)}
+        if len(candidates)==1:
+            selected=candidates.pop()
+            saved.write_text(selected+"\n");focus(selected);log("Đã nhận diện chat OCP trong dự án.");return
+        candidates={valid(x.get("url","")) for x in sidebar_links() if isinstance(x,dict) and title_is_ocp(x.get("label",""))}
+        candidates={u for u in candidates if u.startswith(prefix)}
+        if len(candidates)==1 and status=="ok":
+            selected=candidates.pop()
+            saved.write_text(selected+"\n")
+            if not any(valid(u)==selected for u,_ in tabs):chrome_open(selected)
+            else:focus(selected)
+            log("Đã xác minh chat OCP từ sidebar.");return
     log("Chưa đọc được sidebar OCP. Chrome có thể cần quyền Automation và View > Developer > Allow JavaScript from Apple Events. Không tự đoán URL.")
     # Do not interrupt optimization with a modal. Let the user explicitly save a tab later.
     log("Mở đúng chat OCP rồi dùng file OCP_Bind_Chat.command đi kèm.")
@@ -272,11 +282,11 @@ def reload_launcher(path):
     if compact and last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.5 | existing Chrome tabs first + diagnostic failure stages")
+log("OCP watcher v2.6 | no blank ChatGPT tabs + preparation diagnostics")
 display(0,"Đang chuẩn bị",0)
-os.environ.pop("OCP_WATCHER_RELOADED","")
-try:open_chat()
-except (OSError,ValueError) as e:log("Chrome discovery:",e)
+if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
+    try:open_chat()
+    except (OSError,ValueError) as e:log("Chrome discovery:",e)
 last=""
 while not stop:
     sha=remote()

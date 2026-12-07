@@ -12,7 +12,7 @@ rounds="${2:-1}"
 command -v python3 >/dev/null
 xcrun --find swiftc >/dev/null
 if [[ "$mode" == --optimize ]]; then command -v codex >/dev/null || { echo "Install and authenticate Codex CLI first; use --benchmark meanwhile."; exit 2; }; fi
-out="${OCP_LOG_ROOT:-$HOME/Library/Logs/OpenClipboardPro/SelfOptimize}/$(date +%Y%m%d-%H%M%S)-$"
+out="${OCP_LOG_ROOT:-$HOME/Library/Logs/OpenClipboardPro/SelfOptimize}/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$out"; chmod 700 "$out"
 progress(){
   if [[ -n "${OCP_PROGRESS_FILE:-}" ]]; then
@@ -23,15 +23,23 @@ progress(){
   fi
 }
 round=0
-progress 0 0 "Chuẩn bị"
+progress 0 0 "Tạo thư mục thử nghiệm"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ocp-opt.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-git clone --quiet --no-local --single-branch --branch "$branch" "$root" "$scratch/src"
+progress 0 2 "Sao chép mã nguồn"
+git clone --quiet --no-hardlinks --single-branch --branch "$branch" "$root" "$scratch/src"
 src="$scratch/src"
 cp "$src/clipboard-lab/main.swift" "$scratch/original.swift"
-for script in tools/self-optimize.sh clipboard-lab/build.sh install/macos.sh launchers/Mo_Open_Clipboard_Pro.command; do bash -n "$src/$script"; done
+for script in tools/self-optimize.sh clipboard-lab/build.sh install/macos.sh launchers/Mo_Open_Clipboard_Pro.command; do
+  progress 0 5 "Kiểm tra cú pháp: $(basename "$script")"
+  if ! bash -n "$src/$script" >"$out/prepare.log" 2>&1; then
+    printf 'FAIL_LOG: %s\n' "$out/prepare.log"
+    cat "$out/prepare.log"
+    exit 1
+  fi
+done
 fail_stage(){ printf "FAIL_LOG: %s\n" "$1"; tail -n 25 "$1" 2>/dev/null || true; return 1; }
 build_test(){
   local label="$1" app="$scratch/OCPBenchmark.app" dir="$out/$1"

@@ -27,3 +27,6 @@ The terminal now displays three lines: project name, application version from `c
 
 ## v2.5 troubleshooting
 Enumerate all existing Chrome tabs and match the exact OCP conversation title before opening a URL. If Chrome tab enumeration is denied, do not open duplicate tabs. Local binding is retained. The baseline bitmap initializer explicitly supplies isPlanar. The compact terminal shows the failing stage and writes `~/Library/Logs/OpenClipboardPro/SelfOptimize/latest-error.txt` with bounded synthetic runner diagnostics. Experimental native baseline CI runs without Codex or releases. Real local failure still needs its logs to confirm.
+
+## v2.6 preparation and Chrome fix
+Repair preview launcher signing policy (two accidentally corrupted shell conditions), validate every preparation script and policy parity in CI. Show the exact preparation step and keep its diagnostic log. Use local clone without hardlinks. Never open ChatGPT home or a project-only tab as a fallback; open only an exact verified conversation URL, otherwise retain existing tabs and log binding instructions. Do not re-run Chrome discovery during hot reload. Full native baseline pending.
