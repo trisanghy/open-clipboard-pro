@@ -35,8 +35,9 @@ build_test(){
   ) >"$dir/build.log" 2>&1 || return 1
   codesign --force --sign - "$app" >>"$dir/build.log" 2>&1 || return 1
   codesign --verify --strict "$app" || return 1
-  /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --self-test >"$dir/self-test.log" 2>&1 || return 1
-  OCP_BENCH_SCREENSHOT="$dir/history.png" /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --optimization-benchmark >"$dir/benchmark.log" 2>&1 || return 1
+  python3 "$src/tools/ocp-timeout.py" 300 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --self-test >"$dir/self-test.log" 2>&1 || return 1
+  OCP_BENCH_SCREENSHOT="$dir/history.png" python3 "$src/tools/ocp-timeout.py" 600 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --optimization-benchmark >"$dir/benchmark.log" 2>&1 || return 1
+  python3 "$src/tools/ocp-report.py" "$dir/benchmark.log" || return 1
   grep '^METRIC ' "$dir/benchmark.log"
 }
 git -C "$src" rev-parse HEAD > "$out/source-sha.txt"
@@ -49,8 +50,8 @@ for ((i=1;i<=rounds;i++)); do
   label="round-$i"
   cp "$src/clipboard-lab/main.swift" "$scratch/best.swift"
   mkdir -p "$out/$label"
-  prompt="Optimize Open Clipboard Pro SwiftUI responsiveness and functional correctness. Only edit clipboard-lab/main.swift before func runStorageSelfTest(). Preserve all features, privacy, permissions, data formats, benchmark and self-test. Focus on measurable improvements in search, list layout, settings, batch and archive; do not change signing, updater, network policy, or test thresholds. Baseline metrics: $(grep '^METRIC ' "$out/$best/benchmark.log"). Make a small targeted change, no commits, no installs, no network."
-  if ! codex exec --sandbox workspace-write -C "$src" "$prompt" >"$out/$label/codex.log" 2>&1; then
+  prompt="Optimize Open Clipboard Pro SwiftUI responsiveness and functional correctness. Only edit clipboard-lab/main.swift before func runStorageSelfTest(). Preserve all features, privacy, permissions, data formats, benchmark and self-test. Focus on measurable improvements in search, list layout, settings, batch and archive; do not change signing, updater, network policy, or test thresholds. Baseline metrics: $(grep '^METRIC ' "$out/$best/benchmark.log"); memory and report: $(cat "$out/$best/report.json" | head -c 1800). Make a small targeted change, no commits, no installs, no network."
+  if ! python3 "$src/tools/ocp-timeout.py" 900 codex exec --sandbox workspace-write -C "$src" "$prompt" >"$out/$label/codex.log" 2>&1; then
     echo "Codex failed; candidate rejected"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; break
   fi
   if ! python3 - "$scratch/best.swift" "$src/clipboard-lab/main.swift" <<'PY'
@@ -67,23 +68,12 @@ PY
   if [[ "$(git -C "$src" status --porcelain)" != " M clipboard-lab/main.swift" ]]; then
     echo "Unexpected file changes; reject and stop."; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; break
   fi
-  if build_test "$label" && python3 - "$out/$best/benchmark.log" "$out/$label/benchmark.log" <<'PY'
-import sys, math
-def load(p):
-    return {x[1]:tuple(map(float,x[2:4])) for line in open(p) if (x:=line.split()) and x[0]=="METRIC"}
-a,b=map(load,sys.argv[1:])
-assert len(a)==6 and a.keys()==b.keys()
-ratios=[b[k][0]/max(a[k][0],.001) for k in a]
-tails=[b[k][1]/max(a[k][1],.001) for k in a]
-print("Median ratios:",ratios,"worst-sample ratios:",tails)
-assert all(math.isfinite(x) and x<=1.15 for x in ratios)
-assert all(math.isfinite(x) and x<=1.25 for x in tails)
-assert sum(ratios)/len(ratios)<=.97, "No meaningful aggregate gain"
-PY
+  if build_test "$label" && python3 "$src/tools/ocp-report.py" "$out/$label/benchmark.log" "$out/$best/benchmark.log" | tee "$out/$label/comparison.log"
   then best="$label"; echo "Accepted $label"
   else echo "Rejected $label"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; fi
 done
 # The original checkout and installed app are never changed by a benchmark.
 git -C "$src" diff -- clipboard-lab/main.swift >"$out/accepted.patch"
 echo "Best: $best" | tee "$out/result.txt"
+cp "$out/$best/report.json" "$out/best-report.json"
 echo "Review $out/accepted.patch before applying; no push or release."

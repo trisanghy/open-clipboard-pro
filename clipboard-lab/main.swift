@@ -3322,55 +3322,136 @@ func runStorageSelfTest() throws {
 }
 
 func runOptimizationBenchmark() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ocp-benchmark-" + UUID().uuidString, isDirectory:true)
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent("ocp-benchmark-"+UUID().uuidString,isDirectory:true)
     try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
-    defer { try? FileManager.default.removeItem(at:root) }
-    let _ = NSApplication.shared
-    let store = Store(directory:root)
-    store.timer?.invalidate(); store.syncTimer?.invalidate()
-    let fixtures = (0..<1000).map { i in
-        Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("Điện thoại Clipboard fixture \(i) — dữ liệu thử nghiệm".utf8)])],app:"Benchmark",bundle:"test.fixture")
+    defer {try? FileManager.default.removeItem(at:root)}
+    let app=NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let store=Store(directory:root)
+    store.timer?.invalidate();store.syncTimer?.invalidate()
+    let textType=NSPasteboard.PasteboardType.string.rawValue
+    func verify(_ condition:Bool,_ message:String) throws {
+        if !condition {throw NSError(domain:"OCPBenchmark",code:1,userInfo:[NSLocalizedDescriptionKey:message])}
     }
-    store.clips=fixtures
-    func measure(_ name:String, _ body:() throws -> Void) rethrows {
+    func spin(_ seconds:Double) {RunLoop.current.run(until:Date().addingTimeInterval(seconds))}
+    func measure(_ name:String, repeats:Int=7,_ body:() throws -> Void) rethrows {
         try body()
-        var samples:[Double]=[]
-        for _ in 0..<7 {
-            let start=ProcessInfo.processInfo.systemUptime
-            try autoreleasepool { try body() }
+        var samples:[Double]=[],cpu:[Double]=[]
+        for _ in 0..<repeats {
+            let start=ProcessInfo.processInfo.systemUptime, before=clock()
+            try autoreleasepool {try body()}
             samples.append((ProcessInfo.processInfo.systemUptime-start)*1000)
+            cpu.append(Double(clock()-before)*1000/Double(CLOCKS_PER_SEC))
         }
-        samples.sort()
-        print("METRIC \(name) \(samples[3]) \(samples[6])")
+        samples.sort();cpu.sort()
+        print("METRIC \(name) \(samples[samples.count/2]) \(samples.last!)")
+        print("CPU \(name) \(cpu[cpu.count/2])")
+        print("SAMPLES \(name) \(samples.map{String($0)}.joined(separator:","))")
     }
-    measure("index_1000") { store.rebuildIndex() }
-    try measure("search_1000") {
-        let n=fixtures.filter { SmartFind.score("dien thoai",[$0.text,$0.app]) != nil }.count
-        guard n==1000 else {throw CocoaError(.fileReadCorruptFile)}
+    let fixtures=(0..<10000).map {i in
+        Clip(items:[Payload(formats:[textType:Data("Điện thoại Clipboard fixture \(i) — dữ liệu thử nghiệm".utf8)])],app:"Benchmark",bundle:"test.fixture")
     }
-    try measure("batch_70") {
-        guard BatchClipboard.compose(Array(fixtures.prefix(70)))?.formats[NSPasteboard.PasteboardType.string.rawValue] != nil else {throw CocoaError(.fileReadCorruptFile)}
+    let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:64,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+    for x in 0..<64 {for y in 0..<64 {image.setColor(NSColor(red:CGFloat(x)/64,green:CGFloat(y)/64,blue:0.5,alpha:1),atX:x,y:y)}}
+    let png=image.representation(using:.png,properties:[:])!
+    let mixed=(0..<70).map {i in i%2==0 ? fixtures[i] : Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:png])],app:"Benchmark",bundle:"test.fixture")}
+    let heavy=(0..<64).map {i -> Clip in
+        var bytes=Data(repeating:65,count:1024*1024)
+        bytes[0]=UInt8(65+i%26);bytes[1]=UInt8(65+i/26)
+        return Clip(items:[Payload(formats:[textType:bytes])],app:"Benchmark",bundle:"test.fixture")
     }
+    print("FIXTURE text=10000 mixed=70 heavy_bytes=67108864")
+    store.clips=Array(fixtures.prefix(1000))
+    measure("index_1000"){store.rebuildIndex()}
+    let exact=SmartFind.Query("dien thoai"), fuzzy=SmartFind.Query("clibpoard"), absent=SmartFind.Query("zzzzz")
+    try measure("search_1000"){try verify(store.clips.filter{exact.score([$0.text,$0.app]) != nil}.count==1000,"exact 1k")}
+    store.clips=fixtures
+    measure("index_10000"){store.rebuildIndex()}
+    try measure("search_exact_10000"){try verify(fixtures.filter{exact.score([$0.text,$0.app]) != nil}.count==10000,"exact 10k")}
+    try measure("search_fuzzy_10000",repeats:5){try verify(fixtures.filter{fuzzy.score([$0.text,$0.app]) != nil}.count==10000,"fuzzy 10k")}
+    try measure("search_absent_10000",repeats:5){try verify(fixtures.filter{absent.score([$0.text,$0.app]) != nil}.isEmpty,"absent 10k")}
+    try measure("batch_text_1000"){let p=BatchClipboard.compose(Array(fixtures.prefix(1000)));try verify(p?.formats[textType] != nil,"text batch")}
+    try measure("batch_mixed_70",repeats:5){
+        let p=BatchClipboard.compose(mixed)
+        let rtf=String(data:p?.formats[NSPasteboard.PasteboardType.rtf.rawValue] ?? Data(),encoding:.ascii) ?? ""
+        try verify(rtf.components(separatedBy:"\\pngblip").count==36 && p?.formats[textType] != nil,"mixed 70 retains pictures")
+    }
+    try measure("batch_text_64m",repeats:3){let p=BatchClipboard.compose(heavy);try verify((p?.formats[textType]?.count ?? 0)==64*1024*1024+63,"64MiB text batch")}
     let archive=root.appendingPathComponent("benchmark.json")
-    try measure("archive_1000") { try HistoryArchiveWriter.write(Archive(clips:fixtures),to:archive) }
+    try measure("archive_10000",repeats:5){try HistoryArchiveWriter.write(Archive(clips:fixtures),to:archive)}
+    try measure("reload_10000",repeats:5){let a=try JSONDecoder().decode(Archive.self,from:Data(contentsOf:archive));try verify(a.clips.count==10000,"reload 10k")}
+    try measure("archive_64m",repeats:3){try HistoryArchiveWriter.write(Archive(clips:heavy),to:archive)}
+    try measure("reload_64m",repeats:3){let a=try JSONDecoder().decode(Archive.self,from:Data(contentsOf:archive));try verify(a.clips==heavy,"reload heavy exact")}
+    store.clips=fixtures
+    store.rebuildIndex()
+    let target=fixtures[0].id
+    try measure("edit_10000"){try verify(store.editText(target,"edited fixture \(UUID().uuidString)"),"edit")}
+    store.clips=fixtures;store.rebuildIndex()
+    // Exercise real AppKit-hosted SwiftUI windows. No CGEvent posting or clipboard writes.
     let rect=NSRect(x:0,y:0,width:900,height:650)
-    measure("history_layout") {
-        let view=NSHostingView(rootView:MainView(store:store))
-        view.frame=rect; view.layoutSubtreeIfNeeded(); _ = view.fittingSize
+    let window=NSWindow(contentRect:rect,styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+    window.isReleasedWhenClosed=false
+    defer {window.orderOut(nil);window.contentView=nil}
+    func hostHistory(){let view=NSHostingView(rootView:MainView(store:store));window.contentView=view;view.frame=rect;window.orderFront(nil);view.layoutSubtreeIfNeeded();window.displayIfNeeded()}
+    measure("ui_history_open",repeats:5){hostHistory();spin(0.02)}
+    var lastTick=ProcessInfo.processInfo.systemUptime,gaps:[Double]=[]
+    let timer=Timer(timeInterval:0.016,repeats:true){_ in
+        let now=ProcessInfo.processInfo.systemUptime
+        gaps.append((now-lastTick)*1000);lastTick=now
     }
-    measure("settings_layout") {
-        let view=NSHostingView(rootView:SettingsView(store:store,onClose:{}))
-        view.frame=rect; view.layoutSubtreeIfNeeded(); _ = view.fittingSize
+    RunLoop.main.add(timer,forMode:.common)
+    defer {timer.invalidate()}
+    func scrollView(_ view:NSView)->NSScrollView? {
+        if let sv=view as? NSScrollView,let document=sv.documentView,document.bounds.height>sv.contentView.bounds.height+5{return sv}
+        for child in view.subviews {if let found=scrollView(child){return found}}
+        return nil
     }
-    if let path=ProcessInfo.processInfo.environment["OCP_BENCH_SCREENSHOT"], !path.isEmpty {
-        let view=NSHostingView(rootView:MainView(store:store))
-        view.frame=rect; view.layoutSubtreeIfNeeded()
-        if let bitmap=view.bitmapImageRepForCachingDisplay(in:rect) {
-            view.cacheDisplay(in:rect,to:bitmap)
-            if let data=bitmap.representation(using:.png,properties:[:]) { try data.write(to:URL(fileURLWithPath:path)) }
+    spin(0.1)
+    if let rootView=window.contentView,let sv=scrollView(rootView),let document=sv.documentView {
+        var i=0
+        try measure("ui_scroll",repeats:15){
+            i+=1
+            let clip=sv.contentView
+            let old=clip.bounds.origin
+            let maximum=max(0,document.bounds.height-clip.bounds.height)
+            let y=i%2==0 ? maximum*0.2 : maximum*0.8
+            clip.scroll(to:NSPoint(x:old.x,y:y));sv.reflectScrolledClipView(clip)
+            window.displayIfNeeded();spin(0.02)
+            try verify(abs(clip.bounds.origin.y-old.y)>0.5,"scroll position did not change")
         }
+    } else {print("SKIP ui_scroll no_scrollable_native_view")}
+    if let path=ProcessInfo.processInfo.environment["OCP_BENCH_SCREENSHOT"],let view=window.contentView,
+       let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+        view.cacheDisplay(in:view.bounds,to:bitmap)
+        if let data=bitmap.representation(using:.png,properties:[:]){try data.write(to:URL(fileURLWithPath:path))}
     }
-    print("PASS synthetic optimization benchmark; no global clipboard writes")
+    measure("ui_settings_open",repeats:5){
+        let view=NSHostingView(rootView:SettingsView(store:store,onClose:{}))
+        window.contentView=view;view.frame=rect;view.layoutSubtreeIfNeeded();window.displayIfNeeded();spin(0.02)
+    }
+    measure("ui_hide_reopen",repeats:7){window.orderOut(nil);hostHistory();spin(0.02)}
+    gaps.removeAll();lastTick=ProcessInfo.processInfo.systemUptime
+    store.clips=heavy;store.rebuildIndex()
+    for i in 0..<12 {
+        store.rename(heavy[i].id,"burst \(i)")
+        spin(0.12)
+    }
+    spin(1.5)
+    store.flush()
+    spin(0.15)
+    let restored=try JSONDecoder().decode(Archive.self,from:Data(contentsOf:store.archiveURL))
+    try verify(restored.clips.count==64 && restored.clips[11].title=="burst 11","latest burst archive durable")
+    if !gaps.isEmpty {gaps.sort();print("METRIC ui_burst_loop_gap \(gaps[gaps.count/2]) \(gaps.last!)")}
+    else {print("SKIP ui_burst_loop_gap no_timer_samples")}
+    gaps.removeAll();lastTick=ProcessInfo.processInfo.systemUptime
+    window.orderOut(nil);window.contentView=nil
+    let idleStart=clock(),idleWall=ProcessInfo.processInfo.systemUptime
+    spin(3)
+    let idleCPU=Double(clock()-idleStart)/Double(CLOCKS_PER_SEC)
+    let wall=ProcessInfo.processInfo.systemUptime-idleWall
+    let idlePercent=100*idleCPU/max(wall,0.001)
+    print("METRIC idle_cpu_percent \(idlePercent) \(idlePercent)")
+    print("PASS full synthetic load, durability and hosted UI benchmark")
 }
 if CommandLine.arguments.contains("--optimization-benchmark") {
     do { try runOptimizationBenchmark(); exit(0) }
