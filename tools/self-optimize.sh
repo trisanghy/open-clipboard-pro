@@ -17,7 +17,7 @@ out="${OCP_LOG_ROOT:-$HOME/Library/Logs/OpenClipboardPro/SelfOptimize}/$(date +%
 mkdir -p "$out"; chmod 700 "$out"
 progress(){
   if [[ -n "${OCP_PROGRESS_FILE:-}" ]]; then
-    printf '%s\t%s\t%s\n' "$1" "$2" "$3" > "${OCP_PROGRESS_FILE}.tmp"
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" > "${OCP_PROGRESS_FILE}.tmp"
     mv -f "${OCP_PROGRESS_FILE}.tmp" "$OCP_PROGRESS_FILE"
   else
     printf 'Vòng lặp: %s | %s%% | %s\n' "$1" "$2" "$3"
@@ -49,18 +49,20 @@ build_test(){
   cp "$src/clipboard-lab/Info.plist" "$app/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.openclipboardpro.benchmark' "$app/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable OCPBenchmark' "$app/Contents/Info.plist"
-  progress "$round" 15 "Biên dịch"
+  progress "$round" 15 "Biên dịch thư viện LAN C++"
   local sdk target
   sdk=$(xcrun --sdk macosx --show-sdk-path); target="$(uname -m)-apple-macos13.0"
   (cd "$src/clipboard-lab"
    xcrun clang++ -std=c++17 -O2 -isysroot "$sdk" -target "$target" -c lan/lan.cpp -o "$scratch/lan.o"
+   progress "$round" 25 "Biên dịch SwiftUI và mã ứng dụng"
    xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$scratch/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OCPBenchmark" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
   ) >"$dir/build.log" 2>&1 || { fail_stage "$dir/build.log"; return 1; }
+  progress "$round" 38 "Ký và xác minh ứng dụng test"
   codesign --force --sign - "$app" >>"$dir/build.log" 2>&1 || { fail_stage "$dir/build.log"; return 1; }
   codesign --verify --strict "$app" >>"$dir/build.log" 2>&1 || { fail_stage "$dir/build.log"; return 1; }
   progress "$round" 45 "Kiểm tra chức năng"
   python3 "$src/tools/ocp-timeout.py" 300 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --self-test >"$dir/self-test.log" 2>&1 || { fail_stage "$dir/self-test.log"; return 1; }
-  progress "$round" 65 "Benchmark UI và tải lớn"
+  progress "$round" 65 "Benchmark UI và tải lớn" "$dir/benchmark.log"
   OCP_BENCH_SCREENSHOT="$dir/history.png" python3 "$src/tools/ocp-timeout.py" 600 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --optimization-benchmark >"$dir/benchmark.log" 2>&1 || { fail_stage "$dir/benchmark.log"; return 1; }
   progress "$round" 90 "Phân tích kết quả"
   python3 "$src/tools/ocp-report.py" "$dir/benchmark.log" || { fail_stage "$dir/benchmark.log"; return 1; }
@@ -84,6 +86,7 @@ for ((i=1;i<=rounds;i++)); do
   if ! python3 "$src/tools/ocp-timeout.py" 900 codex exec --sandbox workspace-write -C "$src" "$prompt" >"$out/$label/codex.log" 2>&1; then
     echo "Codex failed; candidate rejected"; printf "FAIL_LOG: %s\n" "$out/$label/codex.log"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; exit 1
   fi
+  progress "$round" 10 "Kiểm tra bản vá Codex"
   if ! python3 - "$scratch/best.swift" "$src/clipboard-lab/main.swift" <<'PY'
 import sys,pathlib
 a,b=[pathlib.Path(x).read_text() for x in sys.argv[1:]]
@@ -101,7 +104,7 @@ PY
   if build_test "$label" && python3 "$src/tools/ocp-report.py" "$out/$label/benchmark.log" "$out/$best/benchmark.log" | tee "$out/$label/comparison.log"
   then best="$label"; echo "Accepted $label"
   else echo "Rejected $label"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; fi
-  progress "$round" 100 "Đã đánh giá vòng"
+  progress "$round" 100 "Đã đánh giá vòng: $([[ "$best" == "$label" ]] && echo "Đạt" || echo "Không đạt")"
 done
 # The original checkout and installed app are never changed by a benchmark.
 git -C "$src" diff -- clipboard-lab/main.swift >"$out/accepted.patch"

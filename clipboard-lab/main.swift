@@ -3335,6 +3335,7 @@ func runOptimizationBenchmark() throws {
     }
     func spin(_ seconds:Double) {RunLoop.current.run(until:Date().addingTimeInterval(seconds))}
     func measure(_ name:String, repeats:Int=7,_ body:() throws -> Void) rethrows {
+        print("STEP \(name)"); fflush(stdout)
         try body()
         var samples:[Double]=[],cpu:[Double]=[]
         for _ in 0..<repeats {
@@ -3346,7 +3347,7 @@ func runOptimizationBenchmark() throws {
         samples.sort();cpu.sort()
         print("METRIC \(name) \(samples[samples.count/2]) \(samples.last!)")
         print("CPU \(name) \(cpu[cpu.count/2])")
-        print("SAMPLES \(name) \(samples.map{String($0)}.joined(separator:","))")
+        print("SAMPLES \(name) \(samples.map{String($0)}.joined(separator:","))"); fflush(stdout)
     }
     let fixtures=(0..<10000).map {i in
         Clip(items:[Payload(formats:[textType:Data("Điện thoại Clipboard fixture \(i) — dữ liệu thử nghiệm".utf8)])],app:"Benchmark",bundle:"test.fixture")
@@ -3430,6 +3431,7 @@ func runOptimizationBenchmark() throws {
         window.contentView=view;view.frame=rect;view.layoutSubtreeIfNeeded();window.displayIfNeeded();spin(0.02)
     }
     measure("ui_hide_reopen",repeats:7){window.orderOut(nil);hostHistory();spin(0.02)}
+    print("STEP ui_burst_loop_gap"); fflush(stdout)
     gaps.removeAll();lastTick=ProcessInfo.processInfo.systemUptime
     store.clips=heavy;store.rebuildIndex()
     for i in 0..<12 {
@@ -3445,6 +3447,7 @@ func runOptimizationBenchmark() throws {
     else {print("SKIP ui_burst_loop_gap no_timer_samples")}
     gaps.removeAll();lastTick=ProcessInfo.processInfo.systemUptime
     window.orderOut(nil);window.contentView=nil
+    print("STEP idle_cpu_percent"); fflush(stdout)
     let idleStart=clock(),idleWall=ProcessInfo.processInfo.systemUptime
     spin(3)
     let idleCPU=Double(clock()-idleStart)/Double(CLOCKS_PER_SEC)

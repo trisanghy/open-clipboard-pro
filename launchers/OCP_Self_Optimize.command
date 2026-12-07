@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.7. Runs only the experimental branch.
+# OCP one-click launcher v2.8. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -28,15 +28,21 @@ last_round=0
 current_version="—"
 current_commit="—"
 current_full_commit="—"
+last_detail="Khởi động launcher"
+progress_key=None
+progress_since=time.monotonic()
 def project_header(version,commit,columns):
     full=f"Open Clipboard Pro | v{version} | {commit}"
     short=f"OCP | v{version} | {commit}"
     return full if len(full)<columns else short
-def display(round_no,state,percent=None):
-    global last_display,last_round
+def terminal_lines(version,commit,round_no,state,percent,detail,columns):
+    return (project_header(version,commit,columns),f"Vòng lặp: {round_no}",state+(f" | {percent}%" if percent is not None else ""),detail)
+def display(round_no,state,percent=None,detail=None):
+    global last_display,last_round,last_detail
     last_round=round_no
+    if detail is not None:last_detail=detail
     columns=max(1,shutil.get_terminal_size((80,24)).columns-1)
-    lines=(project_header(current_version,current_commit,columns),f"Vòng lặp: {round_no}",state+(f" | {percent}%" if percent is not None else ""))
+    lines=terminal_lines(current_version,current_commit,round_no,state,percent,last_detail,columns)
     if compact:lines=tuple(line[:columns] for line in lines)
     if lines==last_display:return
     if compact:
@@ -57,11 +63,33 @@ def log(*args):
     s=" ".join(map(str,args))
     if not compact:print(s,flush=True)
     print(datetime.datetime.now().isoformat(),s,file=LOG,flush=True)
+def benchmark_detail(raw):
+    # Only synthetic benchmark identifiers, never raw log text.
+    names=re.findall(r"^STEP ([a-z0-9_]+)$",raw,re.M)
+    done=re.findall(r"^METRIC ([a-z0-9_]+) ",raw,re.M)
+    labels={"index_1000":"Lập chỉ mục 1.000 mục","index_10000":"Lập chỉ mục 10.000 mục","search_1000":"Tìm kiếm 1.000 mục","search_exact_10000":"Tìm chính xác 10.000 mục","search_fuzzy_10000":"Tìm gần đúng 10.000 mục","search_absent_10000":"Tìm từ không tồn tại","batch_text_1000":"Ghép 1.000 văn bản","batch_mixed_70":"Ghép 70 ảnh và chữ","batch_text_64m":"Ghép văn bản 64 MiB","archive_10000":"Ghi 10.000 mục","reload_10000":"Đọc lại 10.000 mục","archive_64m":"Ghi 64 MiB","reload_64m":"Đọc lại 64 MiB","edit_10000":"Sửa trong 10.000 mục","ui_history_open":"Mở lịch sử","ui_scroll":"Cuộn giao diện","ui_settings_open":"Mở cài đặt","ui_hide_reopen":"Ẩn và mở lại","ui_burst_loop_gap":"Độ trễ khi ghi dồn","idle_cpu_percent":"CPU lúc nghỉ"}
+    count=len(set(done)&labels.keys())
+    if names and names[-1] in labels:return f"{labels[names[-1]]} ({count}/20)"
+    if count:return f"Đã đo {count}/20 chỉ số"
+    return ""
 def read_progress(path):
+    global progress_key,progress_since
     try:
-        n,p,stage=path.read_text().strip().split("\t",2)
-        n=int(n);p=int(p)
-        if n>=0 and 0<=p<=100:display(n,"Đang xử lý",p);return stage
+        fields=path.read_text().rstrip("\n").split("\t",3)
+        if len(fields)<3:return ""
+        n,p,stage=int(fields[0]),int(fields[1]),fields[2]
+        if n<0 or not 0<=p<=100:return ""
+        key=(n,p,stage)
+        if key!=progress_key:progress_key=key;progress_since=time.monotonic()
+        detail=stage
+        if len(fields)==4 and fields[3] and stage=="Benchmark UI và tải lớn":
+            logfile=pathlib.Path(fields[3]).resolve()
+            if LOGROOT.resolve() in logfile.parents:
+                measured=benchmark_detail(tail_file(logfile,128000))
+                if measured:detail=measured
+        elapsed=int(time.monotonic()-progress_since)
+        display(n,"Đang xử lý",p,f"{detail} | {elapsed//60:02d}:{elapsed%60:02d}")
+        return stage
     except (OSError,ValueError):pass
     return ""
 
@@ -90,7 +118,7 @@ def save_failure(logpath,stage,code,extra=""):
     report_text=redact_report(
         "=== OCP DEBUG REPORT ===\n"
         +"Time: "+datetime.datetime.now().isoformat()+"\n"
-        +"Project: Open Clipboard Pro\nWatcher: 2.7\n"
+        +"Project: Open Clipboard Pro\nWatcher: 2.8\n"
         +f"App: {current_version}\nCommit: {current_full_commit}\nRound: {last_round}\nStage: {stage}\nExit: {code}\n"
         +"=== SYSTEM ===\n"+command(["/usr/bin/sw_vers"])+"\n"+command(["/usr/bin/uname","-m"])+"\n"
         +"=== FAILURE ===\n"+extra+"\n"
@@ -362,8 +390,8 @@ def reload_launcher(path):
     if compact and last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.7 | OMP-style project routing + automatic error copy")
-display(0,"Đang chuẩn bị",0)
+log("OCP watcher v2.8 | four-line live stage detail + automatic error copy")
+display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
     try:open_chat()
     except (OSError,ValueError) as e:log("Chrome discovery:",e)
@@ -376,7 +404,7 @@ while not stop:
             time.sleep(1)
         continue
     log("Commit mới:",sha)
-    display(0,"Đang tải mã nguồn",0)
+    display(0,"Đang tải mã nguồn",0,"Tải commit mới từ GitHub")
     reload_path=None
     logpath=None
     current_full_commit=sha
@@ -389,7 +417,7 @@ while not stop:
                 log("Commit thay đổi khi tải; tải lại.");continue
             current_version,current_commit=checkout_identity(src,actual)
             log("Phiên bản ứng dụng:",current_version,"Commit:",actual)
-            display(0,"Đang chuẩn bị",0)
+            display(0,"Đang chuẩn bị",0,"Kiểm tra phiên bản launcher")
             reload_path=stage_launcher(src)
             if reload_path is not None:
                 log("Phát hiện thay đổi nội dung launcher trên GitHub.")
@@ -397,6 +425,8 @@ while not stop:
                 runner=src/"tools/self-optimize.sh"
                 subprocess.run(["/bin/bash","-n",str(runner)],check=True)
                 progress_file=pathlib.Path(work)/"progress.tsv"
+                progress_key=None
+                display(0,"Đang xử lý",0,"Khởi động runner")
                 env=os.environ.copy();env["OCP_PROGRESS_FILE"]=str(progress_file)
                 logpath=LOGROOT/("runner-"+sha[:12]+"-"+str(time.time_ns())+".log")
                 with logpath.open("ab",buffering=0) as runner_log:
@@ -413,19 +443,19 @@ while not stop:
                         next_sha=v;log("Phát hiện runner/commit mới:",v);break
                 stage=read_progress(progress_file)
                 if stop or next_sha:
-                    display(last_round,"Đang tải bản mới" if next_sha else "Đang dừng")
+                    display(last_round,"Đang tải bản mới" if next_sha else "Đang dừng",detail="Dừng phiên kiểm thử cũ")
                     terminate(child)
                 else:
                     log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
-                    if child.returncode==0:display(last_round,"Đã kết thúc • Chờ commit mới")
+                    if child.returncode==0:display(last_round,"Đã kết thúc • Chờ commit mới",detail="Đã lưu báo cáo; theo dõi GitHub")
                     else:
                         copied=save_failure(logpath,stage or "Khởi động",child.returncode)
-                        display(last_round,"Lỗi: "+(stage or "Khởi động")+(" | Đã copy" if copied else " | Xem log"))
+                        display(last_round,"Lỗi | Đã copy" if copied else "Lỗi | Xem log",detail=stage or "Khởi động")
                 last=sha
         except (OSError,subprocess.SubprocessError,SyntaxError) as e:
             log("Không chạy được:",e)
             copied=save_failure(logpath,"Tải/khởi chạy",getattr(e,"returncode",1),str(e))
-            display(0,"Lỗi tải/khởi chạy"+(" | Đã copy" if copied else " | Xem log"))
+            display(0,"Lỗi | Đã copy" if copied else "Lỗi | Xem log",detail="Tải mã nguồn / khởi chạy")
             for _ in range(15):
                 if stop:break
                 time.sleep(1)
@@ -433,6 +463,6 @@ while not stop:
             if child is not None:terminate(child);child=None
     if reload_path is not None and not stop:
         reload_launcher(reload_path)
-display(last_round,"Đã dừng")
+display(last_round,"Đã dừng",detail="Đã lưu log")
 log("Đã dừng watcher. Báo cáo:",LOGROOT)
 PY

@@ -33,3 +33,6 @@ Repair preview launcher signing policy (two accidentally corrupted shell conditi
 
 ## v2.7 OMP-style routing and error clipboard
 Use verified project-name discovery from OMP, bind Chrome JS to exact tab ID/URL, reuse a matching conversation including scoped/unscoped aliases, discover exact OCP chat title only on verified project page. No blank ChatGPT home launch. If a runner or launcher execution fails, save a bounded, best-effort-redacted diagnostic report locally and copy it to clipboard (overwrites current clipboard, never sends automatically). User can paste with Cmd+V. Normal performance candidate rejection is not a fatal error. Fixed CI bytes/str assertion. Real macOS/Chrome validation pending.
+
+## v2.8 four-line terminal
+Four fixed rows: project/app version/commit, round, milestone percentage or error state, and actual current stage with elapsed stage time. Benchmark emits flushed STEP markers and completed METRIC records; the launcher shows an allowlisted Vietnamese metric label and observed count out of 20. C++/Swift/signing and patch validation have separate stages. The percentage remains a milestone, not a fabricated time estimate. No extra live log lines; failure clipboard behavior unchanged. Native validation pending.

@@ -58,3 +58,12 @@ with tempfile.TemporaryDirectory() as tmp:
     file=pathlib.Path(tmp)/"log";file.write_bytes(b"0123456789")
     assert ns["tail_file"](file,4)=="6789"
 print("PASS diagnostic redaction, bounded log reads and chat alias matching")
+
+nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"project_header","terminal_lines","benchmark_detail"}]
+ns={"re":re}
+exec(compile(ast.Module(body=nodes,type_ignores=[]),str(p),"exec"),ns)
+assert len(ns["terminal_lines"]("0.2.10","abcdef0",3,"Đang xử lý",65,"Cuộn giao diện",80))==4
+assert ns["terminal_lines"]("0.2.10","abcdef0",3,"Lỗi | Đã copy",None,"Biên dịch",80)[3]=="Biên dịch"
+assert ns["benchmark_detail"]("STEP index_1000\nMETRIC index_1000 1 2\nSTEP ui_scroll\n")=="Cuộn giao diện (1/20)"
+assert ns["benchmark_detail"]("arbitrary sensitive log text")==""
+print("PASS four-line layout and actual benchmark stage detail")
