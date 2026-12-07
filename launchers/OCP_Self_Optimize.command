@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.4. Runs only the experimental branch.
+# OCP one-click launcher v2.5. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -60,8 +60,25 @@ def read_progress(path):
     try:
         n,p,stage=path.read_text().strip().split("\t",2)
         n=int(n);p=int(p)
-        if n>=0 and 0<=p<=100:display(n,"Đang xử lý",p)
+        if n>=0 and 0<=p<=100:display(n,"Đang xử lý",p);return stage
     except (OSError,ValueError):pass
+    return ""
+
+def save_failure(logpath,stage,code):
+    # Only synthetic benchmark logs; never inspect real clipboard history.
+    try:
+        raw=logpath.read_text(errors="replace")
+        detail=raw[-12000:]
+        # Resolve the exact per-stage output path reported by the runner.
+        paths=re.findall(r"^FAIL_LOG: (.+)$",raw,re.M)
+        if paths:
+            p=pathlib.Path(paths[-1])
+            if p.is_file() and LOGROOT in p.resolve().parents:
+                detail+="\n\n"+str(p)+"\n"+p.read_text(errors="replace")[-20000:]
+        report=LOGROOT/"latest-error.txt"
+        report.write_text(f"Commit: {current_commit}\nGiai đoạn: {stage}\nExit: {code}\nRunner log: {logpath}\n\n"+detail)
+        log("Chi tiết lỗi:",report)
+    except OSError as e:log("Không ghi được báo cáo lỗi:",e)
 def command(args,timeout=15):
     try:
         p=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
@@ -84,6 +101,43 @@ def valid(url,project_only=False):
     except ValueError:return ""
 def chrome_open(url):
     subprocess.run(["/usr/bin/open","-a","Google Chrome",url],check=False)
+def chrome_tabs():
+    raw=apple('''
+if not (application "Google Chrome" is running) then return "NOT_RUNNING"
+tell application "Google Chrome"
+ set rows to {"OK"}
+ repeat with w in windows
+  repeat with t in tabs of w
+   try
+    set end of rows to ((URL of t) & tab & (title of t))
+   end try
+  end repeat
+ end repeat
+ set AppleScript's text item delimiters to linefeed
+ return rows as text
+end tell
+''')
+    if raw=="NOT_RUNNING":return "not_running",[]
+    if raw!="OK" and not raw.startswith("OK\n"):return "unavailable",[]
+    tabs=[]
+    for row in raw.splitlines()[1:]:
+        u,sep,title=row.partition("\t")
+        if sep:tabs.append((u,title))
+    return "ok",tabs
+
+def title_is_ocp(title):
+    name=title.strip().casefold()
+    for suffix in (" - chatgpt"," | chatgpt"," — chatgpt"):
+        if name.endswith(suffix):name=name[:-len(suffix)].strip()
+    return name in ("tối ưu open clipboard pro","open clipboard pro self optimize","ocp self optimize")
+
+def matching_tab(tabs,saved=""):
+    # Exact known conversation title and validated chat URL, never an OMP tab.
+    found={valid(u) for u,title in tabs if title_is_ocp(title) and valid(u) and not valid(u,True)}
+    if len(found)==1:return next(iter(found))
+    if saved and saved in {valid(u) for u,_ in tabs}:return saved
+    return ""
+
 def focus(url):
     return apple('''
 on run argv
@@ -91,10 +145,12 @@ on run argv
  if not (application "Google Chrome" is running) then return ""
  tell application "Google Chrome"
   repeat with w in windows
+   set i to 0
    repeat with t in tabs of w
+    set i to i + 1
     set u to URL of t
-    if u is wanted or u starts with (wanted & "?") or u starts with (wanted & "/") then
-     set active tab index of w to index of t
+    if u is wanted or u starts with (wanted & "?") or u is (wanted & "/") then
+     set active tab index of w to i
      set index of w to 1
      activate
      return "found"
@@ -122,11 +178,28 @@ end run
     except (ValueError,TypeError):return []
 def open_chat():
     saved=CONFIG/"chat-url.txt"
-    url=valid(saved.read_text().strip()) if saved.exists() else ""
+    try:url=valid(saved.read_text().strip()) if saved.exists() else ""
+    except OSError:url=""
+    status,tabs=chrome_tabs()
+    chosen=matching_tab(tabs,url)
+    if chosen:
+        saved.write_text(chosen+"\n")
+        if not focus(chosen):log("Tab OCP đã tồn tại; không mở trùng dù không thể kích hoạt.")
+        else:log("Đã dùng tab OCP đang mở.")
+        return
+    if status=="unavailable":
+        log("Không đọc được danh sách tab Chrome; không mở tab mới. Cấp Automation cho Terminal nếu cần.")
+        return
     if url:
-        if not focus(url):chrome_open(url)
-        log("Đã yêu cầu mở chat OCP đã lưu.");return
-    chrome_open("https://chatgpt.com/")
+        # Only open the saved URL after a successful enumeration or when Chrome is not running.
+        chrome_open(url);log("Đã yêu cầu mở chat OCP đã lưu.");return
+    home=next((u for u,_ in tabs if u.rstrip("/")=="https://chatgpt.com"),"")
+    any_chat=next((u for u,_ in tabs if valid(u)),"")
+    if home or any_chat:
+        if not focus(home or valid(any_chat)):
+            log("Không kích hoạt được tab ChatGPT hiện có; không mở thêm.");return
+    elif status in ("ok","not_running"):
+        chrome_open("https://chatgpt.com/")
     project=""
     for _ in range(6):
         time.sleep(2)
@@ -199,9 +272,11 @@ def reload_launcher(path):
     if compact and last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.4 | project, app version, commit + compact progress")
+log("OCP watcher v2.5 | existing Chrome tabs first + diagnostic failure stages")
 display(0,"Đang chuẩn bị",0)
-if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":open_chat()
+os.environ.pop("OCP_WATCHER_RELOADED","")
+try:open_chat()
+except (OSError,ValueError) as e:log("Chrome discovery:",e)
 last=""
 while not stop:
     sha=remote()
@@ -244,13 +319,16 @@ while not stop:
                     v=remote()
                     if v and v!=sha:
                         next_sha=v;log("Phát hiện runner/commit mới:",v);break
-                read_progress(progress_file)
+                stage=read_progress(progress_file)
                 if stop or next_sha:
                     display(last_round,"Đang tải bản mới" if next_sha else "Đang dừng")
                     terminate(child)
                 else:
                     log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
-                    display(last_round,"Đã kết thúc • Chờ commit mới" if child.returncode==0 else "Lỗi • Xem log")
+                    if child.returncode==0:display(last_round,"Đã kết thúc • Chờ commit mới")
+                    else:
+                        save_failure(logpath,stage or "Khởi động",child.returncode)
+                        display(last_round,"Lỗi: "+(stage or "Khởi động")+" | log")
                 last=sha
         except (OSError,subprocess.SubprocessError,SyntaxError) as e:
             log("Không chạy được:",e)

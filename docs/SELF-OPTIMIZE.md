@@ -24,3 +24,6 @@ Default interactive terminal uses two live-updated lines (round number and progr
 
 ## Compact identity header v2.4
 The terminal now displays three lines: project name, application version from `clipboard-lab/Info.plist`, and short SHA from the verified source checkout on the first line; round and stage progress below. Narrow terminals use OCP instead of the full name. No version or commit is guessed before checkout. Full SHA remains in logs. The header describes the checked-out base, not an uncommitted Codex candidate. Self-reload clears all three lines. The v2.3 live launcher receives this update automatically.
+
+## v2.5 troubleshooting
+Enumerate all existing Chrome tabs and match the exact OCP conversation title before opening a URL. If Chrome tab enumeration is denied, do not open duplicate tabs. Local binding is retained. The baseline bitmap initializer explicitly supplies isPlanar. The compact terminal shows the failing stage and writes `~/Library/Logs/OpenClipboardPro/SelfOptimize/latest-error.txt` with bounded synthetic runner diagnostics. Experimental native baseline CI runs without Codex or releases. Real local failure still needs its logs to confirm.

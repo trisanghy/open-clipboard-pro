@@ -14,8 +14,9 @@ print("PASS launcher shell and Python syntax")
 # Extract pure formatting and identity helpers without invoking the watcher.
 import ast, plistlib, re, tempfile
 tree=ast.parse(body)
-nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"project_header","checkout_identity"}]
-ns={"plistlib":plistlib,"re":re}
+nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"project_header","checkout_identity","valid","title_is_ocp","matching_tab"}]
+import urllib.parse
+ns={"plistlib":plistlib,"re":re,"urllib":urllib}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(p),"exec"),ns)
 assert ns["project_header"]("0.2.10","abcdef0",80)=="Open Clipboard Pro | v0.2.10 | abcdef0"
 assert ns["project_header"]("0.2.10","abcdef0",28)=="OCP | v0.2.10 | abcdef0"
@@ -25,3 +26,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ns["checkout_identity"](src,"0123456789abcdef")==("9.8.7","0123456")
     assert ns["checkout_identity"](src/"missing","abcdef0123456789")==("?","abcdef0")
 print("PASS project header and checkout identity")
+
+ocp="https://chatgpt.com/g/g-p-abc-ocp/c/123"
+omp="https://chatgpt.com/g/g-p-def-omp/c/456"
+assert ns["matching_tab"]([(omp,"Phân tích benchmark UI"),(ocp,"Tối ưu Open Clipboard Pro - ChatGPT")])==ocp
+assert ns["matching_tab"]([(omp,"Phân tích benchmark UI")])==""
+assert ns["matching_tab"]([(ocp,"new title")],ocp)==ocp
+assert ns["matching_tab"]([(ocp,"Tối ưu Open Clipboard Pro"),("https://chatgpt.com/c/999","Tối ưu Open Clipboard Pro")])==""
+print("PASS exact OCP tab match and ambiguity handling")

@@ -1,0 +1,26 @@
+name: OCP experimental native baseline
+on:
+  push:
+    branches: [experiment/self-optimize]
+    paths: ['clipboard-lab/**','tools/self-optimize.sh','tools/ocp-*.py','.github/workflows/ocp-native-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ocp-experimental-native
+  cancel-in-progress: true
+jobs:
+  baseline:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run isolated baseline
+        env:
+          OCP_LOG_ROOT: ${{ runner.temp }}/ocp-baseline
+        run: bash tools/self-optimize.sh --benchmark
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocp-baseline
+          path: ${{ runner.temp }}/ocp-baseline

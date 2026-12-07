@@ -12,7 +12,7 @@ rounds="${2:-1}"
 command -v python3 >/dev/null
 xcrun --find swiftc >/dev/null
 if [[ "$mode" == --optimize ]]; then command -v codex >/dev/null || { echo "Install and authenticate Codex CLI first; use --benchmark meanwhile."; exit 2; }; fi
-out="$HOME/Library/Logs/OpenClipboardPro/SelfOptimize/$(date +%Y%m%d-%H%M%S)-$$"
+out="${OCP_LOG_ROOT:-$HOME/Library/Logs/OpenClipboardPro/SelfOptimize}/$(date +%Y%m%d-%H%M%S)-$"
 mkdir -p "$out"; chmod 700 "$out"
 progress(){
   if [[ -n "${OCP_PROGRESS_FILE:-}" ]]; then
@@ -32,6 +32,7 @@ git clone --quiet --no-local --single-branch --branch "$branch" "$root" "$scratc
 src="$scratch/src"
 cp "$src/clipboard-lab/main.swift" "$scratch/original.swift"
 for script in tools/self-optimize.sh clipboard-lab/build.sh install/macos.sh launchers/Mo_Open_Clipboard_Pro.command; do bash -n "$src/$script"; done
+fail_stage(){ printf "FAIL_LOG: %s\n" "$1"; tail -n 25 "$1" 2>/dev/null || true; return 1; }
 build_test(){
   local label="$1" app="$scratch/OCPBenchmark.app" dir="$out/$1"
   mkdir -p "$dir" "$app/Contents/MacOS"
@@ -45,15 +46,15 @@ build_test(){
   (cd "$src/clipboard-lab"
    xcrun clang++ -std=c++17 -O2 -isysroot "$sdk" -target "$target" -c lan/lan.cpp -o "$scratch/lan.o"
    xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$scratch/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OCPBenchmark" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
-  ) >"$dir/build.log" 2>&1 || return 1
-  codesign --force --sign - "$app" >>"$dir/build.log" 2>&1 || return 1
-  codesign --verify --strict "$app" || return 1
+  ) >"$dir/build.log" 2>&1 || { fail_stage "$dir/build.log"; return 1; }
+  codesign --force --sign - "$app" >>"$dir/build.log" 2>&1 || { fail_stage "$dir/build.log"; return 1; }
+  codesign --verify --strict "$app" >>"$dir/build.log" 2>&1 || { fail_stage "$dir/build.log"; return 1; }
   progress "$round" 45 "Kiểm tra chức năng"
-  python3 "$src/tools/ocp-timeout.py" 300 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --self-test >"$dir/self-test.log" 2>&1 || return 1
+  python3 "$src/tools/ocp-timeout.py" 300 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --self-test >"$dir/self-test.log" 2>&1 || { fail_stage "$dir/self-test.log"; return 1; }
   progress "$round" 65 "Benchmark UI và tải lớn"
-  OCP_BENCH_SCREENSHOT="$dir/history.png" python3 "$src/tools/ocp-timeout.py" 600 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --optimization-benchmark >"$dir/benchmark.log" 2>&1 || return 1
+  OCP_BENCH_SCREENSHOT="$dir/history.png" python3 "$src/tools/ocp-timeout.py" 600 /usr/bin/time -l "$app/Contents/MacOS/OCPBenchmark" --optimization-benchmark >"$dir/benchmark.log" 2>&1 || { fail_stage "$dir/benchmark.log"; return 1; }
   progress "$round" 90 "Phân tích kết quả"
-  python3 "$src/tools/ocp-report.py" "$dir/benchmark.log" || return 1
+  python3 "$src/tools/ocp-report.py" "$dir/benchmark.log" || { fail_stage "$dir/benchmark.log"; return 1; }
   grep '^METRIC ' "$dir/benchmark.log"
 }
 git -C "$src" rev-parse HEAD > "$out/source-sha.txt"

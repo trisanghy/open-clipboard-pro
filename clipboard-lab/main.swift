@@ -3351,7 +3351,7 @@ func runOptimizationBenchmark() throws {
     let fixtures=(0..<10000).map {i in
         Clip(items:[Payload(formats:[textType:Data("Điện thoại Clipboard fixture \(i) — dữ liệu thử nghiệm".utf8)])],app:"Benchmark",bundle:"test.fixture")
     }
-    let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:64,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+    let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:64,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
     for x in 0..<64 {for y in 0..<64 {image.setColor(NSColor(red:CGFloat(x)/64,green:CGFloat(y)/64,blue:0.5,alpha:1),atX:x,y:y)}}
     let png=image.representation(using:.png,properties:[:])!
     let mixed=(0..<70).map {i in i%2==0 ? fixtures[i] : Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.png.rawValue:png])],app:"Benchmark",bundle:"test.fixture")}
