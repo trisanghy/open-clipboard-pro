@@ -21,8 +21,10 @@ branch=experiment/self-optimize
 [[ -z "$(git -C "$root" status --porcelain)" ]] || { echo "Commit/stash changes first"; exit 2; }
 command -v python3 >/dev/null
 xcrun --find swiftc >/dev/null
-out="${OCP_LOG_ROOT:-$HOME/Library/Logs/OpenClipboardPro/SelfOptimize}/$(date +%Y%m%d-%H%M%S)-$"
-mkdir -p "$out"; chmod 700 "$out"
+logroot="${OCP_LOG_ROOT:-$HOME/Library/Logs/OpenClipboardPro/SelfOptimize}"
+mkdir -p "$logroot"
+out=$(mktemp -d "$logroot/$(date +%Y%m%d-%H%M%S)-XXXXXX")
+chmod 700 "$out"
 progress(){
   if [[ -n "${OCP_PROGRESS_FILE:-}" ]]; then
     printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" > "${OCP_PROGRESS_FILE}.tmp"
@@ -522,6 +524,36 @@ COMPOSER_JS=r"""((action,msg,marker)=>{
  if(action==='send'){button.click();return 'CLICKED';}
  return 'READY_TO_SEND';
 })"""
+REASONING_JS=r"""((stage)=>{
+const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase().trim().replace(/\s+/g,' ');
+const vis=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+const label=e=>norm([e.getAttribute('aria-label'),e.getAttribute('title')].filter(Boolean).join(' ')||e.innerText);
+const effortName=x=>/^(thinking effort|reasoning effort|muc suy luan|muc do suy luan)([: ]|$)/.test(x);
+const menu=[...document.querySelectorAll('[role=menuitemradio],[role=option],[role=radio],[role=menuitem]')].filter(vis);
+const buttons=[...document.querySelectorAll('button,[role=button]')].filter(vis);
+const effort=[...buttons,...menu].filter(e=>effortName(label(e)));
+const selected=effort.filter(e=>/(?:^|[: ])(cao|high)$/.test(label(e)));
+if(selected.length===1)return 'HIGH_VERIFIED';
+const choices=menu.filter(e=>/^(high|cao)$/.test(label(e)));
+if(stage==='EFFORT_OPENED'||stage==='HIGH_CLICKED'){
+ if(choices.length===1){const e=choices[0];if(e.matches('[aria-checked=true],[aria-selected=true],[data-state=checked]'))return 'HIGH_VERIFIED';if(stage!=='HIGH_CLICKED'){e.click();return 'HIGH_CLICKED';}}
+}
+if(effort.length===1&&effort[0].getAttribute('aria-expanded')!=='true'&&stage!=='EFFORT_OPENED'){effort[0].click();return 'EFFORT_OPENED';}
+const pick=buttons.filter(e=>/model-switcher|model-picker/.test(e.getAttribute('data-testid')||'')||/^(choose model|select model|chon mo hinh)$/.test(label(e)));
+if(pick.length===1&&pick[0].getAttribute('aria-expanded')!=='true'&&stage!=='MODEL_OPENED'){pick[0].click();return 'MODEL_OPENED';}
+return 'HIGH_UNVERIFIED';
+})"""
+def ensure_high(u,tid,sha):
+    stage=""
+    for _ in range(12):
+        if stop or remote()!=sha or active_id()!=tid or active_route()!=u:return False
+        result=pinned_js(u,tid,REASONING_JS+"("+json.dumps(stage)+")")
+        if result=="HIGH_VERIFIED":
+            log("OCP_REASONING_HIGH_VERIFIED");return True
+        if result in ("EFFORT_OPENED","MODEL_OPENED","HIGH_CLICKED"):stage=result
+        time.sleep(1)
+    log("OCP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao manually.")
+    return False
 def send_direct(path,sha,report_sha=None):
     msg=path.read_text(encoding="utf-8")
     marker=msg.splitlines()[0]
@@ -532,22 +564,30 @@ def send_direct(path,sha,report_sha=None):
     saved=read_route(CONFIG/"chat-url.txt")
     if not chat_key(saved):
         open_chat();saved=read_route(CONFIG/"chat-url.txt")
-    if not chat_key(saved):return "NO_ROUTE"
     project=read_route(CONFIG/"project-url.txt")
     if not valid(project,True):return "NO_PROJECT"
-    status,tabs=chrome_tabs()
-    existing=next((valid(u) for u,_ in tabs if same_chat(u,saved)),"")
-    if not existing:
-        if status not in ("ok","not_running"):return "NO_ROUTE"
-        chrome_open(saved)
-        for _ in range(5):
-            if stop:return "STOP"
-            time.sleep(.5)
-            if same_chat(active_route(),saved):break
-    elif not focus(existing):return "NO_ROUTE"
+    fresh=not chat_key(saved)
+    if fresh:
+        # Only an already verified project page may be used for a new chat.
+        if not focus(project):return "NO_ROUTE"
+    else:
+        status,tabs=chrome_tabs()
+        existing=next((valid(u) for u,_ in tabs if same_chat(u,saved)),"")
+        if not existing:
+            if status not in ("ok","not_running"):return "NO_ROUTE"
+            chrome_open(saved)
+            for _ in range(5):
+                if stop:return "STOP"
+                time.sleep(.5)
+                if same_chat(active_route(),saved):break
+        elif not focus(existing):return "NO_ROUTE"
     u=active_route();tid=active_id()
-    if not tid or not same_chat(u,saved):return "NO_ROUTE"
-    if "/g/g-p-" in valid(u) and not valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):return "NO_PROJECT"
+    if not tid:return "NO_ROUTE"
+    if fresh:
+        if valid(u,True)!=project:return "NO_ROUTE"
+        if not ensure_high(u,tid,sha):return "HIGH_UNVERIFIED"
+    elif not same_chat(u,saved):return "NO_ROUTE"
+    if not fresh and "/g/g-p-" in valid(u) and not valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):return "NO_PROJECT"
     def js(action,body=""):
         return pinned_js(u,tid,COMPOSER_JS+"("+",".join(json.dumps(x,ensure_ascii=True) for x in (action,body,marker))+")")
     ready=js("ready")
@@ -572,7 +612,17 @@ def send_direct(path,sha,report_sha=None):
     for _ in range(30):
         if stop:return "UNCERTAIN"
         time.sleep(.5)
-        if js("probe")=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+        if fresh:
+            now=active_route()
+            if active_id()!=tid:return "UNCERTAIN"
+            if valid(now).startswith(project.rsplit("/",1)[0]+"/c/"):
+                u=now
+            elif valid(now,True)!=project:return "UNCERTAIN"
+        if js("probe")=="DELIVERED":
+            if fresh:
+                if not valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):continue
+                write_route(CONFIG/"chat-url.txt",valid(u))
+            receipt.write_text("DELIVERED");return "DELIVERED"
     log("Direct delivery not confirmed; do not click or press Enter again.")
     return "UNCERTAIN"
 
@@ -796,7 +846,7 @@ while not stop:
                             result=deliver_report(handoff_file,sha)
                             if result=="DELIVERED":display(last_round,"Đã gửi | Chờ commit",detail="ChatGPT phân tích trực tiếp")
                             elif result=="SUPERSEDED":display(last_round,"Đang tải bản mới",detail="GitHub đã có commit mới")
-                            else:display(last_round,"Đã lưu | Chờ commit",detail="Handoff: "+result+"; "+handoff_file.name)
+                            else:display(last_round,"Đã lưu | Chờ commit",detail=("Chọn mức Cao trong chat mới; báo cáo đã lưu" if result=="HIGH_UNVERIFIED" else "Handoff: "+result+"; "+handoff_file.name))
                             if result!="SUPERSEDED" and not stop and ready_to_install(pending_install(),app_tree(src)):
                                 install_pending(src,sha,work)
                         else:display(last_round,"Benchmark thiếu dữ liệu",detail="Không tính vòng, không cài")
