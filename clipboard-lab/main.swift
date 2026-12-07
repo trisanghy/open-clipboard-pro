@@ -1116,6 +1116,8 @@ final class Store: ObservableObject {
     private var saveGeneration: UInt64 = 0
     // Accessed exclusively on the serial disk queue.
     private var persistedGeneration: UInt64?
+    private var writeInFlight = false
+    private var saveRequested = false
     let disk = DispatchQueue(label: "openclipboard.disk")
     weak var controller: Controller?
     init(directory: URL? = nil) {
@@ -1155,7 +1157,20 @@ final class Store: ObservableObject {
         if let id = fingerprints[fp], let i = clips.firstIndex(where: { $0.id == id }) { c = clips.remove(at: i); c.date = Date(); c.updated = Date(); c.app = front?.localizedName ?? c.app; c.bundle = bundle }
         clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy); offerLive(c)
     }
-    func prune() { if limit > 0 { let queued = protectedQueueIDs; var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned || queued.contains(c.id) { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
+    func prune() {
+        guard limit > 0, clips.count > limit else { return }
+        let queued=protectedQueueIDs
+        var n=0, removed=Set<UUID>()
+        let kept=clips.filter { c in
+            if c.favorite || c.isPinned || queued.contains(c.id) { return true }
+            n += 1
+            if n > limit { removed.insert(c.id); return false }
+            return true
+        }
+        guard !removed.isEmpty else { return }
+        fingerprints = fingerprints.filter { !removed.contains($0.value) }
+        clips=kept
+    }
     func save() {
         guard historyReadable else { return }
         saveGeneration &+= 1
@@ -1166,22 +1181,37 @@ final class Store: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.saveGeneration == generation else { return }
             self.pendingSave = nil
-            let archive = Archive(clips: self.clips, deleted: self.tombstones)
-            self.disk.async { [weak self] in
-                guard let self else { return }
-                do {
-                    try HistoryArchiveWriter.write(archive, to: self.archiveURL)
-                    self.persistedGeneration = generation
-                } catch {
-                    DispatchQueue.main.async { [weak self] in self?.error = "Save failed: \(error.localizedDescription)" }
-                }
-            }
+            self.enqueueLatestArchive()
         }
         pendingSave = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
+    private func enqueueLatestArchive() {
+        guard historyReadable else { return }
+        guard !writeInFlight else { saveRequested = true; return }
+        writeInFlight = true; saveRequested = false
+        let archive = Archive(clips: clips, deleted: tombstones)
+        let generation = saveGeneration
+        disk.async { [weak self] in
+            guard let self else { return }
+            var failure: String?
+            do {
+                if self.persistedGeneration != generation {
+                    try HistoryArchiveWriter.write(archive,to:self.archiveURL)
+                    self.persistedGeneration = generation
+                }
+            } catch { failure = error.localizedDescription }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.writeInFlight = false
+                if let failure { self.error = "Save failed: \(failure)" }
+                if self.saveRequested { self.enqueueLatestArchive() }
+            }
+        }
+    }
     func flush() {
         guard historyReadable else { return }
+        saveRequested = false
         pendingSave?.cancel(); pendingSave = nil
         let archive = Archive(clips: clips, deleted: tombstones)
         let generation = saveGeneration
@@ -1207,13 +1237,16 @@ final class Store: ObservableObject {
         if clips[i].text == value { return true }
         var replacement = clips[i]
         replacement.items = [Payload(formats: [NSPasteboard.PasteboardType.string.rawValue: Data(value.utf8)])]
-        if clips.contains(where: { $0.id != id && $0.fingerprint == replacement.fingerprint }) { return false }
+        let newFingerprint=replacement.fingerprint
+        if let existing=fingerprints[newFingerprint],existing != id { return false }
+        fingerprints.removeValue(forKey:clips[i].fingerprint)
         replacement.updated = Date()
         clips[i] = replacement
-        rebuildIndex(); save(); status = "Content saved"; return true
+        fingerprints[newFingerprint]=id
+        save(); status = "Content saved"; return true
     }
     func rename(_ id: UUID, _ title: String) { if let i = clips.firstIndex(where: { $0.id == id }) { clips[i].title = title; clips[i].updated = Date(); save() } }
-    func delete(_ ids: Set<UUID>) { for c in clips where ids.contains(c.id) { tombstones[c.id] = Date(); fingerprints.removeValue(forKey: c.fingerprint) }; clips.removeAll { ids.contains($0.id) }; reconcileQueues(); save() }
+    func delete(_ ids: Set<UUID>) { let now=Date(); for c in clips where ids.contains(c.id) { tombstones[c.id] = now }; fingerprints=fingerprints.filter{!ids.contains($0.value)}; clips.removeAll { ids.contains($0.id) }; reconcileQueues(); save() }
     func addQueue(_ ids: [UUID]) {
         guard !queuePastePending,historyReadable else{return}
         let valid = Set(clips.map(\.id))
@@ -1424,8 +1457,9 @@ final class Store: ObservableObject {
         if let media=receiveLiveMedia(Data(data)){c=media}
         else if let texts=try? PortableSync.decode(Data(data)),texts.count==1,let t=texts.first {c=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(t.utf8)])],app:"Open Clipboard LAN",bundle:"")}
         else{return}
-        if let i=clips.firstIndex(where:{$0.fingerprint==c.fingerprint}){c=clips.remove(at:i);c.date=Date();c.updated=Date()}
-        clips.insert(c,at:0);fingerprints[c.fingerprint]=c.id;prune();save()
+        let fp=c.fingerprint
+        if let id=fingerprints[fp],let i=clips.firstIndex(where:{$0.id==id}){c=clips.remove(at:i);c.date=Date();c.updated=Date()}
+        clips.insert(c,at:0);fingerprints[fp]=c.id;prune();save()
         guard canReplace,pb.changeCount==lastChange else{status="LAN history received; newer local clipboard kept";return}
         let objects=c.items.map{p -> NSPasteboardItem in let item=NSPasteboardItem();for(type,bytes) in p.formats{item.setData(bytes,forType:NSPasteboard.PasteboardType(type))};return item}
         pb.clearContents();let ok=pb.writeObjects(objects);lastChange=pb.changeCount
@@ -1918,16 +1952,31 @@ enum SmartFind {
         }
         return prev[y.count]<=limit
     }
-    static func score(_ query:String,_ fields:[String])->Int? {
-        let q=normalize(query.trimmingCharacters(in:.whitespacesAndNewlines));if q.isEmpty{return 0}
-        let f=fields.map{normalize($0)}
-        if f.contains(where:{$0.contains(q)}){return 0}
-        let qs=words(q);guard !qs.isEmpty,qs.count<=12 else{return nil}
-        let hay=f.joined(separator:" ");let ws=Array(words(String(hay.prefix(24000))).prefix(1500))
-        var rank=1
-        for t in qs {if hay.contains(t){continue};guard ws.contains(where:{near(t,$0)}) else{return nil};rank+=2}
-        return rank
+    struct Query {
+        let normalized:String
+        let tokens:[String]
+        init(_ input:String) {
+            normalized=SmartFind.normalize(input.trimmingCharacters(in:.whitespacesAndNewlines))
+            tokens=SmartFind.words(normalized)
+        }
+        func score(_ fields:[String])->Int? {
+            if normalized.isEmpty {return 0}
+            var folded:[String]=[]; folded.reserveCapacity(fields.count)
+            for field in fields {
+                let f=SmartFind.normalize(field)
+                if f.contains(normalized) {return 0}
+                folded.append(f)
+            }
+            guard !tokens.isEmpty,tokens.count<=12 else{return nil}
+            let hay=folded.joined(separator:" ")
+            let missing=tokens.filter{!hay.contains($0)}
+            if missing.isEmpty {return 1}
+            let ws=Array(SmartFind.words(String(hay.prefix(24000))).prefix(1500))
+            for t in missing {guard ws.contains(where:{SmartFind.near(t,$0)}) else{return nil}}
+            return 1+2*missing.count
+        }
     }
+    static func score(_ query:String,_ fields:[String])->Int? { Query(query).score(fields) }
 }
 
 // A reference cache does not publish or mutate SwiftUI state during rendering.
@@ -1976,12 +2025,16 @@ struct MainView: View {
     }
     private func computeResults() -> [Clip] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queueIDs=Set(store.queue)
+        let queueOrder=Dictionary(uniqueKeysWithValues:store.queue.enumerated().map{($0.element,$0.offset)})
+        let query=SmartFind.Query(q)
+        let cutoff=Date().addingTimeInterval(-7 * 86400)
         let candidates = store.clips.filter { c in
-            (sourceFilter.isEmpty || c.app == sourceFilter) && (dateFilter == "Any time" || (dateFilter == "Today" && Calendar.current.isDateInToday(c.date)) || (dateFilter == "Last 7 days" && c.date >= Date().addingTimeInterval(-7 * 86400))) && (tab == "All" || (tab == "Favorites" && c.favorite) || (tab == "Queue" && store.queue.contains(c.id))) && (filter == "All types" || c.kind == filter)
+            (sourceFilter.isEmpty || c.app == sourceFilter) && (dateFilter == "Any time" || (dateFilter == "Today" && Calendar.current.isDateInToday(c.date)) || (dateFilter == "Last 7 days" && c.date >= cutoff)) && (tab == "All" || (tab == "Favorites" && c.favorite) || (tab == "Queue" && queueIDs.contains(c.id))) && (filter == "All types" || c.kind == filter)
         }
-        let scored: [(Clip,Int)] = q.isEmpty ? candidates.map{($0,0)} : candidates.compactMap { c -> (Clip,Int)? in guard let score = SmartFind.score(q,[c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
+        let scored: [(Clip,Int)] = q.isEmpty ? candidates.map{($0,0)} : candidates.compactMap { c -> (Clip,Int)? in guard let score = query.score([c.title,c.text,c.app,c.summary,c.kind]+c.files.map(\.path)) else{return nil};return(c,score) }
         let matching = scored.map{$0.0}
-        if tab == "Queue" { return matching.sorted { (store.queue.firstIndex(of: $0.id) ?? Int.max) < (store.queue.firstIndex(of: $1.id) ?? Int.max) } }
+        if tab == "Queue" { return matching.sorted { (queueOrder[$0.id] ?? Int.max) < (queueOrder[$1.id] ?? Int.max) } }
         let pinned = matching.filter(\.isPinned).sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
         let normal = matching.filter { !$0.isPinned }
         if !q.isEmpty && sortOrder == "Newest" { return pinned + scored.filter{!$0.0.isPinned}.enumerated().sorted{ $0.element.1 == $1.element.1 ? $0.offset < $1.offset : $0.element.1 < $1.element.1 }.map{$0.element.0} }
@@ -1989,7 +2042,7 @@ struct MainView: View {
         if sortOrder == "A–Z" { return pinned + normal.sorted { $0.summary.localizedStandardCompare($1.summary) == .orderedAscending } }
         return pinned + normal
     }
-    var selected: [Clip] { let visible=results; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty && !explicitlyDeselected ? Array(visible.prefix(1)) : s }
+    var selected: [Clip] { let visible=results; if selection.isEmpty {return explicitlyDeselected ? [] : Array(visible.prefix(1))}; let s=visible.filter{selection.contains($0.id)}; return s.isEmpty && !explicitlyDeselected ? Array(visible.prefix(1)) : s }
     var current: Clip? { selected.first }
     private func deselectAll() {
         selection.removeAll(); selectionAnchor=nil; explicitlyDeselected=true
@@ -2377,11 +2430,20 @@ struct ClipRow: View {
         if hours < 24 { return language == "vi" ? "\(hours) giờ" : "\(hours)h" }
         return language == "vi" ? "\(hours / 24) ngày" : "\(hours / 24)d"
     }
-    var sourceIcon: NSImage? { guard !clip.bundle.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: clip.bundle) else { return nil }; return NSWorkspace.shared.icon(forFile: url.path) }
+    private static let iconCache: NSCache<NSString,NSImage> = {let c=NSCache<NSString,NSImage>();c.countLimit=128;return c}()
+    var sourceIcon: NSImage? {
+        guard !clip.bundle.isEmpty else{return nil}
+        let key=clip.bundle as NSString
+        if let image=Self.iconCache.object(forKey:key){return image}
+        guard let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:clip.bundle) else{return nil}
+        let image=NSWorkspace.shared.icon(forFile:url.path)
+        Self.iconCache.setObject(image,forKey:key)
+        return image
+    }
     var body: some View {
         HStack(spacing: 11) {
             Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(clip.summary).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.text.count) chars" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
+            VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(String(clip.summary.prefix(512))).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.first(.string)?.count ?? clip.text.utf8.count) B" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.padding(.vertical, 4).frame(minHeight: size).accessibilityElement(children: .combine)
     }
 }
