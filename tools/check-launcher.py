@@ -68,66 +68,21 @@ assert ns["benchmark_detail"]("STEP index_1000\nMETRIC index_1000 1 2\nSTEP ui_s
 assert ns["benchmark_detail"]("arbitrary sensitive log text")==""
 print("PASS four-line layout and actual benchmark stage detail")
 
-# Synthetic-only Hybrid report fixture.
-import importlib.util,json
-spec=importlib.util.spec_from_file_location("hybrid_report",root/"tools/ocp-hybrid-report.py")
-module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-with tempfile.TemporaryDirectory() as tmp:
-    fixture=pathlib.Path(tmp);(fixture/"baseline").mkdir();(fixture/"round-1").mkdir()
-    (fixture/"source-sha.txt").write_text("a"*40)
-    data={"metrics":{"index_1000":[1,2],"PRIVATE_UNKNOWN":[3,4]},"peak_rss_mib":99}
-    (fixture/"baseline/report.json").write_text(json.dumps(data))
-    (fixture/"best-report.json").write_text(json.dumps(data))
-    (fixture/"result.txt").write_text("Best: baseline\n")
-    (fixture/"accepted.patch").write_text("")
-    marker,msg=module.summary(fixture)
-    assert marker.startswith("OCP-HYBRID-aaaaaaaaaaaa-") and "PRIVATE_UNKNOWN" not in msg
-    assert '"patch_included":false' in msg and "experiment/self-optimize" in msg
-    (fixture/"accepted.patch").write_text("diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n+let token = \"sk-abcdefghijklmnop\"\n")
-    assert "sk-abcdefghijklmnop" not in module.summary(fixture)[1]
-print("PASS bounded Hybrid report and secret-filter fixture")
-
-# Large accepted patch recovery, including exact digest validation.
-with tempfile.TemporaryDirectory() as tmp:
-    root2=pathlib.Path(tmp);fixture=root2/"20261207-170000-1";fixture.mkdir();(fixture/"baseline").mkdir()
-    (fixture/"source-sha.txt").write_text("b"*40)
-    data={"metrics":{"index_1000":[1,2]},"peak_rss_mib":99}
-    (fixture/"baseline/report.json").write_text(json.dumps(data));(fixture/"best-report.json").write_text(json.dumps(data))
-    (fixture/"result.txt").write_text("Best: round-3\n")
-    patch="diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n"+"+// synthetic review fixture\n"*1200
-    (fixture/"accepted.patch").write_text(patch)
-    import hashlib
-    old={"source_sha":"b"*40,"patch_included":False,"patch_bytes":len(patch.encode()),"patch_sha256":hashlib.sha256(patch.encode()).hexdigest()}
-    (fixture/"hybrid-report.txt").write_text("old-marker\nold report\n"+json.dumps(old))
-    recovered=module.recover(root2,"b"*40)
-    assert patch in recovered and '"patch_included":true' in recovered
-    assert module.recover(root2,"c"*40)==""
-    (fixture/"accepted.patch").write_text(patch+"+changed\n")
-    assert module.recover(root2,"b"*40)==""
-print("PASS large patch recovery and exact SHA256 guard")
-
-# Structural checks for guarded submit; real Chrome delivery needs a local session.
-assert b"AMBIGUOUS_SEND" in body
-assert b"canonical(text())===canonical(msg)" in body
-assert b"Hybrid composer verify:" in body
-assert b"Hybrid composer submit:" in body
+# Direct-only regression checks.
+import json,math
+assert b"codex exec" not in raw and b"OCP-HYBRID-" not in raw
+assert b"AMBIGUOUS_SEND" in body and b"Direct composer submit:" in body
 assert b"do not click or press Enter again" in body
-print("PASS guarded composer submit source checks")
-
-# Auto-install gating: five finished rounds and reviewed source only.
-nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"ready_to_install","full_baseline"}]
-ns={"re":re,"json":json}
+nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"ready_to_install","full_baseline","comparable","compare_direct"}]
+keys=set("index_1000 index_10000 search_1000 search_exact_10000 search_fuzzy_10000 search_absent_10000 batch_text_1000 batch_mixed_70 batch_text_64m archive_10000 reload_10000 archive_64m reload_64m edit_10000 ui_history_open ui_scroll ui_settings_open ui_hide_reopen ui_burst_loop_gap idle_cpu_percent".split())
+ns={"re":re,"json":json,"math":math,"KEYS":keys}
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(p),"exec"),ns)
-state={"source":"a"*40,"swift":"b"*40,"rounds":5,"await_review":True}
-assert not ns["ready_to_install"](state,"b"*40)
-assert ns["ready_to_install"](state,"c"*40)
-assert not ns["ready_to_install"](None,"c"*40)
-assert ns["ready_to_install"]({**state,"await_review":False},"b"*40)
-with tempfile.TemporaryDirectory() as tmp:
-    fixture=pathlib.Path(tmp)/"report.json"
-    fixture.write_text(json.dumps({"valid":True,"missing":[],"metrics":{k:[1,2] for k in module.KEYS},"peak_rss_mib":100}))
-    assert ns["full_baseline"](fixture)
-    fixture.write_text(json.dumps({"valid":True,"missing":["ui_scroll"],"metrics":{},"peak_rss_mib":100}))
-    assert not ns["full_baseline"](fixture)
-assert b"INSTALL_ROUNDS=5" in body and b'OCP_REQUIRE_PERSISTENT_SIGNING":"1"' in body
-print("PASS five-round install gates and full baseline fixture")
+assert ns["ready_to_install"]({"tree":"a"*40},"a"*40)
+assert not ns["ready_to_install"]({"tree":"a"*40},"b"*40)
+base={"valid":True,"missing":[],"metrics":{k:[100,120] for k in keys},"peak_rss_mib":100}
+fast={**base,"metrics":{k:[80,100] for k in keys}}
+assert ns["comparable"](base) and ns["compare_direct"](fast,base)["accepted"]
+assert not ns["compare_direct"]({**fast,"peak_rss_mib":130},base)["accepted"]
+assert not ns["comparable"]({**base,"missing":["ui_scroll"]})
+assert b"INSTALL_ROUNDS=5" in body
+print("PASS direct benchmark comparison and exact best-tree install gate")
