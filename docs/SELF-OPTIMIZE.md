@@ -21,3 +21,6 @@ The running launcher hashes its own file, checks the launcher in every new commi
 
 ## Compact terminal v2.3
 Default interactive terminal uses two live-updated lines (round number and progress). Progress is a discrete phase milestone (0 preparation, 5 optimization, 15 compilation, 45 functional test, 65 benchmark, 90 report, 100 evaluation); it is not an elapsed-time estimate or quality score. Baseline uses round 0. Full runner stdout/stderr and watcher logs are kept in the usual local log directory. Set OCP_VERBOSE=1 for verbose watcher output; detailed runner logs remain files. Failed runs report error and continue watching. The existing v2.2 live launcher reloads v2.3 automatically.
+
+## Compact identity header v2.4
+The terminal now displays three lines: project name, application version from `clipboard-lab/Info.plist`, and short SHA from the verified source checkout on the first line; round and stage progress below. Narrow terminals use OCP instead of the full name. No version or commit is guessed before checkout. Full SHA remains in logs. The header describes the checked-out base, not an uncommitted Codex candidate. Self-reload clears all three lines. The v2.3 live launcher receives this update automatically.

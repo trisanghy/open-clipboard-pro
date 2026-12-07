@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.3. Runs only the experimental branch.
+# OCP one-click launcher v2.4. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -12,7 +12,7 @@ fi
 for exe in git python3 codex; do command -v "$exe" >/dev/null || { echo "Thiếu $exe. Cần cài đặt và đăng nhập Codex CLI trước."; exit 2; }; done
 export OCP_RUNNING_LAUNCHER_SHA="$(/usr/bin/shasum -a 256 "$0" | /usr/bin/awk '{print $1}')"
 exec python3 - "$@" <<'PY'
-import datetime, fcntl, hashlib, json, os, pathlib, re, signal, subprocess, sys, tempfile, time, urllib.parse
+import datetime, fcntl, hashlib, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, time, urllib.parse
 REPO="https://github.com/trisanghy/open-clipboard-pro.git"
 BRANCH="experiment/self-optimize"
 CONFIG=pathlib.Path.home()/"Library/Application Support/OCP Self Optimize"
@@ -24,16 +24,34 @@ except BlockingIOError:print("Runner OCP đang chạy.");sys.exit(1)
 LOG=open(LOGROOT/("watcher-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+".log"),"a",buffering=1)
 compact=sys.stdout.isatty() and os.environ.get("OCP_VERBOSE")!="1"
 last_display=None
+last_round=0
+current_version="—"
+current_commit="—"
+def project_header(version,commit,columns):
+    full=f"Open Clipboard Pro | v{version} | {commit}"
+    short=f"OCP | v{version} | {commit}"
+    return full if len(full)<columns else short
 def display(round_no,state,percent=None):
-    global last_display
-    lines=(f"Vòng lặp: {round_no}",state+(f" | {percent}%" if percent is not None else ""))
+    global last_display,last_round
+    last_round=round_no
+    columns=max(1,shutil.get_terminal_size((80,24)).columns-1)
+    lines=(project_header(current_version,current_commit,columns),f"Vòng lặp: {round_no}",state+(f" | {percent}%" if percent is not None else ""))
+    if compact:lines=tuple(line[:columns] for line in lines)
     if lines==last_display:return
     if compact:
-        if last_display is not None:sys.stdout.write("\x1b[2A")
-        sys.stdout.write("\r\x1b[2K"+lines[0]+"\n\r\x1b[2K"+lines[1]+"\n")
+        if last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A")
+        sys.stdout.write("".join("\r\x1b[2K"+line+"\n" for line in lines))
         sys.stdout.flush()
     else:print(" | ".join(lines),flush=True)
     last_display=lines
+def checkout_identity(src,sha):
+    # Read the application version from the same verified checkout as the runner.
+    try:
+        with (src/"clipboard-lab/Info.plist").open("rb") as f:
+            version=str(plistlib.load(f)["CFBundleShortVersionString"])
+        if not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]{0,39}",version):version="?"
+    except (OSError,ValueError,KeyError,TypeError):version="?"
+    return version,sha[:7]
 def log(*args):
     s=" ".join(map(str,args))
     if not compact:print(s,flush=True)
@@ -178,10 +196,10 @@ def reload_launcher(path):
     # The old runner has already stopped and its temporary clone is removed.
     # Release the lock so the replacement process can acquire it normally.
     LOG.flush();LOG.close();LOCK.close()
-    if compact:sys.stdout.write("\x1b[2A\r\x1b[J");sys.stdout.flush()
+    if compact and last_display is not None:sys.stdout.write(f"\x1b[{len(last_display)}A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.3 | compact progress | tự cập nhật launcher + runner")
+log("OCP watcher v2.4 | project, app version, commit + compact progress")
 display(0,"Đang chuẩn bị",0)
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":open_chat()
 last=""
@@ -193,6 +211,7 @@ while not stop:
             time.sleep(1)
         continue
     log("Commit mới:",sha)
+    display(0,"Đang tải mã nguồn",0)
     reload_path=None
     with tempfile.TemporaryDirectory(prefix="ocp-watch-") as work:
         src=pathlib.Path(work)/"source"
@@ -201,6 +220,9 @@ while not stop:
             actual=command(["git","-C",str(src),"rev-parse","HEAD"])
             if actual!=sha:
                 log("Commit thay đổi khi tải; tải lại.");continue
+            current_version,current_commit=checkout_identity(src,actual)
+            log("Phiên bản ứng dụng:",current_version,"Commit:",actual)
+            display(0,"Đang chuẩn bị",0)
             reload_path=stage_launcher(src)
             if reload_path is not None:
                 log("Phát hiện thay đổi nội dung launcher trên GitHub.")
@@ -224,11 +246,11 @@ while not stop:
                         next_sha=v;log("Phát hiện runner/commit mới:",v);break
                 read_progress(progress_file)
                 if stop or next_sha:
-                    display(last_display[0].split(": ")[-1] if last_display else 0,"Đang tải bản mới" if next_sha else "Đang dừng")
+                    display(last_round,"Đang tải bản mới" if next_sha else "Đang dừng")
                     terminate(child)
                 else:
                     log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
-                    display(last_display[0].split(": ")[-1] if last_display else 0,"Đã kết thúc • Chờ commit mới" if child.returncode==0 else "Lỗi • Xem log")
+                    display(last_round,"Đã kết thúc • Chờ commit mới" if child.returncode==0 else "Lỗi • Xem log")
                 last=sha
         except (OSError,subprocess.SubprocessError,SyntaxError) as e:
             log("Không chạy được:",e)
@@ -240,6 +262,6 @@ while not stop:
             if child is not None:terminate(child);child=None
     if reload_path is not None and not stop:
         reload_launcher(reload_path)
-display(last_display[0].split(": ")[-1] if last_display else 0,"Đã dừng")
+display(last_round,"Đã dừng")
 log("Đã dừng watcher. Báo cáo:",LOGROOT)
 PY
