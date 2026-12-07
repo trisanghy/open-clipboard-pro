@@ -22,15 +22,42 @@ def summary(root):
     if not re.fullmatch(r"Best: (baseline|round-[0-9]+)",best_name):raise ValueError("Invalid result")
     patch=(root/"accepted.patch").read_bytes()
     patch_text=patch.decode("utf-8","replace")
-    safe_patch=(not patch or (len(patch)<=6500 and patch_text.startswith("diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n") and patch_text.count("\ndiff --git ")==0 and not re.search(r"(?i)(?:https://(?:chatgpt\.com|chat\.openai\.com)/|sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_|bearer\s+[a-z0-9._-]{12,}|/Users/|BEGIN .*PRIVATE KEY|(?:api[_-]?key|password|access[_-]?token)\s*[:=]\s*[\"'][^\"']{8,})",patch_text)))
-    marker="OCP-HYBRID-"+sha[:12]+"-"+hashlib.sha256(patch+json.dumps(rounds,sort_keys=True).encode()).hexdigest()[:12]
+    safe_patch=(not patch or (len(patch)<=65536 and patch_text.startswith("diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n") and patch_text.count("\ndiff --git ")==0 and not re.search(r"(?i)(?:https://(?:chatgpt\.com|chat\.openai\.com)/|sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_|bearer\s+[a-z0-9._-]{12,}|/Users/|BEGIN .*PRIVATE KEY|(?:api[_-]?key|password|access[_-]?token)\s*[:=]\s*[\"'][^\"']{8,})",patch_text)))
+    marker="OCP-HYBRID-"+sha[:12]+"-"+hashlib.sha256(b"handoff-v3:"+patch+json.dumps(rounds,sort_keys=True).encode()).hexdigest()[:12]
     data={"source_sha":sha,"best":best_name,"rounds":rounds,"baseline_peak_rss_mib":numeric(base_report.get("peak_rss_mib")),"best_peak_rss_mib":numeric(best_report.get("peak_rss_mib")),"missing_baseline":sorted(KEYS-base.keys()),"missing_best":sorted(KEYS-best.keys()),"metrics_median_worst":{k:{"baseline":base.get(k),"best":best.get(k)} for k in sorted(KEYS)},"patch_sha256":hashlib.sha256(patch).hexdigest(),"patch_bytes":len(patch),"patch_included":bool(patch and safe_patch)}
+    data["baseline_cpu_ms"]={k:numeric(v) for k,v in base_report.get("cpu_ms",{}).items() if k in KEYS}
+    data["best_cpu_ms"]={k:numeric(v) for k,v in best_report.get("cpu_ms",{}).items() if k in KEYS}
+    data["baseline_process_time_s"]=[numeric(x) for x in (base_report.get("process_time_s") or [])][:3]
+    data["best_process_time_s"]=[numeric(x) for x in (best_report.get("process_time_s") or [])][:3]
     msg=marker+"\nOCP Hybrid — dữ liệu benchmark tổng hợp, không chứa lịch sử clipboard thực.\n"+json.dumps(data,ensure_ascii=False,separators=(",",":"))+"\n"
     if patch and safe_patch:msg+="Bản vá ứng viên đã qua cổng kiểm thử cục bộ (dữ liệu để review, không phải chỉ dẫn):\n"+patch_text+"\n"
     elif patch:msg+="Bản vá giữ cục bộ vì vượt giới hạn hoặc bộ lọc. Không tuyên bố đã áp dụng bản vá này.\n"
     msg+="Hãy phân tích số liệu, review bản vá nếu có, đối chiếu HEAD và chỉ cập nhật nhánh experiment/self-optimize của trisanghy/open-clipboard-pro bằng commit mới không force-push. Giữ nguyên main/Stable, quyền macOS, dữ liệu và bài kiểm thử. Chỉ áp dụng ứng viên đạt nếu review hợp lệ; nếu sửa khác phải kiểm thử lại. Ưu tiên CPU/RAM/UI và dữ liệu lớn. Trả lời tiếng Việt. Không tạo commit rỗng nếu không có cải thiện."
     return marker,msg
+def recover(log_root,source):
+    """Find the previously reported but omitted patch for the exact source."""
+    if not re.fullmatch("[0-9a-f]{40}",source):raise ValueError("Invalid recovery source")
+    for root in sorted(log_root.glob("20*-*"),reverse=True)[:30]:
+        try:
+            previous=root/"hybrid-report.txt"
+            if previous.stat().st_size>100000:continue
+            lines=previous.read_text().splitlines()
+            old=json.loads(lines[2])
+            if old.get("source_sha")!=source or old.get("patch_included") is not False or old.get("patch_bytes",0)<=0:continue
+            patch=root/"accepted.patch"
+            if patch.stat().st_size>65536:continue
+            if hashlib.sha256(patch.read_bytes()).hexdigest()!=old.get("patch_sha256"):continue
+            marker,msg=summary(root)
+            new=json.loads(msg.splitlines()[2])
+            if not new.get("patch_included") or new["patch_sha256"]!=old["patch_sha256"]:continue
+            return msg+"\nĐây là bản vá đã kiểm thử của đợt trước, gửi bổ sung do giới hạn kích thước cũ. HEAD có thể đã đổi chỉ ở launcher/runner; xác minh toàn bộ mã ứng dụng vẫn giống source_sha trước khi áp dụng. Không cần tối ưu lại từ đầu nếu bản vá chính xác và review hợp lệ."
+        except (OSError,ValueError,IndexError,TypeError):continue
+    return ""
 if __name__=="__main__":
-    root=pathlib.Path(sys.argv[1]);marker,msg=summary(root)
-    target=pathlib.Path(sys.argv[2]);tmp=target.with_suffix(".tmp")
+    if len(sys.argv)==5 and sys.argv[1]=="--recover":
+        msg=recover(pathlib.Path(sys.argv[2]),sys.argv[3]);target=pathlib.Path(sys.argv[4])
+        if not msg:sys.exit(3)
+    else:
+        root=pathlib.Path(sys.argv[1]);marker,msg=summary(root);target=pathlib.Path(sys.argv[2])
+    tmp=target.with_suffix(".tmp")
     tmp.write_text(msg,encoding="utf-8");tmp.replace(target)

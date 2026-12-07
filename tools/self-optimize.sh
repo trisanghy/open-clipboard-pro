@@ -81,7 +81,7 @@ for ((i=1;i<=rounds;i++)); do
   label="round-$i"
   cp "$src/clipboard-lab/main.swift" "$scratch/best.swift"
   mkdir -p "$out/$label"
-  prompt="Optimize Open Clipboard Pro SwiftUI responsiveness and functional correctness. Only edit clipboard-lab/main.swift before func runStorageSelfTest(). Preserve all features, privacy, permissions, data formats, benchmark and self-test. Focus on measurable improvements in search, list layout, settings, batch and archive; do not change signing, updater, network policy, or test thresholds. Baseline metrics: $(grep '^METRIC ' "$out/$best/benchmark.log"); memory and report: $(cat "$out/$best/report.json" | head -c 1800). Make a small targeted change, no commits, no installs, no network."
+  prompt="Optimize Open Clipboard Pro SwiftUI responsiveness and functional correctness. Prioritize slow hide/reopen, main-loop stalls during archive writes, and fuzzy/missing search. Keep idle CPU and peak RAM low. Favor small focused patches with minimal retained memory; do not add unbounded caches. Only edit clipboard-lab/main.swift before func runStorageSelfTest(). Preserve all features, privacy, permissions, data formats, benchmark and self-test. Focus on measurable improvements in search, list layout, settings, batch and archive; do not change signing, updater, network policy, or test thresholds. Baseline metrics: $(grep '^METRIC ' "$out/$best/benchmark.log"); memory and report: $(cat "$out/$best/report.json" | head -c 1800). Make a small targeted change, no commits, no installs, no network."
   progress "$round" 5 "Tối ưu mã nguồn"
   if ! python3 "$src/tools/ocp-timeout.py" 900 codex exec --sandbox workspace-write -C "$src" "$prompt" >"$out/$label/codex.log" 2>&1; then
     echo "Codex failed; candidate rejected"; printf "FAIL_LOG: %s\n" "$out/$label/codex.log"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; exit 1
@@ -109,6 +109,10 @@ PY
   fi
   if build_test "$label" && python3 "$src/tools/ocp-report.py" "$out/$label/benchmark.log" "$out/$best/benchmark.log" | tee "$out/$label/comparison.log"
   then best="$label"; echo "Accepted $label"
+    git -C "$src" diff -- clipboard-lab/main.swift >"$out/accepted.patch.tmp"
+    mv -f "$out/accepted.patch.tmp" "$out/accepted.patch"
+    printf "Best: %s\n" "$best" >"$out/result.txt"
+    cp "$out/$best/report.json" "$out/best-report.json"
   else echo "Rejected $label"; cp "$scratch/best.swift" "$src/clipboard-lab/main.swift"; fi
   progress "$round" 100 "Đã đánh giá vòng: $([[ "$best" == "$label" ]] && echo "Đạt" || echo "Không đạt")"
 done

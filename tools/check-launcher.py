@@ -86,3 +86,22 @@ with tempfile.TemporaryDirectory() as tmp:
     (fixture/"accepted.patch").write_text("diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n+let token = \"sk-abcdefghijklmnop\"\n")
     assert "sk-abcdefghijklmnop" not in module.summary(fixture)[1]
 print("PASS bounded Hybrid report and secret-filter fixture")
+
+# Large accepted patch recovery, including exact digest validation.
+with tempfile.TemporaryDirectory() as tmp:
+    root2=pathlib.Path(tmp);fixture=root2/"20261207-170000-1";fixture.mkdir();(fixture/"baseline").mkdir()
+    (fixture/"source-sha.txt").write_text("b"*40)
+    data={"metrics":{"index_1000":[1,2]},"peak_rss_mib":99}
+    (fixture/"baseline/report.json").write_text(json.dumps(data));(fixture/"best-report.json").write_text(json.dumps(data))
+    (fixture/"result.txt").write_text("Best: round-3\n")
+    patch="diff --git a/clipboard-lab/main.swift b/clipboard-lab/main.swift\n"+"+// synthetic review fixture\n"*1200
+    (fixture/"accepted.patch").write_text(patch)
+    import hashlib
+    old={"source_sha":"b"*40,"patch_included":False,"patch_bytes":len(patch.encode()),"patch_sha256":hashlib.sha256(patch.encode()).hexdigest()}
+    (fixture/"hybrid-report.txt").write_text("old-marker\nold report\n"+json.dumps(old))
+    recovered=module.recover(root2,"b"*40)
+    assert patch in recovered and '"patch_included":true' in recovered
+    assert module.recover(root2,"c"*40)==""
+    (fixture/"accepted.patch").write_text(patch+"+changed\n")
+    assert module.recover(root2,"b"*40)==""
+print("PASS large patch recovery and exact SHA256 guard")

@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.9. Runs only the experimental branch.
+# OCP one-click launcher v3.0. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -118,7 +118,7 @@ def save_failure(logpath,stage,code,extra=""):
     report_text=redact_report(
         "=== OCP DEBUG REPORT ===\n"
         +"Time: "+datetime.datetime.now().isoformat()+"\n"
-        +"Project: Open Clipboard Pro\nWatcher: 2.9\n"
+        +"Project: Open Clipboard Pro\nWatcher: 3.0\n"
         +f"App: {current_version}\nCommit: {current_full_commit}\nRound: {last_round}\nStage: {stage}\nExit: {code}\n"
         +"=== SYSTEM ===\n"+command(["/usr/bin/sw_vers"])+"\n"+command(["/usr/bin/uname","-m"])+"\n"
         +"=== FAILURE ===\n"+extra+"\n"
@@ -432,10 +432,11 @@ COMPOSER_JS=r"""((action,msg,marker)=>{
  if(action==='send'){buttons[0].click();return 'CLICKED';}
  return 'READY_TO_SEND';
 })"""
-def send_hybrid(path,sha):
+def send_hybrid(path,sha,report_sha=None):
     msg=path.read_text(encoding="utf-8")
     marker=msg.splitlines()[0]
-    if len(msg.encode())>22000 or not re.fullmatch(r"OCP-HYBRID-"+sha[:12]+r"-[0-9a-f]{12}",marker):return "INVALID"
+    source=report_sha or sha
+    if len(msg.encode())>92000 or len(json.dumps(msg,ensure_ascii=True).encode())>115000 or not re.fullmatch(r"OCP-HYBRID-"+source[:12]+r"-[0-9a-f]{12}",marker):return "INVALID"
     receipt=CONFIG/("handoff-"+marker+".state")
     if receipt.exists():return receipt.read_text().strip()
     saved=read_route(CONFIG/"chat-url.txt")
@@ -480,7 +481,46 @@ def send_hybrid(path,sha):
         if js("probe")=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
     return "UNCERTAIN"
 
-log("OCP watcher v2.9 | Hybrid Codex + ChatGPT | four-line stage detail")
+def deliver_report(path,sha,report_sha=None):
+    result="NO_ROUTE"
+    deadline=time.monotonic()+180
+    while not stop and time.monotonic()<deadline:
+        head=remote()
+        if head and head!=sha:return "SUPERSEDED"
+        if not head:
+            time.sleep(5);continue
+        result=send_hybrid(path,sha,report_sha)
+        log("Hybrid handoff:",result)
+        if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER"):break
+        display(last_round,"Hybrid | 100%",detail="Chờ ChatGPT sẵn sàng: "+result)
+        time.sleep(5)
+    return result
+
+def recover_previous(src,sha,work):
+    # Only recover an omitted, hash-verified patch from the immediate parent
+    # when the entire application source tree is unchanged.
+    previous=command(["git","-C",str(src),"rev-parse","HEAD^"])
+    if not re.fullmatch("[0-9a-f]{40}",previous):return ""
+    check=subprocess.run(["git","-C",str(src),"diff","--quiet",previous,sha,"--","clipboard-lab"],capture_output=True)
+    if check.returncode!=0:return ""
+    target=pathlib.Path(work)/"recovered-hybrid.txt"
+    p=subprocess.run([sys.executable,str(src/"tools/ocp-hybrid-report.py"),"--recover",str(LOGROOT),previous,str(target)],capture_output=True,text=True,timeout=15)
+    if p.returncode!=0 or not target.is_file():return ""
+    # Durable fallback; never lose a report on temp-directory cleanup.
+    saved=LOGROOT/("recovered-"+previous[:12]+".txt")
+    shutil.copyfile(target,saved)
+    display(0,"Hybrid | 100%",detail="Gửi lại bản vá đã kiểm thử")
+    result=deliver_report(saved,sha,previous)
+    if result=="DELIVERED":
+        display(0,"Đã gửi | Chờ commit",detail="ChatGPT review bản vá vòng trước")
+    elif result=="SUPERSEDED":
+        display(0,"Đang tải bản mới",detail="GitHub có commit mới")
+    else:
+        display(0,"Đã lưu | Chờ review",detail="Bản vá phục hồi: "+result)
+        log("Báo cáo phục hồi:",saved)
+    return result
+
+log("OCP watcher v3.0 | Hybrid full patch recovery + four-line stage detail")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
     try:open_chat()
@@ -501,7 +541,7 @@ while not stop:
     with tempfile.TemporaryDirectory(prefix="ocp-watch-") as work:
         src=pathlib.Path(work)/"source"
         try:
-            subprocess.run(["git","clone","--quiet","--single-branch","--depth","1","--branch",BRANCH,REPO,str(src)],check=True,timeout=120)
+            subprocess.run(["git","clone","--quiet","--single-branch","--depth","2","--branch",BRANCH,REPO,str(src)],check=True,timeout=120)
             actual=command(["git","-C",str(src),"rev-parse","HEAD"])
             if actual!=sha:
                 log("Commit thay đổi khi tải; tải lại.");continue
@@ -512,6 +552,10 @@ while not stop:
             if reload_path is not None:
                 log("Phát hiện thay đổi nội dung launcher trên GitHub.")
             else:
+                recovered=recover_previous(src,sha,work)
+                if recovered:
+                    last=sha
+                    continue
                 runner=src/"tools/self-optimize.sh"
                 subprocess.run(["/bin/bash","-n",str(runner)],check=True)
                 progress_file=pathlib.Path(work)/"progress.tsv"
@@ -543,15 +587,7 @@ while not stop:
                     if child.returncode==0:
                         if handoff_file.is_file():
                             display(last_round,"Hybrid | 100%",detail="Gửi kết quả vào ChatGPT OCP")
-                            result="NO_ROUTE"
-                            deadline=time.monotonic()+180
-                            while not stop and time.monotonic()<deadline:
-                                if remote()!=sha:result="SUPERSEDED";break
-                                result=send_hybrid(handoff_file,sha)
-                                log("Hybrid handoff:",result)
-                                if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER"):break
-                                display(last_round,"Hybrid | 100%",detail="Chờ ChatGPT sẵn sàng: "+result)
-                                time.sleep(5)
+                            result=deliver_report(handoff_file,sha)
                             if result=="DELIVERED":display(last_round,"Đã gửi | Chờ commit",detail="ChatGPT phân tích Hybrid")
                             elif result=="SUPERSEDED":display(last_round,"Đang tải bản mới",detail="GitHub đã có commit mới")
                             else:display(last_round,"Đã lưu | Chờ commit",detail="Handoff: "+result+"; xem hybrid-report.txt")
