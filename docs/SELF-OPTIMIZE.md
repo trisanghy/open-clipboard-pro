@@ -18,3 +18,6 @@ Run `launchers/OCP_Self_Optimize.command` on macOS. It polls the experimental br
 
 ## Launcher self-reload v2.2
 The running launcher hashes its own file, checks the launcher in every new commit, validates shell and the embedded Python, stages it in the private local config directory, then replaces its own process using exec in the same Terminal after stopping the previous runner and cleaning the temporary clone. An unchanged launcher simply starts the new runner. Existing v2.1 watcher needs one manual restart to acquire this behavior; the previously distributed ZIP's bootstrap already fetches the current launcher. Local chat binding is retained. No production app or main changes. Do not publish unreviewed executable changes to this branch.
+
+## Compact terminal v2.3
+Default interactive terminal uses two live-updated lines (round number and progress). Progress is a discrete phase milestone (0 preparation, 5 optimization, 15 compilation, 45 functional test, 65 benchmark, 90 report, 100 evaluation); it is not an elapsed-time estimate or quality score. Baseline uses round 0. Full runner stdout/stderr and watcher logs are kept in the usual local log directory. Set OCP_VERBOSE=1 for verbose watcher output; detailed runner logs remain files. Failed runs report error and continue watching. The existing v2.2 live launcher reloads v2.3 automatically.

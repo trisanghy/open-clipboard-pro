@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v2.2. Runs only the experimental branch.
+# OCP one-click launcher v2.3. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -22,8 +22,28 @@ LOCK=open(CONFIG/"watcher.lock","a+")
 try:fcntl.flock(LOCK,fcntl.LOCK_EX|fcntl.LOCK_NB)
 except BlockingIOError:print("Runner OCP đang chạy.");sys.exit(1)
 LOG=open(LOGROOT/("watcher-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+".log"),"a",buffering=1)
+compact=sys.stdout.isatty() and os.environ.get("OCP_VERBOSE")!="1"
+last_display=None
+def display(round_no,state,percent=None):
+    global last_display
+    lines=(f"Vòng lặp: {round_no}",state+(f" | {percent}%" if percent is not None else ""))
+    if lines==last_display:return
+    if compact:
+        if last_display is not None:sys.stdout.write("\x1b[2A")
+        sys.stdout.write("\r\x1b[2K"+lines[0]+"\n\r\x1b[2K"+lines[1]+"\n")
+        sys.stdout.flush()
+    else:print(" | ".join(lines),flush=True)
+    last_display=lines
 def log(*args):
-    s=" ".join(map(str,args)); print(s,flush=True); print(datetime.datetime.now().isoformat(),s,file=LOG,flush=True)
+    s=" ".join(map(str,args))
+    if not compact:print(s,flush=True)
+    print(datetime.datetime.now().isoformat(),s,file=LOG,flush=True)
+def read_progress(path):
+    try:
+        n,p,stage=path.read_text().strip().split("\t",2)
+        n=int(n);p=int(p)
+        if n>=0 and 0<=p<=100:display(n,"Đang xử lý",p)
+    except (OSError,ValueError):pass
 def command(args,timeout=15):
     try:
         p=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
@@ -158,9 +178,11 @@ def reload_launcher(path):
     # The old runner has already stopped and its temporary clone is removed.
     # Release the lock so the replacement process can acquire it normally.
     LOG.flush();LOG.close();LOCK.close()
+    if compact:sys.stdout.write("\x1b[2A\r\x1b[J");sys.stdout.flush()
     os.execve("/bin/bash",["/bin/bash",str(path)],env)
 
-log("OCP watcher v2.2 | tự cập nhật launcher + runner | 10 vòng/commit")
+log("OCP watcher v2.3 | compact progress | tự cập nhật launcher + runner")
+display(0,"Đang chuẩn bị",0)
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":open_chat()
 last=""
 while not stop:
@@ -185,21 +207,32 @@ while not stop:
             else:
                 runner=src/"tools/self-optimize.sh"
                 subprocess.run(["/bin/bash","-n",str(runner)],check=True)
-                child=subprocess.Popen(["/bin/bash",str(runner),"--optimize","10"],cwd=src,start_new_session=True)
+                progress_file=pathlib.Path(work)/"progress.tsv"
+                env=os.environ.copy();env["OCP_PROGRESS_FILE"]=str(progress_file)
+                logpath=LOGROOT/("runner-"+sha[:12]+"-"+str(time.time_ns())+".log")
+                with logpath.open("ab",buffering=0) as runner_log:
+                    child=subprocess.Popen(["/bin/bash",str(runner),"--optimize","10"],cwd=src,start_new_session=True,env=env,stdout=runner_log,stderr=subprocess.STDOUT)
                 next_sha=""
                 while child.poll() is None and not stop:
                     for _ in range(15):
+                        read_progress(progress_file)
                         if child.poll() is not None or stop:break
                         time.sleep(1)
                     if stop or child.poll() is not None:break
                     v=remote()
                     if v and v!=sha:
                         next_sha=v;log("Phát hiện runner/commit mới:",v);break
-                if stop or next_sha:terminate(child)
-                else:log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
+                read_progress(progress_file)
+                if stop or next_sha:
+                    display(last_display[0].split(": ")[-1] if last_display else 0,"Đang tải bản mới" if next_sha else "Đang dừng")
+                    terminate(child)
+                else:
+                    log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
+                    display(last_display[0].split(": ")[-1] if last_display else 0,"Đã kết thúc • Chờ commit mới" if child.returncode==0 else "Lỗi • Xem log")
                 last=sha
         except (OSError,subprocess.SubprocessError,SyntaxError) as e:
             log("Không chạy được:",e)
+            display(0,"Lỗi tải/khởi chạy • Xem log")
             for _ in range(15):
                 if stop:break
                 time.sleep(1)
@@ -207,5 +240,6 @@ while not stop:
             if child is not None:terminate(child);child=None
     if reload_path is not None and not stop:
         reload_launcher(reload_path)
+display(last_display[0].split(": ")[-1] if last_display else 0,"Đã dừng")
 log("Đã dừng watcher. Báo cáo:",LOGROOT)
 PY
