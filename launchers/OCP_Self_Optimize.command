@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP one-click launcher v3.1. Runs only the experimental branch.
+# OCP one-click launcher v3.2. Runs only the experimental branch.
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -118,7 +118,7 @@ def save_failure(logpath,stage,code,extra=""):
     report_text=redact_report(
         "=== OCP DEBUG REPORT ===\n"
         +"Time: "+datetime.datetime.now().isoformat()+"\n"
-        +"Project: Open Clipboard Pro\nWatcher: 3.1\n"
+        +"Project: Open Clipboard Pro\nWatcher: 3.2\n"
         +f"App: {current_version}\nCommit: {current_full_commit}\nRound: {last_round}\nStage: {stage}\nExit: {code}\n"
         +"=== SYSTEM ===\n"+command(["/usr/bin/sw_vers"])+"\n"+command(["/usr/bin/uname","-m"])+"\n"
         +"=== FAILURE ===\n"+extra+"\n"
@@ -537,7 +537,102 @@ def recover_previous(src,sha,work):
         log("Báo cáo phục hồi:",saved)
     return result
 
-log("OCP watcher v3.1 | reviewed Hybrid app candidate + guarded auto-send")
+INSTALL_PENDING=CONFIG/"pending-install.json"
+INSTALL_ROUNDS=5
+def pending_install():
+    try:
+        d=json.loads(INSTALL_PENDING.read_text())
+        if d.get("rounds")!=INSTALL_ROUNDS:return None
+        if not all(re.fullmatch(r"[0-9a-f]{40}",d.get(k,"")) for k in ("source","swift")):return None
+        if type(d.get("await_review")) is not bool:return None
+        return d
+    except (OSError,ValueError,TypeError):return None
+def queue_install(src,sha,handoff):
+    # A completed batch must contain all five completed attempts, not a partial run.
+    try:
+        report=json.loads(handoff.read_text().splitlines()[2])
+        if report.get("source_sha")!=sha or report.get("missing_baseline") or report.get("missing_best"):return False
+        if sorted(x.get("round") for x in report.get("rounds",[]))!=list(range(1,INSTALL_ROUNDS+1)):return False
+        swift=command(["git","-C",str(src),"rev-parse","HEAD:clipboard-lab/main.swift"])
+        if not re.fullmatch(r"[0-9a-f]{40}",swift):return False
+        state={"source":sha,"swift":swift,"rounds":INSTALL_ROUNDS,"await_review":bool(report.get("patch_bytes",0)>0)}
+        tmp=INSTALL_PENDING.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state));os.replace(tmp,INSTALL_PENDING)
+        log("Đã hoàn thành 5 vòng; ghi yêu cầu cập nhật:",sha,"chờ review:",state["await_review"])
+        return True
+    except (OSError,ValueError,TypeError,IndexError):return False
+def ready_to_install(state,swift):
+    return bool(state and re.fullmatch(r"[0-9a-f]{40}",swift) and (not state["await_review"] or swift!=state["swift"]))
+def full_baseline(report):
+    try:
+        d=json.loads(report.read_text())
+        expected=set("index_1000 index_10000 search_1000 search_exact_10000 search_fuzzy_10000 search_absent_10000 batch_text_1000 batch_mixed_70 batch_text_64m archive_10000 reload_10000 archive_64m reload_64m edit_10000 ui_history_open ui_scroll ui_settings_open ui_hide_reopen ui_burst_loop_gap idle_cpu_percent".split())
+        return d.get("valid") is True and d.get("missing")==[] and expected.issubset(d.get("metrics",{})) and isinstance(d.get("peak_rss_mib"),(int,float)) and d["peak_rss_mib"]>0
+    except (OSError,ValueError,TypeError):return False
+def install_pending(src,sha,work):
+    global progress_key
+    state=pending_install()
+    swift=command(["git","-C",str(src),"rev-parse","HEAD:clipboard-lab/main.swift"])
+    if not ready_to_install(state,swift):return "NOT_READY"
+    if stop or remote()!=sha:return "SUPERSEDED"
+    # Avoid reinstalling the exact same pinned source.
+    locations=[pathlib.Path("/Applications/Open Clipboard Pro.app"),pathlib.Path.home()/"Applications/Open Clipboard Pro.app"]
+    existing=[p for p in locations if p.exists() or p.is_symlink()]
+    if len(existing)==1:
+        try:
+            with (existing[0]/"Contents/Info.plist").open("rb") as f:installed=plistlib.load(f)
+            if installed.get("OCPInstalledSourceSHA")==sha and command(["/usr/bin/codesign","--verify","--deep","--strict",str(existing[0])])=="": # codesign success is silent; verify independently
+                if subprocess.run(["/usr/bin/codesign","--verify","--deep","--strict",str(existing[0])],capture_output=True).returncode==0:
+                    INSTALL_PENDING.unlink(missing_ok=True);return "INSTALLED"
+        except (OSError,ValueError):pass
+    display(INSTALL_ROUNDS,"Cập nhật ứng dụng | 0%",detail="Kiểm thử lại đúng commit mới nhất")
+    report=pathlib.Path(work)/"install-baseline.json"
+    progress=pathlib.Path(work)/"install-progress.tsv"
+    env=os.environ.copy();env.pop("OCP_HANDOFF_FILE",None)
+    env.update({"OCP_BASELINE_REPORT_FILE":str(report),"OCP_PROGRESS_FILE":str(progress)})
+    logpath=LOGROOT/("auto-install-"+sha[:12]+"-"+str(time.time_ns())+".log")
+    with logpath.open("ab",buffering=0) as output:
+        p=subprocess.Popen(["/bin/bash",str(src/"tools/self-optimize.sh"),"--benchmark","1"],cwd=src,env=env,start_new_session=True,stdout=output,stderr=subprocess.STDOUT)
+        check_at=time.monotonic()+15
+        try:
+            while p.poll() is None:
+                try:
+                    fields=progress.read_text().rstrip("\n").split("\t",3)
+                    display(INSTALL_ROUNDS,"Cập nhật ứng dụng | "+fields[1]+"%",detail="Kiểm thử: "+fields[2])
+                except (OSError,IndexError):pass
+                if stop:terminate(p);return "STOP"
+                if time.monotonic()>=check_at:
+                    tip=remote();check_at=time.monotonic()+15
+                    if tip and tip!=sha:terminate(p);return "SUPERSEDED"
+                time.sleep(1)
+        finally:
+            if p.poll() is None:terminate(p)
+        if p.returncode!=0 or not full_baseline(report):
+            save_failure(logpath,"Kiểm thử trước cài",p.returncode or 1,"Cần đủ 20/20 chỉ số và RAM.")
+            display(INSTALL_ROUNDS,"Lỗi cập nhật | Đã lưu log",detail="Baseline không đạt; giữ bản đang cài")
+            return "FAILED"
+        if stop or remote()!=sha:return "SUPERSEDED"
+        env.pop("OCP_PROGRESS_FILE",None);env.pop("OCP_BASELINE_REPORT_FILE",None)
+        env.update({"OCP_AUTO_INSTALL_SHA":sha,"OCP_REQUIRE_PERSISTENT_SIGNING":"1"})
+        display(INSTALL_ROUNDS,"Cập nhật ứng dụng | 90%",detail="Biên dịch bản cài và giữ chữ ký")
+        p=subprocess.Popen(["/bin/bash",str(src/"clipboard-lab/build.sh")],cwd=src,env=env,start_new_session=True,stdout=output,stderr=subprocess.STDOUT)
+        start=time.monotonic()
+        # Do not interrupt the installer while its atomic replacement/rollback may be running.
+        while p.poll() is None:
+            seconds=int(time.monotonic()-start)
+            display(INSTALL_ROUNDS,"Cập nhật ứng dụng | 90%",detail=f"Cài đặt an toàn | {seconds//60:02d}:{seconds%60:02d}")
+            time.sleep(1)
+        if p.returncode==46:return "SUPERSEDED"
+        if p.returncode!=0:
+            copied=save_failure(logpath,"Cài bản mới",p.returncode)
+            display(INSTALL_ROUNDS,"Lỗi cập nhật | Đã copy" if copied else "Lỗi cập nhật | Xem log",detail="Không hạ cấp chữ ký; giữ bản cũ nếu có")
+            return "FAILED"
+    INSTALL_PENDING.unlink(missing_ok=True)
+    log("Đã cài commit đã kiểm thử:",sha)
+    display(INSTALL_ROUNDS,"Đã cập nhật | 100%",detail="Ứng dụng mới đã khởi động")
+    return "INSTALLED"
+
+log("OCP watcher v3.2 | five-round Hybrid + tested persistent auto-install")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1":
     try:open_chat()
@@ -569,6 +664,9 @@ while not stop:
             if reload_path is not None:
                 log("Phát hiện thay đổi nội dung launcher trên GitHub.")
             else:
+                outcome=install_pending(src,sha,work)
+                if outcome in ("SUPERSEDED","STOP"):continue
+                if outcome=="FAILED":last=sha;continue
                 recovered=recover_previous(src,sha,work)
                 if recovered:
                     last=sha
@@ -580,8 +678,7 @@ while not stop:
                 display(0,"Đang xử lý",0,"Khởi động runner")
                 handoff_file=pathlib.Path(work)/"hybrid-report.txt"
                 env=os.environ.copy();env["OCP_PROGRESS_FILE"]=str(progress_file);env["OCP_HANDOFF_FILE"]=str(handoff_file)
-                rounds=env.get("OCP_HYBRID_ROUNDS","3")
-                if not re.fullmatch(r"[1-9]|10",rounds):rounds="3"
+                rounds=str(INSTALL_ROUNDS)
                 logpath=LOGROOT/("runner-"+sha[:12]+"-"+str(time.time_ns())+".log")
                 with logpath.open("ab",buffering=0) as runner_log:
                     child=subprocess.Popen(["/bin/bash",str(runner),"--optimize",rounds],cwd=src,start_new_session=True,env=env,stdout=runner_log,stderr=subprocess.STDOUT)
@@ -603,11 +700,15 @@ while not stop:
                     log("Kết thúc commit",sha,"mã",child.returncode,"; tiếp tục theo dõi commit mới.")
                     if child.returncode==0:
                         if handoff_file.is_file():
+                            if pending_install() is None:queue_install(src,sha,handoff_file)
                             display(last_round,"Hybrid | 100%",detail="Gửi kết quả vào ChatGPT OCP")
                             result=deliver_report(handoff_file,sha)
                             if result=="DELIVERED":display(last_round,"Đã gửi | Chờ commit",detail="ChatGPT phân tích Hybrid")
                             elif result=="SUPERSEDED":display(last_round,"Đang tải bản mới",detail="GitHub đã có commit mới")
                             else:display(last_round,"Đã lưu | Chờ commit",detail="Handoff: "+result+"; xem hybrid-report.txt")
+                            state=pending_install()
+                            if state and not state["await_review"] and result!="SUPERSEDED" and not stop:
+                                install_pending(src,sha,work)
                         else:display(last_round,"Đã kết thúc • Chờ commit mới",detail="Đã lưu báo cáo; theo dõi GitHub")
                     else:
                         copied=save_failure(logpath,stage or "Khởi động",child.returncode)

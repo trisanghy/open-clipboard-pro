@@ -16,6 +16,12 @@ echo "macOS SDK: $sdk"
 app="$work/Open Clipboard Pro.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/AppIcon.iconset"
 cp Info.plist "$app/Contents/Info.plist"
+if [[ -n "${OCP_AUTO_INSTALL_SHA:-}" ]]; then
+  [[ "$OCP_AUTO_INSTALL_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$OCP_AUTO_INSTALL_SHA" && "$(git branch --show-current)" == experiment/self-optimize && -z "$(git status --porcelain)" ]] || { echo 'Auto-install requires the exact clean experimental checkout.' >&2; exit 1; }
+  /usr/libexec/PlistBuddy -c "Set :OpenClipboardCommit ${OCP_AUTO_INSTALL_SHA:0:7}" "$app/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Add :OCPInstalledSourceSHA string $OCP_AUTO_INSTALL_SHA" "$app/Contents/Info.plist"
+  export OCP_REQUIRE_PERSISTENT_SIGNING=1
+fi
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}.png" >/dev/null
   sips -z "$((n*2))" "$((n*2))" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}@2x.png" >/dev/null
@@ -140,6 +146,22 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 ditto "$app" "$stage/new.app"
 ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
+if [[ -n "${OCP_AUTO_INSTALL_SHA:-}" ]]; then
+  # Never replace the installed app with a superseded build or a lower version.
+  tip=$(/usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 20 /usr/bin/git ls-remote --exit-code https://github.com/trisanghy/open-clipboard-pro.git refs/heads/experiment/self-optimize | /usr/bin/awk '{print $1}')
+  [[ "$tip" == "$OCP_AUTO_INSTALL_SHA" ]] || { echo 'Auto-install deferred: remote HEAD changed.' >&2; exit 46; }
+  if [[ -d "$dest" ]]; then
+    oldversion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$dest/Contents/Info.plist")
+    newversion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$stage/new.app/Contents/Info.plist")
+    python3 - "$oldversion" "$newversion" <<'PY'
+import re,sys
+a,b=sys.argv[1:]
+assert all(re.fullmatch(r"\d+(?:\.\d+){1,3}",v) for v in (a,b)), "Unexpected version format"
+def version(v):return tuple((list(map(int,v.split(".")))+[0]*4)[:4])
+assert version(b)>=version(a), "Refusing automatic downgrade"
+PY
+  fi
+fi
 if [[ -d "$dest" ]]; then
   osascript -e 'if application id "com.openclipboardpro.mac" is running then tell application id "com.openclipboardpro.mac" to quit' >/dev/null 2>&1 || true
   for ((i=0;i<50;i++)); do
@@ -152,7 +174,7 @@ if [[ -d "$dest" ]]; then mv "$dest" "$stage/Previous.app"; fi
 mv "$stage/new.app" "$dest"
 moved_new=1
 /usr/bin/codesign --verify --deep --strict "$dest"
-/usr/bin/open "$dest"
+if [[ -n "${OCP_AUTO_INSTALL_SHA:-}" ]]; then /usr/bin/open -g "$dest"; else /usr/bin/open "$dest"; fi
 sleep 4
 /usr/bin/pgrep -x OpenClipboardPro >/dev/null || { echo "App exited; restoring previous version." >&2; exit 1; }
 committed=1

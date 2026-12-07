@@ -113,3 +113,21 @@ assert b"Hybrid composer verify:" in body
 assert b"Hybrid composer submit:" in body
 assert b"do not click or press Enter again" in body
 print("PASS guarded composer submit source checks")
+
+# Auto-install gating: five finished rounds and reviewed source only.
+nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {"ready_to_install","full_baseline"}]
+ns={"re":re,"json":json}
+exec(compile(ast.Module(body=nodes,type_ignores=[]),str(p),"exec"),ns)
+state={"source":"a"*40,"swift":"b"*40,"rounds":5,"await_review":True}
+assert not ns["ready_to_install"](state,"b"*40)
+assert ns["ready_to_install"](state,"c"*40)
+assert not ns["ready_to_install"](None,"c"*40)
+assert ns["ready_to_install"]({**state,"await_review":False},"b"*40)
+with tempfile.TemporaryDirectory() as tmp:
+    fixture=pathlib.Path(tmp)/"report.json"
+    fixture.write_text(json.dumps({"valid":True,"missing":[],"metrics":{k:[1,2] for k in module.KEYS},"peak_rss_mib":100}))
+    assert ns["full_baseline"](fixture)
+    fixture.write_text(json.dumps({"valid":True,"missing":["ui_scroll"],"metrics":{},"peak_rss_mib":100}))
+    assert not ns["full_baseline"](fixture)
+assert b"INSTALL_ROUNDS=5" in body and b'OCP_REQUIRE_PERSISTENT_SIGNING":"1"' in body
+print("PASS five-round install gates and full baseline fixture")

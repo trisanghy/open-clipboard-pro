@@ -73,6 +73,10 @@ sw_vers > "$out/system.txt"; uname -m >> "$out/system.txt"
 echo "Logs: $out"
 build_test baseline || { echo "Baseline failed; see logs."; exit 1; }
 progress 0 100 "Baseline hoàn tất"
+if [[ -n "${OCP_BASELINE_REPORT_FILE:-}" ]]; then
+  cp "$out/baseline/report.json" "$OCP_BASELINE_REPORT_FILE.tmp"
+  mv -f "$OCP_BASELINE_REPORT_FILE.tmp" "$OCP_BASELINE_REPORT_FILE"
+fi
 best=baseline
 for ((i=1;i<=rounds;i++)); do
   [[ "$mode" == --optimize ]] || break
