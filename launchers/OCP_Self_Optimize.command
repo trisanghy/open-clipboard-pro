@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP unified self-optimize v4.0 — direct ChatGPT, pinned benchmark mode.
+# OCP unified self-optimize v4.1 — direct ChatGPT, pinned benchmark mode.
 # OCP_UNIFIED_PROTOCOL=1
 set -euo pipefail
 umask 077
@@ -485,10 +485,171 @@ on run argv
 end run
 ''',url,js,tid)
 
+# OMP V13.18 receipt protocol; read-only after the single submit.
+RECEIPT_JS=r"""((marker,msg,stop)=>{
+  const key='__asoReceiptV1318',old=window[key];
+  if(stop){if(old?.marker===marker){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending);delete window[key]}return 'STOPPED'}
+  if(!/^(ASO-[a-z0-9-]+-[0-9a-f]{12}|OCP-DIRECT-[0-9a-f]{12}-[0-9a-f]{12})$/.test(marker))return 'NOT_YET';
+  const nodes=role=>{
+    const selector='[data-message-author-role="'+role+'"],[data-testid="'+role+'-message"],[data-testid="conversation-turn-'+role+'"],[data-turn="'+role+'"]';
+    const result=[...document.querySelectorAll(selector)];
+    for(const turn of document.querySelectorAll('main article[data-testid^="conversation-turn-"],main [data-testid^="conversation-turn-"]')){
+      const explicit=turn.querySelector('[data-message-author-role="'+role+'"]');
+      if(explicit){result.push(explicit);continue}
+      if(turn.querySelector('[data-message-author-role]'))continue;
+      const heading=turn.querySelector('h5,h6,[role="heading"]');
+      const label=(heading?.textContent||'').trim().toLowerCase();
+      if(role==='assistant'&&/^(chatgpt (said|says|đã nói|nói)|chatgpt)$/.test(label))result.push(turn);
+      if(role==='user'&&/^(you (said|say)|bạn (đã nói|nói))$/.test(label))result.push(turn);
+    }
+    return [...new Set(result)].filter(e=>!e.closest('form,[contenteditable=true]'));
+  };
+  // Normalize formatting characters only; retain exact report identity.
+  const clean=t=>(t||'').replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,'').replace(/\u00A0/g,' ').replace(/[\u2010\u2011]/g,'-').trim();
+  const content=e=>clean(e.innerText||e.textContent||'');
+  const flat=t=>clean(t).replace(/\s+/g,' ');
+  const excluded=e=>!e||!!e.closest('form,[contenteditable=true],#prompt-textarea,[data-type="unified-composer"],nav,aside,[role="dialog"],[aria-hidden="true"],[role="textbox"],textarea');
+  const visible=e=>!excluded(e)&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const ack='OMP_ACK: '+marker;
+  const ackLine=t=>clean(t).split(/\r?\n/).some(line=>flat(line)===ack);
+  const promptText=t=>flat(t)===flat(msg);
+  // Some ChatGPT layouts no longer expose role attributes consistently.
+  // Match independent, ordered transcript blocks, not arbitrary page text.
+  // Requiring the exact submitted instruction AND a separate exact ACK
+  // prevents confirmation from an empty composer, quoted request or draft.
+  const transcriptPair=()=>{
+    const root=document.querySelector('main,[role="main"]')||document.body;
+    if(!root)return null;
+    const candidates=[...root.querySelectorAll('p,pre,code,div,span,article,[data-message-id]')];
+    const prompts=[],acks=[];
+    for(const e of candidates){
+      if(excluded(e))continue;
+      // Reject broad containers before reading innerText.
+      const raw=e.textContent||'';
+      if(raw.length>Math.max(2400,msg.length*2+2000)||!raw.includes(marker.slice(-8)))continue;
+      if(!visible(e))continue;
+      const t=content(e);
+      if(promptText(t))prompts.push(e);
+      if(ackLine(t)&&flat(t)===ack)acks.push(e);
+    }
+    for(const a of acks){
+      const author=a.closest('[data-message-author-role]');
+      if((author&&author.getAttribute('data-message-author-role')==='user')||a.closest('[data-turn="user"],[data-testid="user-message"]'))continue;
+      for(const p of prompts){
+        if(p===a||p.contains(a)||a.contains(p))continue;
+        if(!(p.compareDocumentPosition(a)&Node.DOCUMENT_POSITION_FOLLOWING))continue;
+        // The instruction and ACK must be in separate DOM blocks. Never
+        // accept an ACK inside the submitted prompt's message container.
+        const pTurn=p.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
+        const aTurn=a.closest('[data-message-id],article,[data-testid^="conversation-turn-"],[data-turn]');
+        if(pTurn&&aTurn&&pTurn===aTurn)continue;
+        return a;
+      }
+    }
+    return null;
+  };
+  const idOf=e=>{
+    const id=e.getAttribute('data-message-id')||e.closest('[data-message-id]')?.getAttribute('data-message-id')||e.querySelector('[data-message-id]')?.getAttribute('data-message-id')||'';
+    return /^[A-Za-z0-9_-]{1,128}$/.test(id)?id:'-';
+  };
+  const exact=new RegExp('(^|[^A-Za-z0-9_-])'+marker+'(?![A-Za-z0-9_-])');
+  const scan=()=>{
+    const users=nodes('user');
+    for(const e of users)if(!excluded(e)&&(exact.test(content(e))||exact.test(clean(e.textContent))))return 'USER_MESSAGE_VISIBLE~'+idOf(e);
+    const assistants=nodes('assistant');
+    for(const e of assistants){
+      if(excluded(e))continue;
+      if(ackLine(content(e)))return 'ASSISTANT_ACK~'+idOf(e);
+      for(const p of e.querySelectorAll('p,pre,code')){
+        if(!excluded(p)&&flat(p.innerText||p.textContent)===ack)return 'ASSISTANT_ACK~'+idOf(e);
+      }
+    }
+    const pair=transcriptPair();
+    if(pair)return 'ASSISTANT_ACK_PAIR~'+idOf(pair);
+    return 'NOT_YET';
+  };
+  if(old?.marker!==marker){
+    if(old){old.observer?.disconnect();clearTimeout(old.expire);clearTimeout(old.pending)}
+    const state={marker,result:'NOT_YET',route:'',observer:null,pending:null,expire:null};
+    const record=()=>{state.pending=null;const result=scan();if(result!=='NOT_YET'){state.result=result;state.route=location.href;state.observer?.disconnect()}};
+    state.observer=new MutationObserver(()=>{if(state.pending===null)state.pending=setTimeout(record,75)});
+    state.observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-message-id','data-message-author-role','data-testid','data-turn']});
+    state.expire=setTimeout(()=>{state.observer?.disconnect();clearTimeout(state.pending)},300000);
+    window[key]=state;record();
+  }
+  const state=window[key],fresh=scan();
+  if(fresh!=='NOT_YET'){state.result=fresh;state.route=location.href;state.observer?.disconnect();return fresh}
+  if(state.route===location.href&&state.result!=='NOT_YET')return state.result;
+  // Only counts/status flags, no chat contents in diagnostics.
+  const root=document.querySelector('main,[role="main"]')||document.body;
+  const text=content(root||document.documentElement);
+  return 'NOT_YET~user='+nodes('user').length+',assistant='+nodes('assistant').length+',marker='+(exact.test(text)?1:0)+',ack='+(ackLine(text)?1:0);
+})"""
+def ack_request(msg,marker):
+    line="Begin your reply with exactly OMP_ACK: "+marker+" on its own line, then reply in Vietnamese."
+    return msg if line in msg else msg.rstrip()+"\n"+line+"\n"
+def receipt_probe(url,tid,msg,marker,stop_observer=False):
+    code=RECEIPT_JS+"("+",".join(json.dumps(x,ensure_ascii=True) for x in (marker,msg,stop_observer))+")"
+    return apple("""on run argv
+tell application "Google Chrome"
+ if (count of windows) is 0 then return "WRONG_TAB"
+ set wantedID to item 1 of argv
+ set wantedURL to item 2 of argv
+ set jsCode to item 3 of argv
+ set t to active tab of front window
+ if ((id of t) as text) is not wantedID then
+  set foundTab to false
+  repeat with wi from 1 to count of windows
+   repeat with ti from 1 to count of tabs of window wi
+    set candidate to tab ti of window wi
+    if ((id of candidate) as text) is wantedID then
+     set t to candidate
+     set foundTab to true
+     exit repeat
+    end if
+   end repeat
+   if foundTab then exit repeat
+  end repeat
+  if not foundTab then return "WRONG_TAB"
+ end if
+ if ((id of t) as text) is not wantedID then return "WRONG_TAB"
+ set actualURL to URL of t as text
+ considering case
+  if actualURL is not wantedURL and actualURL does not start with (wantedURL & "?") and actualURL does not start with (wantedURL & "#") then return "WRONG_ROUTE"
+ end considering
+ tell t to execute javascript jsCode
+end tell
+end run""",tid,url,code)
+def persist_receipt(receipt,marker,sha,url,result):
+    method,_,message_id=result.partition("~")
+    if method not in ("USER_MESSAGE_VISIBLE","ASSISTANT_ACK","ASSISTANT_ACK_PAIR"):return False
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",message_id):message_id="-"
+    data={"marker":marker,"source_sha":sha,"method":method,"message_id":message_id,"chat_url":url.split("?")[0].split("#")[0],"confirmed_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+    dest=receipt.with_suffix(".receipt.json")
+    tmp=dest.with_name(dest.name+".tmp")
+    tmp.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8");os.replace(tmp,dest)
+    tmp=receipt.with_name(receipt.name+".tmp")
+    tmp.write_text("DELIVERED",encoding="utf-8");os.replace(tmp,receipt)
+    print("SEND_CONFIRMED_UI:",marker,method,"message_id="+message_id,flush=True)
+    return True
+def confirm_receipt(receipt,marker,sha,url,tid,msg):
+    deadline=time.monotonic()+120
+    i=0
+    try:
+        while not stop and time.monotonic()<deadline:
+            i+=1
+            result=receipt_probe(url,tid,msg,marker)
+            print("Delivery check",str(i)+":",result or "NO_RESPONSE",flush=True)
+            if persist_receipt(receipt,marker,sha,url,result):return "DELIVERED"
+            time.sleep(1)
+        return "UNCERTAIN"
+    finally:
+        receipt_probe(url,tid,msg,marker,True)
+
 COMPOSER_JS=r"""((action,msg,marker)=>{
  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
  const turns=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-turn="user"]')];
- if(turns.some(e=>!e.closest('form,[contenteditable=true]')&&(e.innerText||e.textContent||'').includes(marker)))return 'DELIVERED';
+ if(turns.some(e=>!e.closest('form,[contenteditable=true]')&&new RegExp('(^|[^A-Za-z0-9_-])'+marker+'(?![A-Za-z0-9_-])').test(e.innerText||e.textContent||'')))return 'DELIVERED';
  if(action==='probe')return 'NOT_YET';
  if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
  const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"]')].find(visible);
@@ -617,6 +778,7 @@ end run""",tid,live,candidate)
 def send_direct(path,sha,report_sha=None):
     msg=path.read_text(encoding="utf-8")
     marker=msg.splitlines()[0]
+    msg=ack_request(msg,marker)
     source=report_sha or sha
     if len(msg.encode())>92000 or len(json.dumps(msg,ensure_ascii=True).encode())>115000 or not re.fullmatch(r"OCP-DIRECT-"+source[:12]+r"-[0-9a-f]{12}",marker):return "INVALID"
     receipt=CONFIG/("handoff-"+marker+".state")
@@ -638,10 +800,13 @@ def send_direct(path,sha,report_sha=None):
     def js(action,body=""):
         return pinned_js(u,tid,COMPOSER_JS+"("+",".join(json.dumps(x,ensure_ascii=True) for x in (action,body,marker))+")")
     ready=js("ready")
-    if ready=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+    if ready=="DELIVERED":
+        receipt.write_text("UNCERTAIN")
+        return confirm_receipt(receipt,marker,source,u,tid,msg)
     if ready!="READY":return ready or "NO_EDITOR"
     if stop or remote()!=sha:return "SUPERSEDED"
     receipt.write_text("UNCERTAIN")
+    receipt_probe(u,tid,msg,marker)
     if js("insert",msg)!="INSERTED":return "UNCERTAIN"
     for _ in range(30):
         if stop:return "UNCERTAIN"
@@ -649,29 +814,14 @@ def send_direct(path,sha,report_sha=None):
         state=js("verify",msg)
         log("Direct composer verify:",state or "NO_RESPONSE")
         if state=="READY_TO_SEND":break
-        if state=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
+        if state=="DELIVERED":return confirm_receipt(receipt,marker,source,u,tid,msg)
     else:return "UNCERTAIN"
     if stop or remote()!=sha:return "UNCERTAIN"
     clicked=js("send",msg)
     log("Direct composer submit:",clicked or "NO_RESPONSE")
-    if clicked=="DELIVERED":receipt.write_text("DELIVERED");return "DELIVERED"
-    if clicked!="CLICKED":return "UNCERTAIN"
-    for _ in range(30):
-        if stop:return "UNCERTAIN"
-        time.sleep(.5)
-        if fresh:
-            now=active_route()
-            if active_id()!=tid:return "UNCERTAIN"
-            if valid(now).startswith(project.rsplit("/",1)[0]+"/c/"):
-                u=now
-            elif valid(now,True)!=project:return "UNCERTAIN"
-        if js("probe")=="DELIVERED":
-            if fresh:
-                if not valid(u).startswith(project.rsplit("/",1)[0]+"/c/"):continue
-                write_route(CONFIG/"chat-url.txt",valid(u))
-            receipt.write_text("DELIVERED");return "DELIVERED"
-    log("Direct delivery not confirmed; do not click or press Enter again.")
-    return "UNCERTAIN"
+    result=confirm_receipt(receipt,marker,source,u,tid,msg)
+    if result!="DELIVERED":log("Direct delivery not confirmed; do not click or press Enter again.")
+    return result
 
 def deliver_report(path,sha,report_sha=None):
     result="NO_ROUTE"
@@ -748,6 +898,7 @@ def direct_report(src,sha,report_path):
     payload={"source_sha":sha,"app_tree":tree,"current":report,"rounds":d["rounds"],"best":d["best"],"complete":complete}
     instruction=("Chỉ phân tích và sửa experiment/self-optimize, không dùng Codex, không force-push, không sửa main. Kiểm tra HEAD trước commit. Giữ toàn bộ chức năng, test, ngưỡng và dữ liệu. Tối ưu dựa vào benchmark synthetic; không tuyên bố test thực tế chưa chạy. Nếu ứng viên bị loại, lấy cây ứng dụng tốt nhất làm cơ sở. Mỗi commit app mới đo một vòng, không đếm commit chỉ sửa công cụ. Sau đủ 5 cây app đã đo, nếu HEAD không trùng cây tốt nhất, tạo commit fast-forward khôi phục chính xác clipboard-lab từ SHA tốt nhất, không reset/force. Nếu HEAD đã là cây tốt nhất, không sửa thêm. Runner sẽ tự kiểm thử lại và cài nếu đủ điều kiện. Trả lời tiếng Việt, không hỏi duyệt từng vòng.")
     msg=marker+"\nOCP — benchmark synthetic, không chứa lịch sử clipboard thực.\n"+json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n"+instruction+"\n"
+    msg=ack_request(msg,marker)
     path=LOGROOT/("direct-report-"+sha+".txt")
     tmp=path.with_suffix(".tmp");tmp.write_text(msg);os.replace(tmp,path)
     return path
@@ -821,7 +972,7 @@ def install_pending(src,sha,work):
     display(INSTALL_ROUNDS,"Đã cập nhật | 100%",detail="Ứng dụng mới đã khởi động")
     return "INSTALLED"
 
-log("OCP unified v4.0 | direct ChatGPT + five verified app trees")
+log("OCP unified v4.1 | direct ChatGPT + five verified app trees")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1" and not valid(read_route(CONFIG/"project-url.txt"),True):
     try:open_chat()
