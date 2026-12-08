@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP unified self-optimize v4.1 — direct ChatGPT, pinned benchmark mode.
+# OCP unified self-optimize v4.3 — direct ChatGPT, pinned benchmark mode, two-second HEAD priority.
 # OCP_UNIFIED_PROTOCOL=1
 # OMP_DELIVERY_PARITY_VERSION=13.23.0
 set -euo pipefail
@@ -1298,16 +1298,17 @@ def install_pending(src,sha,work):
     display(INSTALL_ROUNDS,"Đã cập nhật | 100%",detail="Ứng dụng mới đã khởi động")
     return "INSTALLED"
 
-log("OCP unified v4.2 | OMP delivery 13.23.0 + five verified app trees")
+log("OCP unified v4.3 | HEAD poll 2s + OMP delivery 13.23.0 + five verified app trees")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1" and not valid(read_route(CONFIG/"project-url.txt"),True):
     try:omp_shared_delivery(open_chat)
     except (OSError,ValueError) as e:log("Chrome discovery:",e)
+COMMIT_POLL_SECONDS=2
 last=""
 while not stop:
     sha=remote()
     if not sha or sha==last:
-        for _ in range(15):
+        for _ in range(COMMIT_POLL_SECONDS):
             if stop:break
             time.sleep(1)
         continue
@@ -1349,7 +1350,7 @@ while not stop:
                     child=subprocess.Popen(["/bin/bash",str(runner),"--benchmark"],cwd=src,start_new_session=True,env=env,stdout=runner_log,stderr=subprocess.STDOUT)
                 next_sha=""
                 while child.poll() is None and not stop:
-                    for _ in range(15):
+                    for _ in range(COMMIT_POLL_SECONDS):
                         read_progress(progress_file)
                         if child.poll() is not None or stop:break
                         time.sleep(1)
@@ -1382,7 +1383,7 @@ while not stop:
             log("Không chạy được:",e)
             copied=save_failure(logpath,"Tải/khởi chạy",getattr(e,"returncode",1),str(e))
             display(0,"Lỗi | Đã copy" if copied else "Lỗi | Xem log",detail="Tải mã nguồn / khởi chạy")
-            for _ in range(15):
+            for _ in range(COMMIT_POLL_SECONDS):
                 if stop:break
                 time.sleep(1)
         finally:
