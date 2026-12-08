@@ -864,7 +864,11 @@ def app_tree(src):
 def ready_to_install(state,tree):
     return bool(state and re.fullmatch("[0-9a-f]{40}",tree) and tree==state["tree"])
 def comparable(d):
-    return d.get("valid") is True and d.get("missing")==[] and set(d.get("metrics",{}))>=KEYS and isinstance(d.get("peak_rss_mib"),(int,float)) and math.isfinite(d["peak_rss_mib"]) and d["peak_rss_mib"]>0 and all(len(d["metrics"][k])==2 and all(isinstance(v,(int,float)) and math.isfinite(v) and v>=0 for v in d["metrics"][k]) for k in KEYS)
+    if not isinstance(d,dict) or d.get("valid") is not True or d.get("missing")!=[]:return False
+    metrics=d.get("metrics")
+    rss=d.get("peak_rss_mib")
+    if not isinstance(metrics,dict) or not KEYS.issubset(metrics) or type(rss) not in (int,float) or not math.isfinite(rss) or rss<=0:return False
+    return all(isinstance(metrics[k],(list,tuple)) and len(metrics[k])==2 and all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in metrics[k]) and metrics[k][1]>=metrics[k][0] for k in KEYS)
 def compare_direct(d,base):
     groups={k:[] for k in ("ui","search","batch","storage","index","idle")}
     violations=[]
@@ -897,6 +901,7 @@ def direct_report(src,sha,report_path):
     marker="OCP-DIRECT-"+sha[:12]+"-"+hashlib.sha256((sha+tree).encode()).hexdigest()[:12]
     payload={"source_sha":sha,"app_tree":tree,"current":report,"rounds":d["rounds"],"best":d["best"],"complete":complete}
     instruction=("Chỉ phân tích và sửa experiment/self-optimize, không dùng Codex, không force-push, không sửa main. Kiểm tra HEAD trước commit. Giữ toàn bộ chức năng, test, ngưỡng và dữ liệu. Tối ưu dựa vào benchmark synthetic; không tuyên bố test thực tế chưa chạy. Nếu ứng viên bị loại, lấy cây ứng dụng tốt nhất làm cơ sở. Mỗi commit app mới đo một vòng, không đếm commit chỉ sửa công cụ. Sau đủ 5 cây app đã đo, nếu HEAD không trùng cây tốt nhất, tạo commit fast-forward khôi phục chính xác clipboard-lab từ SHA tốt nhất, không reset/force. Nếu HEAD đã là cây tốt nhất, không sửa thêm. Runner sẽ tự kiểm thử lại và cài nếu đủ điều kiện. Trả lời tiếng Việt, không hỏi duyệt từng vòng.")
+    instruction+=" Áp dụng Research & Architecture V1: nghiên cứu kiến trúc mới, đổi hướng khi 3 vòng hợp lệ không tiến bộ, kiểm tra A/B và hồi quy. Giữ quy tắc 5 cây và guard cài đặt; không coi synthetic là test Word/Craft hoặc LAN thực tế."
     msg=marker+"\nOCP — benchmark synthetic, không chứa lịch sử clipboard thực.\n"+json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n"+instruction+"\n"
     msg=ack_request(msg,marker)
     path=LOGROOT/("direct-report-"+sha+".txt")
@@ -905,8 +910,7 @@ def direct_report(src,sha,report_path):
 def full_baseline(report):
     try:
         d=json.loads(report.read_text())
-        expected=set("index_1000 index_10000 search_1000 search_exact_10000 search_fuzzy_10000 search_absent_10000 batch_text_1000 batch_mixed_70 batch_text_64m archive_10000 reload_10000 archive_64m reload_64m edit_10000 ui_history_open ui_scroll ui_settings_open ui_hide_reopen ui_burst_loop_gap idle_cpu_percent".split())
-        return d.get("valid") is True and d.get("missing")==[] and expected.issubset(d.get("metrics",{})) and isinstance(d.get("peak_rss_mib"),(int,float)) and d["peak_rss_mib"]>0
+        return comparable(d)
     except (OSError,ValueError,TypeError):return False
 def install_pending(src,sha,work):
     global progress_key
@@ -949,6 +953,14 @@ def install_pending(src,sha,work):
         if p.returncode!=0 or not full_baseline(report):
             save_failure(logpath,"Kiểm thử trước cài",p.returncode or 1,"Cần đủ 20/20 chỉ số và RAM.")
             display(INSTALL_ROUNDS,"Lỗi cập nhật | Đã lưu log",detail="Baseline không đạt; giữ bản đang cài")
+            return "FAILED"
+        # The final repeat measures the same tree: require the existing
+        # regression guards, not a further 3% improvement against itself.
+        best=direct_state().get("best")
+        fresh=json.loads(report.read_text())
+        if not best or best.get("tree")!=tree or not comparable(best.get("report")) or compare_direct(fresh,best["report"])["violations"]:
+            save_failure(logpath,"Kiểm thử trước cài",1,"Kết quả đo lại không xác nhận guard của cây tốt nhất; giữ bản đang cài.")
+            display(INSTALL_ROUNDS,"Lỗi cập nhật | Đã lưu log",detail="Regression guard không đạt")
             return "FAILED"
         if stop or remote()!=sha:return "SUPERSEDED"
         env.pop("OCP_PROGRESS_FILE",None);env.pop("OCP_BASELINE_REPORT_FILE",None)
