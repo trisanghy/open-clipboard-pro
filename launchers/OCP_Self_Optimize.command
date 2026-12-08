@@ -1,7 +1,7 @@
 #!/bin/bash
 # OCP unified self-optimize v4.1 — direct ChatGPT, pinned benchmark mode.
 # OCP_UNIFIED_PROTOCOL=1
-# OMP_DELIVERY_PARITY_VERSION=13.20.1
+# OMP_DELIVERY_PARITY_VERSION=13.20.2
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -946,6 +946,41 @@ end run""",tid,url,project)
             return "", ""
         time.sleep(.5)
     return "", ""
+
+def omp_native_insert(url,tid,msg):
+    # OMP native Cmd+V recovery, only after two empty observations of the
+    # same verified document. Never retry an observed draft or possible send.
+    load=r"""(()=>{const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(x=>x.getClientRects().length&&!x.disabled&&x.getAttribute('aria-disabled')!=='true'&&(x.isContentEditable||x.tagName==='TEXTAREA'));if(!e)return '';return String(Math.floor(performance.timeOrigin))})()"""
+    token=pinned_js(url,tid,load)
+    if not re.fullmatch(r"[0-9]{10,}",token or ""):return False
+    for sample in range(2):
+        if stop or pinned_js(url,tid,OMP_UI)!="READY" or pinned_js(url,tid,load)!=token:return False
+        if not sample:time.sleep(3)
+    try:subprocess.run(["/usr/bin/pbcopy"],input=msg.encode("utf-8"),check=True,timeout=5)
+    except (OSError,subprocess.SubprocessError):return False
+    focus=r"""(()=>{const e=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],form textarea')].find(x=>x.getClientRects().length&&!x.disabled&&(x.isContentEditable||x.tagName==='TEXTAREA'));if(!e)return 'NO_EDITOR';e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?'FOCUSED':'FOCUS_LOST'})()"""
+    result=apple("""on run argv
+tell application "Google Chrome"
+activate
+delay 0.3
+set t to active tab of front window
+if ((id of t) as text) is not (item 1 of argv) then return "NOT_ATTEMPTED"
+if ((URL of t) as text) is not (item 2 of argv) then return "NOT_ATTEMPTED"
+tell t
+if ((execute javascript (item 3 of argv)) as text) is not (item 4 of argv) then return "NOT_ATTEMPTED"
+if ((execute javascript (item 5 of argv)) as text) is not "READY" then return "NOT_ATTEMPTED"
+if ((execute javascript (item 6 of argv)) as text) is not "FOCUSED" then return "NOT_ATTEMPTED"
+end tell
+end tell
+tell application "System Events"
+if (name of first application process whose frontmost is true) is not "Google Chrome" then return "NOT_ATTEMPTED"
+keystroke "v" using command down
+end tell
+return "PASTE_KEY_SENT"
+end run""",tid,url,load,token,OMP_UI,focus)
+    print("OMP_NATIVE_PASTE:",result or "UNCERTAIN",flush=True)
+    return result=="PASTE_KEY_SENT"
+
 def omp_prepare(url,tid,project):
     if not omp_single_tab(url,tid):return "", "", "TAB_CLEANUP_FAILED"
     rotated=False
@@ -1016,7 +1051,7 @@ def send_direct_locked(path,sha,report_sha=None):
     if stop or remote()!=sha:return "SUPERSEDED"
     receipt.write_text("UNCERTAIN")
     receipt_probe(u,tid,msg,marker)
-    if js("insert",msg)!="INSERTED":return "UNCERTAIN"
+    if js("insert",msg)!="INSERTED" and not omp_native_insert(u,tid,msg):return "UNCERTAIN"
     for _ in range(30):
         if stop:return "UNCERTAIN"
         time.sleep(.5)
@@ -1042,7 +1077,7 @@ def deliver_report(path,sha,report_sha=None):
             time.sleep(5);continue
         result=send_direct(path,sha,report_sha)
         log("Direct handoff:",result)
-        if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER","NO_LATEST_CHAT"):break
+        if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER","NO_LATEST_CHAT","TAB_CLEANUP_FAILED","WRONG_TAB"):break
         display(last_round,"ChatGPT | 100%",detail="Chờ ChatGPT sẵn sàng: "+result)
         time.sleep(5)
     return result
@@ -1193,10 +1228,10 @@ def install_pending(src,sha,work):
     display(INSTALL_ROUNDS,"Đã cập nhật | 100%",detail="Ứng dụng mới đã khởi động")
     return "INSTALLED"
 
-log("OCP unified v4.1 | direct ChatGPT + five verified app trees")
+log("OCP unified v4.2 | OMP delivery 13.20.2 + five verified app trees")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1" and not valid(read_route(CONFIG/"project-url.txt"),True):
-    try:open_chat()
+    try:omp_shared_delivery(open_chat)
     except (OSError,ValueError) as e:log("Chrome discovery:",e)
 last=""
 while not stop:
