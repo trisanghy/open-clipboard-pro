@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCP unified self-optimize v4.3 — direct ChatGPT, pinned benchmark mode, two-second HEAD priority.
+# OCP unified self-optimize v4.4 — direct ChatGPT, pinned benchmark mode, two-second HEAD priority.
 # OCP_UNIFIED_PROTOCOL=1
 # OMP_DELIVERY_PARITY_VERSION=13.23.0
 set -euo pipefail
@@ -216,10 +216,10 @@ def save_failure(logpath,stage,code,extra=""):
     try:
         env=os.environ.copy();env.update({"LANG":"en_US.UTF-8","LC_ALL":"en_US.UTF-8"})
         subprocess.run(["/usr/bin/pbcopy"],input=report_text.encode("utf-8"),timeout=5,check=True,capture_output=True,env=env)
-        log("Đã copy báo cáo lỗi vào clipboard.")
+        log("Đã sao chép báo cáo lỗi vào bộ nhớ tạm.")
         return True
     except (OSError,subprocess.SubprocessError) as e:
-        log("Không copy được báo cáo lỗi:",e)
+        log("Không sao chép được báo cáo lỗi:",e)
         return False
 
 def command(args,timeout=15):
@@ -643,7 +643,7 @@ def confirm_receipt(receipt,marker,sha,url,tid,msg):
             if found and (same_before_paste(url,live) or (not conversation_url(url) and conversation_url(live))):
                 url=live
             result=receipt_probe(url,tid,msg,marker)
-            print("Delivery check",str(i)+":",result or "NO_RESPONSE",flush=True)
+            print("Kiểm tra xác nhận báo cáo lần",str(i)+":",result or "NO_RESPONSE",flush=True)
             if persist_receipt(receipt,marker,sha,url,result):
                 if conversation_url(url):
                     write_route(CONFIG/"chat-url.txt",url)
@@ -722,7 +722,7 @@ def ensure_high(u,tid,sha):
             log("OCP_REASONING_HIGH_VERIFIED");return True
         if result in ("EFFORT_OPENED","MODEL_OPENED","HIGH_CLICKED"):stage=result
         time.sleep(1)
-    log("OCP_REASONING_HIGH_UNVERIFIED: report retained; select High/Cao manually.")
+    log("OCP_REASONING_HIGH_UNVERIFIED: Đã lưu báo cáo; cần chọn mức suy luận Cao.")
     return False
 LATEST_PROJECT_CHAT_JS=r"""(()=>{
  const p=location.pathname.replace(/\/$/,'');
@@ -1126,15 +1126,15 @@ def send_direct_locked(path,sha,report_sha=None):
         if stop:return "UNCERTAIN"
         time.sleep(.5)
         state=js("verify",msg)
-        log("Direct composer verify:",state or "NO_RESPONSE")
+        log("Kiểm tra nội dung đã dán:",state or "NO_RESPONSE")
         if state=="READY_TO_SEND":break
         if state=="DELIVERED":return confirm_receipt(receipt,marker,source,u,tid,msg)
     else:return "UNCERTAIN"
     if stop or remote()!=sha:return "UNCERTAIN"
     clicked=js("send",msg)
-    log("Direct composer submit:",clicked or "NO_RESPONSE")
+    log("Thao tác gửi báo cáo:",clicked or "NO_RESPONSE")
     result=confirm_receipt(receipt,marker,source,u,tid,msg)
-    if result!="DELIVERED":log("Direct delivery not confirmed; do not click or press Enter again.")
+    if result!="DELIVERED":log("Chưa xác nhận báo cáo; không bấm gửi hoặc Enter lần nữa.")
     return result
 
 def deliver_report(path,sha,report_sha=None):
@@ -1146,7 +1146,7 @@ def deliver_report(path,sha,report_sha=None):
         if not head:
             time.sleep(5);continue
         result=send_direct(path,sha,report_sha)
-        log("Direct handoff:",result)
+        log("Trạng thái gửi báo cáo:",result)
         if result not in ("BUSY","NO_EDITOR","NO_ROUTE","NO_PROJECT","NO_COMPOSER","NO_LATEST_CHAT","TAB_CLEANUP_FAILED","WRONG_TAB"):break
         display(last_round,"ChatGPT | 100%",detail="Chờ ChatGPT sẵn sàng: "+result)
         time.sleep(5)
@@ -1298,11 +1298,11 @@ def install_pending(src,sha,work):
     display(INSTALL_ROUNDS,"Đã cập nhật | 100%",detail="Ứng dụng mới đã khởi động")
     return "INSTALLED"
 
-log("OCP unified v4.3 | HEAD poll 2s + OMP delivery 13.23.0 + five verified app trees")
+log("OCP v4.4 | Kiểm tra phiên bản mới mỗi 2 giây | 5 bản ứng dụng đã xác minh")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1" and not valid(read_route(CONFIG/"project-url.txt"),True):
     try:omp_shared_delivery(open_chat)
-    except (OSError,ValueError) as e:log("Chrome discovery:",e)
+    except (OSError,ValueError) as e:log("Kiểm tra Chrome:",e)
 COMMIT_POLL_SECONDS=2
 last=""
 while not stop:
@@ -1391,5 +1391,5 @@ while not stop:
     if reload_path is not None and not stop:
         reload_launcher(reload_path)
 display(last_round,"Đã dừng",detail="Đã lưu log")
-log("Đã dừng watcher. Báo cáo:",LOGROOT)
+log("Đã dừng theo dõi phiên bản mới. Báo cáo:",LOGROOT)
 PY
