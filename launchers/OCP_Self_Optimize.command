@@ -1,7 +1,7 @@
 #!/bin/bash
-# OCP unified self-optimize v4.4 — direct ChatGPT, pinned benchmark mode, two-second HEAD priority.
+# OCP unified self-optimize v4.5 — direct ChatGPT, pinned benchmark mode, two-second HEAD priority.
 # OCP_UNIFIED_PROTOCOL=1
-# OMP_DELIVERY_PARITY_VERSION=13.51.4
+# OMP_DELIVERY_PARITY_VERSION=13.51.5
 set -euo pipefail
 umask 077
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -715,24 +715,22 @@ COMPOSER_JS=r"""((action,msg,marker,recovery=false)=>{
  }
  if(action==='insert'){
    if(ready())return 'INSERTED';
-   if(attachment())return append(short)?'INSERTED':'INSERT_FAILED';
-   if(otherFile()||read().includes(marker))return 'DRAFT_CHANGED';
-   if(msg.length>24000){
+   if(attachment())return canon(read())?'DRAFT_CHANGED':(append(short)?'INSERTED':'INSERT_FAILED');
+   if(otherFile()||canon(read()))return 'DRAFT_CHANGED';
+   {
      const pickers=[...form.querySelectorAll('input[type=file]')].filter(f=>!f.disabled&&!f.files?.length&&(!f.accept||f.accept.split(',').some(a=>/^(?:\.txt|text\/plain|text\/\*|\*\/\*)$/i.test(a.trim()))));
      if(pickers.length===1){
        const dt=new DataTransfer();dt.items.add(new File([msg],filename,{type:'text/plain'}));
        pickers[0].files=dt.files;pickers[0].dispatchEvent(new Event('change',{bubbles:true}));
        return 'FILE_STAGED';
      }
-     if(msg.length>60000)return 'FILE_PICKER_UNAVAILABLE';
-     // Bounded inline fallback if no unique text-file picker exists.
+     return 'FILE_PICKER_UNAVAILABLE';
    }
-   return append(msg)?'INSERTED':'INSERT_FAILED';
  }
  if(action==='file_instruction'){
    if(ready())return 'INSERTED';
    if(!attachment())return 'WAIT_ATTACHMENT';
-   if(read().includes(marker))return 'DRAFT_CHANGED';
+   if(canon(read()))return 'DRAFT_CHANGED';
    return append(short)?'INSERTED':'INSERT_FAILED';
  }
  if(!ready())return 'DRAFT_CHANGED';
@@ -928,65 +926,7 @@ def omp_shared_delivery(fn,*args):
         try:return fn(*args)
         finally:fcntl.flock(lock,fcntl.LOCK_UN)
 def omp_single_tab(url,tid):
-    result=apple("""-- Locate the pinned destination by stable ID after every close. Chrome can
--- change the active index when a tab to its left is removed.
-on pinTarget(keepWindow, wantedTab, wantedURL)
-  tell application "Google Chrome"
-    set w to window id keepWindow
-    set tabCount to count of tabs of w
-    repeat with j from 1 to tabCount
-      set t to tab j of w
-      if ((id of t) as text) is wantedTab then
-        considering case
-          if ((URL of t) as text) is not wantedURL then error "Conversation URL changed"
-        end considering
-        set active tab index of w to j
-        set index of w to 1
-        return j
-      end if
-    end repeat
-    error "Chrome tab changed"
-  end tell
-end pinTarget
-on run argv
-  set wantedURL to item 1 of argv
-  set wantedTab to item 2 of argv
-  tell application "Google Chrome"
-    if (count of windows) is 0 then error "No Chrome window"
-    set keepWindow to id of front window
-    set keepTab to active tab of front window
-    if ((id of keepTab) as text) is not wantedTab then error "Chrome tab changed"
-    considering case
-      if ((URL of keepTab) as text) is not wantedURL then error "Conversation URL changed"
-    end considering
-    if (count of windows) is 1 and (count of tabs of front window) is 1 then return "CHROME_SINGLE_TAB closed=0"
-    set closedCount to 0
-    repeat 2 times
-      set windowIDs to id of every window
-      repeat with wid in windowIDs
-        if (contents of wid) is not keepWindow then
-          my pinTarget(keepWindow, wantedTab, wantedURL)
-          set otherWindow to window id (contents of wid)
-          set closedCount to closedCount + (count of tabs of otherWindow)
-          close otherWindow
-        end if
-      end repeat
-      repeat with n from (count of tabs of window id keepWindow) to 1 by -1
-        set keepIndex to my pinTarget(keepWindow, wantedTab, wantedURL)
-        if n is not keepIndex then
-          close (tab n of window id keepWindow)
-          set closedCount to closedCount + 1
-        end if
-      end repeat
-      my pinTarget(keepWindow, wantedTab, wantedURL)
-      if (count of windows) is 1 and (count of tabs of front window) is 1 then return "CHROME_SINGLE_TAB closed=" & closedCount
-      delay 0.2
-    end repeat
-    error "Chrome cleanup incomplete"
-  end tell
-end run""",url,tid)
-    print(result or "CHROME_SINGLE_TAB_FAILED",flush=True)
-    return result.startswith("CHROME_SINGLE_TAB")
+    return focus_pinned(url,tid)
 def omp_rotate(url,tid,project):
     result=apple("""on run argv
 tell application "Google Chrome"
@@ -1118,7 +1058,9 @@ end run""",dest) if subprocess.run(["/usr/bin/pgrep","-x","Google Chrome"],captu
     if found:
         t,sep,u=found.partition("|")
         if sep and t.isdigit() and same_before_paste(u,dest):return u,t
-    subprocess.run(["/usr/bin/open","-g","-a","Google Chrome",dest],check=False)
+    try:
+        subprocess.Popen(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","--profile-directory=Profile 6","--new-window",dest],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    except OSError:return "",""
     for _ in range(30):
         if stop:return "",""
         url,tid=chat_snapshot()
@@ -1183,12 +1125,7 @@ def deliver_v1351(receipt,marker,sha,source,msg,saved,head_fn):
         result=receipt_probe(url,tid,msg,marker)
         return "DELIVERED" if persist_receipt(receipt,marker,source,url,result) else "UNCERTAIN"
     url,tid,status=omp_prepare(url,tid,allow_rotate=not bool(state))
-    if status=="CONVERSATION_LOAD_TEMPORARY" and not state:
-        # Reload only the pinned route, before any attempted report insert.
-        if head_fn()!=sha:return "SUPERSEDED"
-        pinned_js(url,tid,"(()=>{setTimeout(()=>location.reload(),50);return 'RELOADING'})()")
-        time.sleep(3)
-        return "NO_EDITOR"
+    if status=="CONVERSATION_LOAD_TEMPORARY":return status
     if status!="READY":return status
     remember(url)
     def call(action):
@@ -1458,7 +1395,7 @@ def install_pending(src,sha,work):
     display(INSTALL_ROUNDS,"Đã cập nhật | 100%",detail="Ứng dụng mới đã khởi động")
     return "INSTALLED"
 
-log("OCP v4.4 | Kiểm tra phiên bản mới mỗi 2 giây | 5 bản ứng dụng đã xác minh")
+log("OCP v4.5 | Kiểm tra phiên bản mới mỗi 2 giây | 5 bản ứng dụng đã xác minh")
 display(0,"Đang chuẩn bị",0,"Nhận diện chat OCP")
 if os.environ.pop("OCP_WATCHER_RELOADED","")!="1" and not valid(read_route(CONFIG/"project-url.txt"),True):
     try:omp_shared_delivery(open_chat)
