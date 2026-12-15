@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.19"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.20"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -3123,14 +3123,69 @@ cleanup() {
   if [[ -d "$dest" ]]; then /usr/bin/open "$dest" || true; fi
   /usr/bin/osascript -e 'display alert "Open Clipboard Pro" message "Update failed. The previous application was retained where possible. See the update log in the application folder."' >/dev/null 2>&1 || true
 }
+# Match only the executable inside this installation, owned by the current user.
+ocp_target_pids() {
+  local executable="$1/Contents/MacOS/OpenClipboardPro" owner
+  owner=$(/usr/bin/id -u)
+  /bin/ps -axww -o pid=,uid=,comm= | /usr/bin/awk -v owner="$owner" -v executable="$executable" '{
+    pid=$1; uid=$2; sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/,"")
+    if(uid==owner && $0==executable) print pid
+  }'
+}
+ocp_stop_for_update() {
+  local target="$1" only_pid="${2:-}" pid signal i helper_pid
+  local pids
+  pids=$(ocp_target_pids "$target") || return 1
+  if [[ -n "$only_pid" ]]; then
+    pids=$(printf '%s\n' "$pids" | /usr/bin/awk -v pid="$only_pid" '$0==pid')
+  fi
+  [[ -n "$pids" ]] || return 0
+  # Request a normal quit through AppKit, not Apple Events (no Automation prompt).
+  if [[ -z "$only_pid" ]]; then
+    /usr/bin/osascript -l JavaScript - "$target" <<'JXA' >/dev/null 2>&1 &
+ObjC.import('AppKit');
+function run(a) {
+  const apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.openclipboardpro.mac');
+  for(let i=0;i<Number(apps.count);i++){
+    const app=apps.objectAtIndex(i);
+    if(ObjC.unwrap(app.bundleURL.path)===a[0]) app.terminate;
+  }
+}
+JXA
+    helper_pid=$!
+  fi
+  for ((i=0;i<40;i++)); do
+    local remaining
+    remaining=$(ocp_target_pids "$target") || return 1
+    if [[ -n "$only_pid" ]]; then remaining=$(printf '%s\n' "$remaining" | /usr/bin/awk -v pid="$only_pid" '$0==pid'); fi
+    if [[ -z "$remaining" ]]; then
+      if [[ -n "${helper_pid:-}" ]]; then /bin/kill "$helper_pid" 2>/dev/null || true; wait "$helper_pid" 2>/dev/null || true; fi
+      return 0
+    fi
+    /bin/sleep .2
+  done
+  if [[ -n "${helper_pid:-}" ]]; then /bin/kill "$helper_pid" 2>/dev/null || true; wait "$helper_pid" 2>/dev/null || true; fi
+  for signal in TERM KILL; do
+    echo "Open Clipboard Pro did not quit; stopping the installed process ($signal)."
+    for pid in $pids; do
+      # Revalidate owner and executable immediately before signaling.
+      if ocp_target_pids "$target" | /usr/bin/grep -Fxq "$pid"; then /bin/kill "-$signal" "$pid" 2>/dev/null || true; fi
+    done
+    for ((i=0;i<25;i++)); do
+      local remaining
+      remaining=$(ocp_target_pids "$target") || return 1
+      if [[ -n "$only_pid" ]]; then remaining=$(printf '%s\n' "$remaining" | /usr/bin/awk -v pid="$only_pid" '$0==pid'); fi
+      [[ -n "$remaining" ]] || return 0
+      /bin/sleep .2
+    done
+  done
+  return 1
+}
 trap cleanup EXIT
-for ((i=0;i<150;i++)); do
-  if ! /bin/kill -0 "$pid" 2>/dev/null; then break; fi
-  /bin/sleep 0.2
-done
-! /bin/kill -0 "$pid" 2>/dev/null
-# Do not replace another instance if the user has reopened it during handoff.
-! /usr/bin/pgrep -x OpenClipboardPro >/dev/null
+# The app already flushed its data and requested termination before handoff.
+ocp_stop_for_update "$dest" "$pid"
+# Do not stop an independently reopened instance.
+! /usr/bin/pgrep -u "$(/usr/bin/id -u)" -x OpenClipboardPro >/dev/null
 check_app "$dest"
 check_app "$stage/new.app"
 # Recheck identity at handoff, in case the installation changed during staging.

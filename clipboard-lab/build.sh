@@ -126,14 +126,68 @@ ocp_preserve_signing() {
     echo 'OCP_PERSISTENT_SIGNING_ENABLED; macOS may request consent once for the new identity.'
   fi
 }
+# Match only the executable inside this installation, owned by the current user.
+ocp_target_pids() {
+  local executable="$1/Contents/MacOS/OpenClipboardPro" owner
+  owner=$(/usr/bin/id -u)
+  /bin/ps -axww -o pid=,uid=,comm= | /usr/bin/awk -v owner="$owner" -v executable="$executable" '{
+    pid=$1; uid=$2; sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/,"")
+    if(uid==owner && $0==executable) print pid
+  }'
+}
+ocp_stop_for_update() {
+  local target="$1" only_pid="${2:-}" pid signal i helper_pid
+  local pids
+  pids=$(ocp_target_pids "$target") || return 1
+  if [[ -n "$only_pid" ]]; then
+    pids=$(printf '%s\n' "$pids" | /usr/bin/awk -v pid="$only_pid" '$0==pid')
+  fi
+  [[ -n "$pids" ]] || return 0
+  # Request a normal quit through AppKit, not Apple Events (no Automation prompt).
+  if [[ -z "$only_pid" ]]; then
+    /usr/bin/osascript -l JavaScript - "$target" <<'JXA' >/dev/null 2>&1 &
+ObjC.import('AppKit');
+function run(a) {
+  const apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.openclipboardpro.mac');
+  for(let i=0;i<Number(apps.count);i++){
+    const app=apps.objectAtIndex(i);
+    if(ObjC.unwrap(app.bundleURL.path)===a[0]) app.terminate;
+  }
+}
+JXA
+    helper_pid=$!
+  fi
+  for ((i=0;i<40;i++)); do
+    local remaining
+    remaining=$(ocp_target_pids "$target") || return 1
+    if [[ -n "$only_pid" ]]; then remaining=$(printf '%s\n' "$remaining" | /usr/bin/awk -v pid="$only_pid" '$0==pid'); fi
+    if [[ -z "$remaining" ]]; then
+      if [[ -n "${helper_pid:-}" ]]; then /bin/kill "$helper_pid" 2>/dev/null || true; wait "$helper_pid" 2>/dev/null || true; fi
+      return 0
+    fi
+    /bin/sleep .2
+  done
+  if [[ -n "${helper_pid:-}" ]]; then /bin/kill "$helper_pid" 2>/dev/null || true; wait "$helper_pid" 2>/dev/null || true; fi
+  for signal in TERM KILL; do
+    echo "Open Clipboard Pro did not quit; stopping the installed process ($signal)."
+    for pid in $pids; do
+      # Revalidate owner and executable immediately before signaling.
+      if ocp_target_pids "$target" | /usr/bin/grep -Fxq "$pid"; then /bin/kill "-$signal" "$pid" 2>/dev/null || true; fi
+    done
+    for ((i=0;i<25;i++)); do
+      local remaining
+      remaining=$(ocp_target_pids "$target") || return 1
+      if [[ -n "$only_pid" ]]; then remaining=$(printf '%s\n' "$remaining" | /usr/bin/awk -v pid="$only_pid" '$0==pid'); fi
+      [[ -n "$remaining" ]] || return 0
+      /bin/sleep .2
+    done
+  done
+  return 1
+}
 ocp_preserve_signing "$dest" "$app" "$work"
 if [[ -d "$dest" ]]; then
-  osascript -e 'if application id "com.openclipboardpro.mac" is running then tell application id "com.openclipboardpro.mac" to quit' >/dev/null 2>&1 || true
-  for ((i=0;i<50;i++)); do
-    if ! /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then break; fi
-    sleep .2
-  done
-  if /usr/bin/pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
+  ocp_stop_for_update "$dest" || { echo 'Could not stop installed app; existing app retained.' >&2; exit 1; }
+  if /usr/bin/pgrep -u "$(/usr/bin/id -u)" -x OpenClipboardPro >/dev/null; then echo 'Another instance is running.' >&2; exit 1; fi
   mv "$dest" "$work/Previous.app"
 fi
 if ! ditto "$app" "$dest" || ! /usr/bin/codesign --verify --deep --strict "$dest"; then
