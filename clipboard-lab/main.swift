@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.18"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.19"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -2899,7 +2899,7 @@ enum OCPUpdater {
         guard validHash(revision,40),validHash(p.source_sha,40),validHash(p.sha256),p.build>0,
               p.version.range(of:"^[0-9]+\\.[0-9]+\\.[0-9]+$",options:.regularExpression) != nil,
               let url=URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos/\(asset)") else{return nil}
-        return OCPUpdateChoice(id:revision,label:"v\(p.version) • Preview \(p.build) • \(p.source_sha.prefix(7))",version:p.version,build:String(p.build),commit:String(p.source_sha.prefix(7)),digest:p.sha256,url:url)
+        return OCPUpdateChoice(id:revision,label:"v\(p.version) • build \(p.build) • \(p.source_sha.prefix(7))",version:p.version,build:String(p.build),commit:String(p.source_sha.prefix(7)),digest:p.sha256,url:url)
     }
     static func isNewer(_ candidate: String, than installed: String) -> Bool {
         func parts(_ value: String) -> [Int]? {
@@ -2912,35 +2912,61 @@ enum OCPUpdater {
     }
     static func newerBuild(version:String, build:Int, source:String, installedVersion:String, installedBuild:String, installedSource:String) -> Bool {
         if isNewer(version, than: installedVersion) { return true }
-        guard version == installedVersion, !source.hasPrefix(installedSource) || installedSource == "local" else { return false }
+        guard version == installedVersion else { return false }
         return installedSource == "local" || build > (Int(installedBuild) ?? 0)
     }
-    static func latestCI() async throws -> OCPUpdateChoice? {
-        let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
-        let revision = branch.commit.sha
+    // Only existing published DMGs are offered. Every CI candidate (including
+    // historical builds) must match a completed successful macOS run.
+    static func verifiedPreview(_ revision:String) async throws -> OCPUpdateChoice {
         guard validHash(revision,40) else { throw fail("Invalid CI revision") }
         let p = try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos/latest.json")!,as:Preview.self)
-        guard let choice = previewChoice(p,revision:revision), let id = p.run_id, id > 0, let attempt = p.run_attempt, attempt > 0 else { throw fail("Invalid CI metadata") }
-        guard newerBuild(version:p.version,build:p.build,source:p.source_sha,installedVersion:BuildInfo.version,installedBuild:BuildInfo.build,installedSource:BuildInfo.commit) else { return nil }
+        guard let choice = previewChoice(p,revision:revision), let id = p.run_id, id > 0,
+              let attempt = p.run_attempt, attempt > 0 else { throw fail("Invalid CI metadata") }
         let run = try await json(URL(string:"https://api.github.com/repos/\(repo)/actions/runs/\(id)")!,as:CIRun.self)
-        guard run.path == ".github/workflows/clipboard-lab.yml",run.head_sha == p.source_sha,run.head_branch == "main",run.status == "completed",run.conclusion == "success",run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
+        guard run.path == ".github/workflows/clipboard-lab.yml",run.head_sha == p.source_sha,
+              run.head_branch == "main",run.status == "completed",run.conclusion == "success",
+              run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
         return choice
     }
-    static func catalog() async -> ([OCPUpdateChoice],[String]) {
+    static func latestPublishedCI() async throws -> OCPUpdateChoice {
+        let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
+        do { return try await verifiedPreview(branch.commit.sha) }
+        catch {
+            // The preview branch may be published just before its workflow ends.
+            // Fall back to the most recent already-successful immutable DMG.
+            let (items,_) = await catalog(limit:5)
+            if let first = items.first { return first }
+            throw error
+        }
+    }
+    static func latestCI() async throws -> OCPUpdateChoice? {
+        let choice = try await latestPublishedCI()
+        guard newerBuild(version:choice.version,build:Int(choice.build) ?? 0,source:choice.commit,
+                         installedVersion:BuildInfo.version,installedBuild:BuildInfo.build,installedSource:BuildInfo.commit) else { return nil }
+        return choice
+    }
+    static func isInstalled(_ choice:OCPUpdateChoice)->Bool {
+        choice.version == BuildInfo.version && choice.build == BuildInfo.build && choice.commit == BuildInfo.commit
+    }
+    static func isDowngrade(_ choice:OCPUpdateChoice)->Bool {
+        isNewer(BuildInfo.version,than:choice.version) ||
+        (choice.version == BuildInfo.version && (Int(choice.build) ?? 0) < (Int(BuildInfo.build) ?? 0))
+    }
+    static func catalog(limit:Int = 10) async -> ([OCPUpdateChoice],[String]) {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
         do {
-            let releases=try await json(URL(string:"https://api.github.com/repos/\(repo)/releases?per_page=30")!,as:[Release].self)
-            result += releases.compactMap{releaseChoice($0)}
-        } catch {errors.append("Releases: "+error.localizedDescription)}
-        do {
-            let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=preview-builds&path=macos%2Flatest.json&per_page=5")!,as:[Revision].self)
+            let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=preview-builds&path=macos%2Flatest.json&per_page=\(max(1,min(limit,20)))")!,as:[Revision].self)
             for revision in revisions where validHash(revision.sha,40) {
                 do {
-                    let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision.sha)/macos/latest.json")!,as:Preview.self)
-                    if let choice=previewChoice(p,revision:revision.sha),!result.contains(where:{$0.digest==choice.digest}){result.append(choice)}
-                } catch {errors.append("Preview "+String(revision.sha.prefix(7))+": "+error.localizedDescription)}
+                    let choice=try await verifiedPreview(revision.sha)
+                    if !result.contains(where:{$0.digest==choice.digest}) { result.append(choice) }
+                } catch {errors.append("Build "+String(revision.sha.prefix(7))+": "+error.localizedDescription)}
             }
-        } catch {errors.append("Preview: "+error.localizedDescription)}
+        } catch {errors.append("DMG: "+error.localizedDescription)}
+        result.sort {
+            if $0.version != $1.version { return isNewer($0.version,than:$1.version) }
+            return (Int($0.build) ?? 0) > (Int($1.build) ?? 0)
+        }
         return (result,errors)
     }
     static func installDestination()->URL? {
@@ -3077,7 +3103,7 @@ if [[ "$mode" == prepare ]]; then
   if [[ "${OCP_REQUIRE_PERSISTENT_IDENTITY:-0}" == 1 ]]; then
     current_info=$(/usr/bin/codesign -dv --verbose=4 "$dest" 2>&1)
     if printf '%s\n' "$current_info" | grep -q '^Signature=adhoc$'; then
-      echo "Automatic update skipped: establish persistent signing identity first." >&2; exit 1
+      echo "Update stopped: establish persistent signing identity with the Terminal installer first." >&2; exit 1
     fi
   fi
   ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
@@ -3113,7 +3139,9 @@ new_info=$(/usr/bin/codesign -dv --verbose=4 "$stage/new.app" 2>&1)
 if printf '%s\n' "$new_info" | grep -q '^Signature=adhoc$' || ! printf '%s\n' "$new_info" | grep -q '^Authority='; then
   echo 'Refusing ad-hoc replacement; previous application retained.' >&2; exit 1
 fi
-if ! printf '%s\n' "$old_info" | grep -q '^Signature=adhoc$'; then
+if printf '%s\n' "$old_info" | grep -q '^Signature=adhoc$'; then
+  echo "Existing signing identity is ad-hoc; refusing in-app replacement." >&2; exit 1
+else
   old_dr=$(/usr/bin/codesign -d -r- "$dest" 2>&1 | sed -n 's/^designated => //p')
   new_dr=$(/usr/bin/codesign -d -r- "$stage/new.app" 2>&1 | sed -n 's/^designated => //p')
   [[ -n "$old_dr" && "$old_dr" == "$new_dr" ]]
@@ -3134,7 +3162,7 @@ for ((i=0;i<30;i++)); do
 done
 exit 1
 """#
-    static func prepare(_ choice:OCPUpdateChoice, local:URL?, destination:URL, requirePersistentIdentity:Bool = false) async throws -> URL {
+    static func prepare(_ choice:OCPUpdateChoice, local:URL?, destination:URL, requirePersistentIdentity:Bool = true) async throws -> URL {
         let fm=FileManager.default
         let stage=destination.deletingLastPathComponent().appendingPathComponent(".ocp-update-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:stage,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -3189,71 +3217,119 @@ struct OCPUpdateView: View {
     @ClipboardViewState private var selected:String=""
     @ClipboardViewState private var busy=false
     @ClipboardViewState private var notice=""
-    @ClipboardViewState private var confirm=false
+    @ClipboardViewState private var pendingChoice:OCPUpdateChoice? = nil
     @ClipboardViewState private var localDMG:URL? = nil
+    @ClipboardViewState private var confirm=false
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
+    private var locked:Bool { busy || store.updateInProgress }
     private func check(){
-        busy=true;notice=store.local("Đang kiểm tra phiên bản…","Checking versions…")
+        guard !locked else { return }
+        busy=true;notice=store.local("Đang tìm các DMG đã build…","Finding prebuilt DMGs…")
         Task { @MainActor in
-            let (catalog,errors)=await OCPUpdater.catalog()
-            let latest = try? await OCPUpdater.latestCI()
-            let items = latest.map { c in [c] + catalog.filter { $0.id != c.id } } ?? catalog
+            let (items,errors)=await OCPUpdater.catalog()
             choices=items
             if !items.contains(where:{$0.id==selected}){selected=items.first?.id ?? ""}
-            notice=errors.isEmpty ? store.local("Tìm thấy \(items.count) phiên bản có checksum.","Found \(items.count) verified-checksum versions.") : errors.joined(separator:"\n")
+            notice=items.isEmpty ? (errors.first ?? store.local("Chưa có DMG hợp lệ.","No verified DMG available.")) :
+                store.local("Có \(items.count) bản đã build, sẵn sàng cài đặt.","\(items.count) prebuilt versions ready to install.")
             busy=false
         }
     }
-    private func update(){
-        guard !store.updateInProgress else { return }
-        guard let c=choice,let destination=OCPUpdater.installDestination() else{
-            notice=store.local("Hãy chạy ứng dụng từ Applications hoặc ~/Applications, chỉ giữ một bản cài có quyền ghi.","Run the app from Applications or ~/Applications, with one writable installation.");return
-        }
-        let local=localDMG
-        store.updateInProgress=true
-        busy=true;notice=store.local("Đang tải, kiểm tra SHA-256 và mở DMG…","Downloading, verifying SHA-256 and mounting DMG…")
+    private func latest(){
+        guard !locked else { return }
+        busy=true
+        notice=store.local("Đang lấy DMG mới nhất…","Finding latest DMG…")
         Task { @MainActor in
             do {
-                let stage=try await Task.detached(priority:.userInitiated){try await OCPUpdater.prepare(c,local:local,destination:destination)}.value
-                notice=store.local("Đã xác minh. Đang thoát để cập nhật…","Verified. Quitting to install…")
+                let c=try await OCPUpdater.latestPublishedCI()
+                if !choices.contains(where:{$0.id==c.id}) { choices.insert(c,at:0) }
+                selected=c.id
+                busy=false
+                if OCPUpdater.isInstalled(c) || OCPUpdater.isDowngrade(c) {
+                    notice=store.local("Bạn đang dùng bản mới nhất hoặc mới hơn DMG hiện có.","You are already on the latest available build or newer.")
+                } else { selectForInstall(c,local:nil) }
+            } catch { notice=error.localizedDescription;busy=false }
+        }
+    }
+    private func selectForInstall(_ c:OCPUpdateChoice,local:URL?){
+        guard !locked else { return }
+        if OCPUpdater.isDowngrade(c) {
+            pendingChoice=c;localDMG=local;confirm=true
+        } else { install(c,local:local) }
+    }
+    private func install(_ c:OCPUpdateChoice,local:URL?){
+        guard !locked else { return }
+        guard let destination=OCPUpdater.installDestination() else{
+            notice=store.local("Chỉ giữ một bản cài trong Applications hoặc ~/Applications và bảo đảm có quyền ghi.","Keep a single writable installation in Applications or ~/Applications.");return
+        }
+        store.updateInProgress=true
+        busy=true;notice=store.local("Đang tải DMG, xác minh và giữ nguyên chữ ký…","Downloading DMG, verifying and preserving signing identity…")
+        Task { @MainActor in
+            var staged:URL? = nil
+            let automaticBefore=store.automaticUpdates
+            do {
+                let stage=try await Task.detached(priority:.userInitiated){
+                    try await OCPUpdater.prepare(c,local:local,destination:destination,requirePersistentIdentity:true)
+                }.value
+                staged=stage
+                notice=store.local("Đã xác minh. Tự thoát, cài đặt và mở lại…","Verified. Quitting, installing and relaunching…")
+                // An intentional downgrade must not immediately auto-upgrade.
+                if OCPUpdater.isDowngrade(c) { store.automaticUpdates=false }
                 store.queuePasteMode=false;store.flush();store.flushNotes();store.saveQueues()
                 try OCPUpdater.handoff(stage,destination:destination)
                 NSApp.terminate(nil)
-            } catch {notice=error.localizedDescription;busy=false;store.updateInProgress=false}
+            } catch {
+                if let stage=staged { try? FileManager.default.removeItem(at:stage) }
+                store.automaticUpdates=automaticBefore
+                notice=error.localizedDescription;busy=false;store.updateInProgress=false
+            }
         }
     }
     var body:some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:14){
+            VStack(alignment:.leading,spacing:12){
                 Label(store.local("Cập nhật ứng dụng","App updates"),systemImage:"arrow.triangle.2.circlepath").font(.title2.bold())
                 Text(store.local("Đang sử dụng: ","Installed: ")+BuildInfo.label).font(.system(.caption,design:.monospaced))
-                Toggle(store.local("Tự động cập nhật bản build mới nhất","Automatically install latest CI build"),isOn:$store.automaticUpdates)
-                Text(store.local("Không cần Release. Kiểm tra build CI đã thành công mỗi 15 phút; chỉ cài khi ứng dụng đang ẩn và giữ được chữ ký cũ.","No release required. Checks successful CI builds every 15 minutes; installs only while hidden and with a preservable signing identity.")).font(.caption).foregroundStyle(.secondary)
+                Button { latest() } label: {
+                    Label(store.local("Cập nhật DMG mới nhất","Update to latest DMG"),systemImage:"arrow.down.circle.fill")
+                        .frame(maxWidth:.infinity)
+                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(locked)
+                Toggle(store.local("Tự động cập nhật DMG mới nhất","Automatically install latest DMG"),isOn:$store.automaticUpdates)
+                Text(store.local("Dùng trực tiếp DMG đã build và kiểm thử. Không build lại, không cần Release.","Installs an already built and tested DMG. No rebuild or Release required.")).font(.caption).foregroundStyle(.secondary)
                 if !store.autoUpdateStatus.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                Button(store.local("Kiểm tra phiên bản","Check for versions")){check()}.disabled(busy || store.updateInProgress)
+                Divider()
+                HStack {
+                    Text(store.local("Chọn phiên bản","Choose version")).font(.headline)
+                    Spacer()
+                    Button { check() } label: { Label(store.local("Làm mới","Refresh"),systemImage:"arrow.clockwise") }.disabled(locked)
+                }
                 if !choices.isEmpty {
-                    Picker(store.local("Chọn phiên bản","Choose version"),selection:$selected){
-                        ForEach(choices){c in Text(c.label).tag(c.id)}
-                    }.disabled(busy)
+                    Picker("",selection:$selected){
+                        ForEach(choices){c in Text(c.label+(OCPUpdater.isInstalled(c) ? store.local(" • Đang dùng"," • Installed") : "")).tag(c.id)}
+                    }.labelsHidden().disabled(locked)
                     if let c=choice{
-                        Text("SHA-256: "+c.digest).font(.system(.caption2,design:.monospaced)).textSelection(.enabled)
-                        HStack{
-                            Button(store.local("Tải và cập nhật","Download & install")){localDMG=nil;confirm=true}.buttonStyle(.borderedProminent).disabled(store.updateInProgress)
+                        HStack {
+                            Button(store.local("Cài bản đã chọn","Install selected build")){selectForInstall(c,local:nil)}
+                                .buttonStyle(.borderedProminent)
                             Button(store.local("Chọn DMG đã tải…","Choose downloaded DMG…")){
                                 let panel=NSOpenPanel();panel.allowedContentTypes=[UTType(filenameExtension:"dmg") ?? .data];panel.allowsMultipleSelection=false
-                                if panel.runModal() == .OK {localDMG=panel.url;confirm=true}
+                                if panel.runModal() == .OK,let url=panel.url {selectForInstall(c,local:url)}
                             }
-                        }.disabled(busy)
+                        }.disabled(locked)
+                        Text("SHA-256: "+c.digest).font(.system(.caption2,design:.monospaced)).textSelection(.enabled)
                     }
                 }
-                if busy{ProgressView().controlSize(.small)}
+                if busy || store.updateInProgress{ProgressView().controlSize(.small)}
                 if !notice.isEmpty{Text(notice).font(.caption).textSelection(.enabled)}
-                Text(store.local("Ứng dụng chỉ thoát sau khi xác minh và chuẩn bị bản thay thế. Không xóa lịch sử, hàng đợi hoặc cài đặt. Có thể phải cấp lại quyền Trợ năng sau khi cập nhật. Bản cũ có thể không đọc được dữ liệu do bản mới tạo; nên sao lưu trước khi hạ phiên bản.","The app quits only after verification and staging. History, queues and preferences are not removed. Accessibility may need to be granted again. Older versions may not read newer data; back up before downgrading.")).font(.caption).foregroundStyle(.secondary)
+                Text(store.local("Chỉ thoát sau khi DMG và chữ ký đã được xác minh. Nếu không giữ được chữ ký, dừng cập nhật và giữ nguyên app. Không xóa dữ liệu hoặc quyền đã cấp. Khi chọn bản cũ, nên sao lưu trước; tự cập nhật sẽ tạm tắt.","Quits only after verifying the DMG and signing identity. If identity cannot be preserved, the current app is retained. Data and permissions are not reset. Back up before downgrading; automatic updates will be disabled.")).font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
-        }.alert(store.local("Cài phiên bản đã chọn?","Install selected version?"),isPresented:$confirm){
-            Button(store.tr("Cancel"),role:.cancel){}
-            Button(store.local("Cập nhật và mở lại","Install and relaunch")){update()}
-        }message:{Text((choice?.label ?? "")+"\n"+store.local("Ứng dụng sẽ tự thoát khi DMG đã được kiểm tra. Bạn có thể đang hạ phiên bản.","The app will quit after DMG verification. This may be a downgrade."))}
+        }
+        .onAppear { if choices.isEmpty { check() } }
+        .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
+            Button(store.tr("Cancel"),role:.cancel){pendingChoice=nil;localDMG=nil}
+            Button(store.local("Cài bản cũ","Install older build")){
+                if let c=pendingChoice { let file=localDMG;pendingChoice=nil;localDMG=nil;install(c,local:file) }
+            }
+        }message:{Text((pendingChoice?.label ?? "")+"\n"+store.local("Bản cũ có thể không đọc được dữ liệu mới. Hãy sao lưu trước. Tự động cập nhật sẽ tắt.","Older builds may not read newer data. Back up first. Automatic updates will be disabled."))}
     }
 }
 
@@ -3628,6 +3704,7 @@ func runStorageSelfTest() throws {
     try verify(OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"73",installedSource:"1111111"), "new CI build on same version")
     try verify(!OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"abcdef0"), "skip installed CI source")
     try verify(!OCPUpdater.newerBuild(version:"0.2.9",build:99,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"1111111"), "reject version downgrade")
+    try verify(OCPUpdater.newerBuild(version:"0.2.19",build:83,source:"abcdef0123",installedVersion:"0.2.19",installedBuild:"82",installedSource:"abcdef0"), "new build number even at same source")
     let updatePreview=OCPUpdater.Preview(version:"0.2.7",sha256:String(repeating:"a",count:64),source_sha:String(repeating:"b",count:40),build:60)
     let pinned=OCPUpdater.previewChoice(updatePreview,revision:String(repeating:"c",count:40))
     try verify(pinned?.build=="60" && pinned?.url.absoluteString.contains(String(repeating:"c",count:40))==true, "updater immutable preview selection")
