@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.10"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.11"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1713,6 +1713,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
     }
     private func hideHistoryWindow() {
+        if settingsWindow != nil { closeSettings() }
         window.orderOut(nil)
         scheduleHistoryViewRelease()
     }
@@ -1741,40 +1742,48 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
-        NSApp.activate(ignoringOtherApps: true)
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         panel.makeKeyAndOrderFront(nil)
-        if let sheet = panel.attachedSheet {
-            sheet.orderFrontRegardless()
-            sheet.makeKey()
-        }
+        // Do not order an attached sheet as an independent window.
+        panel.attachedSheet?.makeKey()
     }
+    // Settings is a document-modal sheet of the history window. It has no
+    // independently activated Space or restored desktop position.
     @objc func showSettings() {
-        if let panel = settingsWindow {
-            revealOnActiveSpace(panel); return
+        if !window.isVisible || !window.isOnActiveSpace || window.isMiniaturized {
+            show()
         }
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        if let panel = settingsWindow {
+            if window.attachedSheet === panel { panel.makeKey() }
+            return
+        }
+        guard window.attachedSheet == nil else {
+            window.attachedSheet?.makeKey()
+            return
+        }
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 460), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = store.tr("Settings")
         panel.isReleasedWhenClosed = false
         panel.delegate = self
-        panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.settingsWindow?.performClose(nil) }))
+        panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.closeSettings() }))
         panel.contentMinSize = NSSize(width: 440, height: 300)
-        panel.level = store.floating ? .modalPanel : .normal
-        panel.collectionBehavior = Self.clipboardSpaceBehavior
-        panel.setFrameAutosaveName("OpenClipboardResizableSettings")
-        if !panel.setFrameUsingName("OpenClipboardResizableSettings") { panel.center() }
+        // A sheet inherits the parent's Space and window level.
         settingsWindow = panel
-        revealOnActiveSpace(panel)
+        window.beginSheet(panel) { [weak self, weak panel] _ in
+            guard let self = self, let panel = panel else { return }
+            panel.orderOut(nil)
+            panel.delegate = nil
+            panel.contentView = nil
+            if self.settingsWindow === panel { self.settingsWindow = nil }
+            self.registerKeys()
+        }
     }
-    func windowWillClose(_ notification: Notification) {
-        guard let panel = notification.object as? NSWindow, panel === settingsWindow else { return }
-        panel.saveFrame(usingName: "OpenClipboardResizableSettings")
-        panel.contentView = nil
-        settingsWindow = nil
-        registerKeys()
+    private func closeSettings() {
+        guard let panel = settingsWindow, window.attachedSheet === panel else { return }
+        window.endSheet(panel)
     }
     func updateFloatingLevel() {
         window?.level = store.floating ? .floating : .normal
-        settingsWindow?.level = store.floating ? .modalPanel : .normal
     }
     var statusItem: NSStatusItem!
     func updateMenuBarVisibility() {
@@ -1857,16 +1866,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ensureHistoryView()
         revealOnActiveSpace(window)
         store.refreshStorageUsage()
-        // A sheet must be reachable even when the app was hidden or the display changed.
-        if let panel = settingsWindow, panel.isVisible && panel.attachedSheet != nil {
-            revealOnActiveSpace(panel)
-        }
+        // Settings follows the parent; never activate a separate desktop.
     }
     func toggle() {
         if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { hideHistoryWindow() }
         else { show() }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { return true }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; hideHistoryWindow(); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { closeSettings(); return false }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; hideHistoryWindow(); return false }
     private var queueTap: CFMachPort?
     private var queueTapSource: CFRunLoopSource?
     private var queuePasteKeyHeld = false
