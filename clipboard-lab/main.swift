@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.13"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.14"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -2063,6 +2063,43 @@ private final class VisibleHistoryCache {
         let next=compute(); key=k; value=next; return next
     }
 }
+// A synchronous layout avoids resize-state feedback and keeps all seven
+// buttons the same size, including the centered second row.
+struct OCPAdaptiveToolbar: Layout {
+    static let spacing: CGFloat = 5
+    static let cellHeight: CGFloat = 64
+    static let minimumCellWidth: CGFloat = 62
+    static func columns(_ available: CGFloat) -> Int {
+        available >= 7 * minimumCellWidth + 6 * spacing ? 7 : 4
+    }
+    static func cellWidth(_ available: CGFloat) -> CGFloat {
+        let count = columns(available)
+        return max(1, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count)))
+    }
+    static func height(_ available: CGFloat, count: Int = 7) -> CGFloat {
+        let c = columns(available)
+        let rows = (count + c - 1) / c
+        return CGFloat(rows) * cellHeight + CGFloat(max(0, rows - 1)) * spacing
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 496
+        return CGSize(width: width, height: Self.height(width, count: subviews.count))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let c = Self.columns(bounds.width)
+        let width = Self.cellWidth(bounds.width)
+        for (offset, subview) in subviews.enumerated() {
+            let row = offset / c
+            let column = offset % c
+            let count = min(c, subviews.count - row * c)
+            let rowWidth = CGFloat(count) * width + CGFloat(count - 1) * Self.spacing
+            let x = bounds.minX + (bounds.width - rowWidth) / 2 + CGFloat(column) * (width + Self.spacing)
+            let y = bounds.minY + CGFloat(row) * (Self.cellHeight + Self.spacing)
+            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: width, height: Self.cellHeight))
+        }
+    }
+}
 struct MainView: View {
     @ClipboardViewState private var visibleCache=VisibleHistoryCache()
     @ObservedObject var store: Store
@@ -2164,19 +2201,16 @@ struct MainView: View {
         }.buttonStyle(.plain).help(store.tr(key))
     }
     // Equal cells, independent of translated text length.
-    static func toolbarCellWidth(_ available: CGFloat) -> CGFloat {
-        max(1, floor((available - 6 * 5) / 7))
-    }
-    func action(_ icon: String, _ title: String, short: String, width: CGFloat, _ run: @escaping () -> Void) -> some View {
+    func action(_ icon: String, _ title: String, short: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             VStack(spacing: 3) {
                 Image(systemName: icon).font(.system(size: 18, weight: .medium))
                     .frame(width: 24, height: 22)
                 Text(short).font(.system(size: 10, weight: .medium))
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.75)
-                    .frame(width: max(1, width - 12), height: 24, alignment: .center)
+                    .frame(maxWidth: .infinity).frame(height: 24, alignment: .center)
             }
-            .frame(width: max(1, width - 10), height: 54)
+            .frame(maxWidth: .infinity).frame(height: 54)
             .contentShape(Rectangle())
         }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor))
             .help(title).accessibilityLabel(title)
@@ -2193,18 +2227,15 @@ struct MainView: View {
                 Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
                 Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
             }.padding(.horizontal, 15).padding(.top, 30).padding(.bottom, 10)
-            GeometryReader { geo in
-                let width = Self.toolbarCellWidth(geo.size.width)
-                HStack(spacing: 5) {
-                    action("doc.on.doc", store.tr("Copy"), short: store.local("Sao chép","Copy"), width: width) { _=store.copyBatch(selected) }.disabled(active == nil)
-                    action("clipboard", store.tr("Paste"), short: store.local("Dán","Paste"), width: width) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
-                    action("eye", store.tr("Preview"), short: store.local("Xem trước","Preview"), width: width) { preview = current }.disabled(active == nil)
-                    action("star", store.tr("Favorite"), short: store.local("Yêu thích","Favorite"), width: width) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
-                    action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue"), short: store.local("Hàng đợi","Queue"), width: width) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
-                    action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note"), short: active?.isPinned == true ? store.local("Bỏ ghim","Unpin") : store.local("Ghim","Pin"), width: width) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
-                    action("macwindow", store.tr("Open floating window"), short: store.local("Cửa sổ nổi","Float"), width: width) { if let c = current { store.newNote(c) } }.disabled(active == nil)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            }.frame(height: 64).padding(.horizontal, 12).padding(.bottom, 4)
+            OCPAdaptiveToolbar {
+                    action("doc.on.doc", store.tr("Copy"), short: store.local("Sao chép","Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
+                    action("clipboard", store.tr("Paste"), short: store.local("Dán","Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
+                    action("eye", store.tr("Preview"), short: store.local("Xem trước","Preview")) { preview = current }.disabled(active == nil)
+                    action("star", store.tr("Favorite"), short: store.local("Yêu thích","Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
+                    action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue"), short: store.local("Hàng đợi","Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
+                    action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note"), short: active?.isPinned == true ? store.local("Bỏ ghim","Unpin") : store.local("Ghim","Pin")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
+                    action("macwindow", store.tr("Open floating window"), short: store.local("Cửa sổ nổi","Float")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
+            }.padding(.horizontal, 12).padding(.bottom, 4)
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
             if tab == "Queue" { PasteQueueView(store:store) } else {
             HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu).frame(width: 125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
@@ -3443,7 +3474,8 @@ func runStorageSelfTest() throws {
     try verify(!Controller.startsHidden(arguments: ["--temporary"], loginEvent: false, hasLaunchEvent: false, loginEnabled: true), "temporary launch shows window")
     try verify(Controller.startsHidden(arguments: ["--start-hidden"], loginEvent: false, hasLaunchEvent: false, loginEnabled: false), "explicit background launch")
     try verify(Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace) && !Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces), "clipboard follows active Space")
-    try verify(MainView.toolbarCellWidth(396) == 52 && MainView.toolbarCellWidth(496) == 66 && MainView.toolbarCellWidth(1) == 1, "equal toolbar widths at minimum and default window sizes")
+    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(463) == 4 && OCPAdaptiveToolbar.columns(464) == 7 && OCPAdaptiveToolbar.columns(496) == 7, "adaptive toolbar column breakpoints")
+    try verify(OCPAdaptiveToolbar.cellWidth(396) == 95 && OCPAdaptiveToolbar.cellWidth(496) == 66 && OCPAdaptiveToolbar.height(396) == 133 && OCPAdaptiveToolbar.height(496) == 64, "adaptive toolbar equal widths and row heights")
     try verify(ClipboardSound.themes.count == 50, "50 sound themes")
     var uniqueWaves = Set<Data>()
     for theme in ClipboardSound.themes.indices {
