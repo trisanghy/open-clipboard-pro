@@ -163,9 +163,26 @@ ocp_preserve_signing() {
     fi
   fi
   if [[ -z "$identity" ]]; then
-    echo 'No persistent local identity requested. Ad-hoc builds may require privacy permissions again.'
-    echo 'For first migration, set OCP_SIGN_IDENTITY to your own valid code-signing certificate SHA-1.'
-    return 0
+    # For first installation or one-time migration, use a unique valid Apple
+    # development/distribution identity already present in the user's Keychain.
+    # Never create trust settings, access private key bytes, or modify TCC.
+    identities=$(/usr/bin/security find-identity -v -p codesigning) || return 1
+    local candidates="" count=0
+    candidates=$(printf '%s\n' "$identities" | awk '/"(Apple Development|Developer ID Application|Apple Distribution|Mac Developer): / && $2 ~ /^[0-9A-Fa-f]+$/ && length($2)==40 {print toupper($2)}' | sort -u)
+    count=$(printf '%s\n' "$candidates" | awk 'NF{n++} END{print n+0}')
+    if [[ "$count" == 1 ]]; then
+      identity="$candidates"
+      echo "OCP_SELECTED_EXISTING_APPLE_SIGNING_IDENTITY"
+    elif [[ "$count" -gt 1 ]]; then
+      echo 'Multiple valid Apple signing identities. Set OCP_SIGN_IDENTITY to the fingerprint of your preferred certificate. Existing app retained.' >&2
+      return 1
+    elif [[ -e "$old" ]]; then
+      echo 'No persistent signing identity found. Existing application retained; refusing another ad-hoc update.' >&2
+      return 1
+    else
+      echo 'No persistent signing identity found. Fresh installation uses ad-hoc signing; privacy permissions may need consent again.' >&2
+      return 0
+    fi
   fi
   [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo 'OCP_SIGN_IDENTITY must be a 40-character certificate SHA-1.' >&2; return 1; }
   identity=$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')
@@ -189,7 +206,14 @@ ocp_preserve_signing() {
 stage=$(mktemp -d "$folder/.ocp-install.XXXXXX")
 ditto "$app" "$stage/new.app"
 codesign --verify --deep --strict "$stage/new.app"
+migrated=0
+old_info=""
+if [[ -d "$dest" ]]; then old_info=$(/usr/bin/codesign -dv --verbose=4 "$dest" 2>&1); fi
 ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
+new_info=$(/usr/bin/codesign -dv --verbose=4 "$stage/new.app" 2>&1)
+if printf '%s\n' "$old_info" | grep -q '^Signature=adhoc$' && ! printf '%s\n' "$new_info" | grep -q '^Signature=adhoc$'; then
+  migrated=1
+fi
 if [[ "$mode" == --ci && -d "$dest" ]]; then
   oldVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$dest/Contents/Info.plist")
   oldBuild=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$dest/Contents/Info.plist")
@@ -198,7 +222,15 @@ if [[ "$mode" == --ci && -d "$dest" ]]; then
 function run(a){let x=a[0].split('.').map(Number),y=a[1].split('.').map(Number);for(let i=0;i<3;i++){if(x[i]>y[i])return 'older';if(x[i]<y[i])return 'newer';}if(a[4]===a[5]|| (a[4]!=='local'&&Number(a[2])>=Number(a[3])))return 'same';return 'newer';}
 JXA
 )
-  if [[ "$verdict" != newer ]]; then echo 'Already current or candidate is older.'; open "$dest"; exit 0; fi
+  # Permit reinstallation of the exact same verified build once to migrate
+  # its signing identity. Never use migration as a reason to downgrade.
+  if [[ "$verdict" != newer ]]; then
+    if [[ "$migrated" == 1 && "$oldVersion" == "${tag#v}" && "$oldBuild" == "$build" && "$oldSource" == "${source:0:7}" ]]; then
+      echo 'Migrating current verified build to persistent signing.'
+    else
+      echo 'Already current or candidate is older.'; open "$dest"; exit 0
+    fi
+  fi
 fi
 if pgrep -x OpenClipboardPro >/dev/null; then
   osascript -e 'tell application id "com.openclipboardpro.mac" to quit' || true
@@ -219,6 +251,7 @@ if ! /usr/bin/open "$dest"; then
 fi
 installed=1
 echo "Installed $tag: $dest"
+if [[ "$migrated" == 1 ]]; then echo "Signing migration complete. macOS may ask for consent once; future compatible signed updates reuse this identity."; fi
 shortcut="$HOME/Desktop/$name"
 if [[ -d "$HOME/Desktop" && ! -e "$shortcut" && ! -L "$shortcut" ]]; then
   ln -s "$dest" "$shortcut" || echo "Desktop shortcut not created."

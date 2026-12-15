@@ -81,9 +81,26 @@ ocp_preserve_signing() {
     fi
   fi
   if [[ -z "$identity" ]]; then
-    echo 'No persistent local identity requested. Ad-hoc builds may require privacy permissions again.'
-    echo 'For first migration, set OCP_SIGN_IDENTITY to your own valid code-signing certificate SHA-1.'
-    return 0
+    # For first installation or one-time migration, use a unique valid Apple
+    # development/distribution identity already present in the user's Keychain.
+    # Never create trust settings, access private key bytes, or modify TCC.
+    identities=$(/usr/bin/security find-identity -v -p codesigning) || return 1
+    local candidates="" count=0
+    candidates=$(printf '%s\n' "$identities" | awk '/"(Apple Development|Developer ID Application|Apple Distribution|Mac Developer): / && $2 ~ /^[0-9A-Fa-f]+$/ && length($2)==40 {print toupper($2)}' | sort -u)
+    count=$(printf '%s\n' "$candidates" | awk 'NF{n++} END{print n+0}')
+    if [[ "$count" == 1 ]]; then
+      identity="$candidates"
+      echo "OCP_SELECTED_EXISTING_APPLE_SIGNING_IDENTITY"
+    elif [[ "$count" -gt 1 ]]; then
+      echo 'Multiple valid Apple signing identities. Set OCP_SIGN_IDENTITY to the fingerprint of your preferred certificate. Existing app retained.' >&2
+      return 1
+    elif [[ -e "$old" ]]; then
+      echo 'No persistent signing identity found. Existing application retained; refusing another ad-hoc update.' >&2
+      return 1
+    else
+      echo 'No persistent signing identity found. Fresh installation uses ad-hoc signing; privacy permissions may need consent again.' >&2
+      return 0
+    fi
   fi
   [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo 'OCP_SIGN_IDENTITY must be a 40-character certificate SHA-1.' >&2; return 1; }
   identity=$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')
