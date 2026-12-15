@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.16"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.17"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -3243,6 +3243,79 @@ struct OCPUpdateView: View {
     }
 }
 
+// Shared permission controls in General and Privacy. Status is read from
+// macOS rather than inferred from the presence of a System Settings entry.
+struct OCPPermissionSettings: View {
+    @ObservedObject var store: Store
+    var detailed = false
+    @ClipboardViewState private var lastCheck: Date? = nil
+
+    private func statusRow(_ label: String, granted: Bool) -> some View {
+        HStack {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
+                .foregroundStyle(granted ? Color.green : Color.orange)
+            Text(label)
+            Spacer(minLength: 4)
+            Text(granted ? store.local("Đã cấp","Granted") : store.local("Chưa cấp","Missing"))
+                .font(.caption).foregroundStyle(granted ? Color.green : Color.orange)
+        }.font(.caption)
+    }
+    private func check() {
+        store.controller?.refreshPasteAccess()
+        store.controller?.configurePasteMonitor()
+        lastCheck = Date()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(store.local("Quyền macOS","macOS permissions"), systemImage: "checkmark.shield").font(.headline)
+            TimelineView(.periodic(from: Date(), by: 2)) { _ in
+                let ax = AXIsProcessTrusted()
+                let post = CGPreflightPostEventAccess()
+                let input = CGPreflightListenEventAccess()
+                VStack(alignment: .leading, spacing: 5) {
+                    statusRow(store.local("Trợ năng","Accessibility"), granted: ax)
+                    statusRow(store.local("Gửi thao tác dán","Post paste events"), granted: post)
+                    statusRow(store.local("Giám sát đầu vào","Input Monitoring"), granted: input)
+                    if let checked = lastCheck {
+                        HStack(spacing: 4) {
+                            Text(store.local("Đã kiểm tra lúc","Checked at"))
+                            Text(checked, style: .time)
+                        }.font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button { check() } label: {
+                    Label(store.local("Kiểm tra quyền","Check permissions"), systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered).controlSize(.regular)
+                Button {
+                    store.controller?.requestPasteAccess(includeInput: true, explicit: true)
+                    lastCheck = Date()
+                } label: {
+                    Label(store.local("Cấp quyền","Grant access"), systemImage: "lock.open")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).controlSize(.regular)
+            }
+            if detailed {
+                HStack {
+                    Button(store.local("Mở Trợ năng","Open Accessibility")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) }
+                    }
+                    Button(store.local("Mở Giám sát đầu vào","Open Input Monitoring")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") { NSWorkspace.shared.open(url) }
+                    }
+                }
+            }
+            Text(store.local("Nếu còn thiếu quyền, bấm Cấp quyền để mở trang tương ứng và bật quyền cho Open Clipboard Pro. Sau đó quay lại kiểm tra.","If access is missing, Grant access opens the relevant settings pane. Enable access for Open Clipboard Pro, then check again."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { store.controller?.refreshPasteAccess() }
+    }
+}
 struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
@@ -3255,7 +3328,7 @@ struct SettingsView: View {
         Group {
           switch selectedTab {
           case "General":
-            ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames.map{$0.0},id:\.self){code in Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)} }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
+            ScrollView { Form { OCPPermissionSettings(store: store); Divider(); Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames.map{$0.0},id:\.self){code in Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)} }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
                 Text(store.tr("Theme")).font(.headline)
@@ -3302,22 +3375,7 @@ struct SettingsView: View {
             ShortcutSettings(store: store).padding(16)
           case "Privacy":
             ScrollView { VStack(alignment: .leading, spacing: 10) {
-                TimelineView(.periodic(from: Date(), by: 2)) { _ in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(store.local("Quyền macOS thực tế","Actual macOS permissions")).font(.headline)
-                        Label(store.local("Trợ năng","Accessibility"), systemImage: AXIsProcessTrusted() ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(AXIsProcessTrusted() ? Color.green : Color.orange)
-                        Label(store.local("Gửi thao tác dán","Post paste events"), systemImage: CGPreflightPostEventAccess() ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(CGPreflightPostEventAccess() ? Color.green : Color.orange)
-                        Label(store.local("Giám sát đầu vào","Input Monitoring"), systemImage: CGPreflightListenEventAccess() ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(CGPreflightListenEventAccess() ? Color.green : Color.orange)
-                    }
-                }
-                HStack {
-                    Button(store.local("Mở Trợ năng","Open Accessibility")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
-                    Button(store.local("Mở Giám sát đầu vào","Open Input Monitoring")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") { NSWorkspace.shared.open(url) } }
-                }
-                HStack {
-                    Button(store.local("Cấp quyền ngay","Grant access")) { store.controller?.requestPasteAccess(includeInput:true, explicit:true) }.buttonStyle(.borderedProminent)
-                    Button(store.local("Kiểm tra lại","Check again")) { store.controller?.refreshPasteAccess(); store.controller?.configurePasteMonitor() }
-                }
+                OCPPermissionSettings(store: store, detailed: true)
                 Text(store.local("Nếu mục quyền đã bật nhưng trạng thái vẫn thiếu, bỏ đúng mục Open Clipboard Pro cũ rồi thêm lại bản đang cài. Không cần đặt lại quyền của ứng dụng khác.","If a grant is enabled but still unavailable, remove only the old Open Clipboard Pro entry and add the installed app again.")).font(.caption).foregroundStyle(.secondary)
                 Divider()
  Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
