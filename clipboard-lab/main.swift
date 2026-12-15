@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.15"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.16"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -551,6 +551,20 @@ struct OCPSoftButton: ButtonStyle {
             .opacity(enabled ? 1 : 0.48)
     }
 }
+struct OCPToolbarButton: ButtonStyle {
+    let accent: Color
+    let surface: Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 7)
+            .frame(height: 40)
+            .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            .background(configuration.isPressed ? accent.opacity(0.28) : surface, in: RoundedRectangle(cornerRadius: 8))
+            .opacity(enabled ? 1 : 0.58)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
 struct OCPThemeGrid: View {
     @ObservedObject var store: Store
     @Environment(\.colorScheme) private var systemScheme
@@ -593,6 +607,8 @@ final class Store: ObservableObject {
     @Published var soundSelectAll = UserDefaults.standard.object(forKey:"soundSelectAll") as? Bool ?? true { didSet { defaults.set(soundSelectAll,forKey:"soundSelectAll"); controller?.configurePasteMonitor() } }
     @Published var soundCut = UserDefaults.standard.object(forKey:"soundCut") as? Bool ?? true { didSet { defaults.set(soundCut,forKey:"soundCut"); controller?.configurePasteMonitor() } }
     @Published var pasteMonitorNotice = ""
+    @Published var pasteAccessMissing = false
+    @Published var queueAccessMissing = false
     private var activeSounds: [ClipboardCue: NSSound] = [:]
     private var lastSoundTimes: [ClipboardCue: Double] = [:]
     static func migratePasteSoundDefaults(_ prefs: UserDefaults) {
@@ -1866,6 +1882,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ensureHistoryView()
         revealOnActiveSpace(window)
         store.refreshStorageUsage()
+        offerPasteAccessOnShow()
         // Settings follows the parent; never activate a separate desktop.
     }
     func toggle() {
@@ -1877,14 +1894,54 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var queueTapSource: CFRunLoopSource?
     private var queuePasteKeyHeld = false
     static let syntheticPasteMarker: Int64 = 0x4F435051
+    private var lastPermissionRequest = Date.distantPast
+    private var offeredPermissionOnShow = false
+    func refreshPasteAccess() {
+        let missing = !AXIsProcessTrusted() || !CGPreflightPostEventAccess()
+        store.pasteAccessMissing = missing
+        if !missing && CGPreflightListenEventAccess() { store.queueAccessMissing = false }
+    }
+    func requestPasteAccess(includeInput: Bool = false, explicit: Bool = false) {
+        refreshPasteAccess()
+        let needsAX = !AXIsProcessTrusted()
+        let needsPost = !CGPreflightPostEventAccess()
+        let needsInput = includeInput && !CGPreflightListenEventAccess()
+        if needsInput { store.queueAccessMissing = true }
+        guard needsAX || needsPost || needsInput else { configurePasteMonitor(); return }
+        guard explicit || Date().timeIntervalSince(lastPermissionRequest) >= 20 else { return }
+        lastPermissionRequest = Date()
+        if needsAX {
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+        } else if needsPost {
+            _ = CGRequestPostEventAccess()
+        } else if needsInput {
+            _ = CGRequestListenEventAccess()
+        }
+        let pane = (needsAX || needsPost) ? "Privacy_Accessibility" : "Privacy_ListenEvent"
+        if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?"+pane) { NSWorkspace.shared.open(url) }
+        refreshPasteAccess()
+    }
+    func offerPasteAccessOnShow() {
+        refreshPasteAccess()
+        guard !offeredPermissionOnShow, store.singleClickPaste, store.pasteAccessMissing,
+              ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true",
+              ProcessInfo.processInfo.environment["OCP_CI_DATA_DIR"] == nil,
+              !ProcessInfo.processInfo.arguments.contains("--temporary") else { return }
+        offeredPermissionOnShow = true
+        requestPasteAccess()
+    }
     func configureQueuePasteTap() {
         if let tap=queueTap { CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap) }
         if let source=queueTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes) }
         queueTap=nil;queueTapSource=nil;queuePasteKeyHeld=false
         guard store.queuePasteMode else{return}
-        guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightListenEventAccess(), !store.queue.isEmpty else{
+        guard !store.queue.isEmpty else { store.queuePasteMode=false; return }
+        guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightListenEventAccess() else {
             store.queuePasteMode=false
-            store.status=store.local("Cần quyền Trợ năng và hàng đợi có mục.","Accessibility and a nonempty queue are required.")
+            store.queueAccessMissing=true
+            store.status=store.local("Cần cấp quyền để dán hàng đợi.","Permissions required for queue paste.")
+            requestPasteAccess(includeInput:true)
             return
         }
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
@@ -1960,7 +2017,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             store.pasteMonitorNotice = store.local("Nếu chưa có âm phím tắt, hãy cấp quyền Giám sát đầu vào và kiểm tra lại.", "If shortcut sounds are silent, allow Input Monitoring and retry.")
         }
     }
-    func applicationDidBecomeActive(_ notification: Notification) { configurePasteMonitor() }
+    func applicationDidBecomeActive(_ notification: Notification) { refreshPasteAccess(); configurePasteMonitor() }
     func pasteDestination()->NSRunningApplication? {
         let front=NSWorkspace.shared.frontmostApplication
         return front?.processIdentifier==ProcessInfo.processInfo.processIdentifier ? previous : front
@@ -1968,6 +2025,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func directPaste(completion: ((Bool)->Void)? = nil) {
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
             store.status = store.local("Đã sao chép. Chưa có quyền dán thực tế; nhấn ⌘V hoặc kiểm tra quyền trong Cài đặt → Riêng tư.", "Copied. Paste access unavailable; press ⌘V or check Settings → Privacy.")
+            requestPasteAccess()
             store.playCue(.copy); completion?(false); return
         }
         let own = ProcessInfo.processInfo.processIdentifier; let target = pasteDestination()
@@ -2069,9 +2127,9 @@ private final class VisibleHistoryCache {
 // A synchronous layout avoids resize-state feedback and keeps all seven
 // buttons the same size, including the centered second row.
 struct OCPAdaptiveToolbar: Layout {
-    static let spacing: CGFloat = 5
-    static let cellHeight: CGFloat = 30
-    static let minimumCellWidth: CGFloat = 86
+    static let spacing: CGFloat = 6
+    static let cellHeight: CGFloat = 40
+    static let minimumCellWidth: CGFloat = 92
     static func columns(_ available: CGFloat) -> Int {
         available >= 7 * minimumCellWidth + 6 * spacing ? 7 : 4
     }
@@ -2206,15 +2264,15 @@ struct MainView: View {
     // Equal cells, independent of translated text length.
     func action(_ icon: String, _ title: String, short: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 13, weight: .medium))
-                    .frame(width: 15, height: 15)
-                Text(short).font(.system(size: 10, weight: .medium))
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(accent).frame(width: 17, height: 17)
+                Text(short).font(.system(size: 11, weight: .medium))
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .frame(maxWidth: .infinity).frame(height: 20)
+            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
-        }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor))
+        }.buttonStyle(OCPToolbarButton(accent: accent, surface: panelColor))
             .help(title).accessibilityLabel(title)
     }
     var body: some View {
@@ -2238,6 +2296,15 @@ struct MainView: View {
                     action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note"), short: active?.isPinned == true ? store.local("Bỏ ghim","Unpin") : store.local("Ghim","Pin")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
                     action("macwindow", store.tr("Open floating window"), short: store.local("Cửa sổ nổi","Float")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
             }.padding(.horizontal, 12).padding(.bottom, 4)
+            if store.pasteAccessMissing || store.queueAccessMissing {
+                HStack(spacing: 8) {
+                    Image(systemName:"exclamationmark.shield").foregroundStyle(.orange)
+                    Text(store.pasteAccessMissing ? store.local("Thiếu quyền dán","Paste access required") : store.local("Thiếu quyền hàng đợi","Queue access required")).font(.caption.weight(.medium))
+                    Spacer(minLength: 0)
+                    Button(store.local("Cấp quyền ngay","Grant access")) { store.controller?.requestPasteAccess(includeInput:store.queueAccessMissing, explicit:true) }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button(store.local("Kiểm tra lại","Check again")) { store.controller?.refreshPasteAccess(); store.controller?.configurePasteMonitor() }.controlSize(.small)
+                }.padding(8).background(panelColor,in:RoundedRectangle(cornerRadius:8)).padding(.horizontal,12).padding(.top,4)
+            }
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
             if tab == "Queue" { PasteQueueView(store:store) } else {
             HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu).frame(width: 125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
@@ -3247,11 +3314,9 @@ struct SettingsView: View {
                     Button(store.local("Mở Trợ năng","Open Accessibility")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
                     Button(store.local("Mở Giám sát đầu vào","Open Input Monitoring")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") { NSWorkspace.shared.open(url) } }
                 }
-                Button(store.local("Yêu cầu quyền dán","Request paste access")) {
-                    let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-                    _ = AXIsProcessTrustedWithOptions(opts)
-                    if AXIsProcessTrusted() && !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
-                    store.controller?.configurePasteMonitor()
+                HStack {
+                    Button(store.local("Cấp quyền ngay","Grant access")) { store.controller?.requestPasteAccess(includeInput:true, explicit:true) }.buttonStyle(.borderedProminent)
+                    Button(store.local("Kiểm tra lại","Check again")) { store.controller?.refreshPasteAccess(); store.controller?.configurePasteMonitor() }
                 }
                 Text(store.local("Nếu mục quyền đã bật nhưng trạng thái vẫn thiếu, bỏ đúng mục Open Clipboard Pro cũ rồi thêm lại bản đang cài. Không cần đặt lại quyền của ứng dụng khác.","If a grant is enabled but still unavailable, remove only the old Open Clipboard Pro entry and add the installed app again.")).font(.caption).foregroundStyle(.secondary)
                 Divider()
@@ -3506,8 +3571,8 @@ func runStorageSelfTest() throws {
     try verify(!Controller.startsHidden(arguments: ["--temporary"], loginEvent: false, hasLaunchEvent: false, loginEnabled: true), "temporary launch shows window")
     try verify(Controller.startsHidden(arguments: ["--start-hidden"], loginEvent: false, hasLaunchEvent: false, loginEnabled: false), "explicit background launch")
     try verify(Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace) && !Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces), "clipboard follows active Space")
-    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(631) == 4 && OCPAdaptiveToolbar.columns(632) == 7 && OCPAdaptiveToolbar.columns(700) == 7, "adaptive toolbar column breakpoints")
-    try verify(OCPAdaptiveToolbar.cellWidth(396) == 95 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 65 && OCPAdaptiveToolbar.height(632) == 30, "adaptive toolbar equal widths and row heights")
+    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(679) == 4 && OCPAdaptiveToolbar.columns(680) == 7 && OCPAdaptiveToolbar.columns(700) == 7, "adaptive toolbar column breakpoints")
+    try verify(OCPAdaptiveToolbar.cellWidth(396) == 94 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 86 && OCPAdaptiveToolbar.height(680) == 40, "adaptive toolbar equal widths and row heights")
     try verify(ClipboardSound.themes.count == 50, "50 sound themes")
     var uniqueWaves = Set<Data>()
     for theme in ClipboardSound.themes.indices {
