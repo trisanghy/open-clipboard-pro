@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 repo=trisanghy/open-clipboard-pro
+# Default to the newest successfully verified CI build; --stable is optional.
+mode="${1:---ci}"
+case "$mode" in --ci|--stable) ;; *) echo 'Usage: macos.sh [--ci|--stable]' >&2; exit 2 ;; esac
 work=$(mktemp -d)
 mounted=0
 stage=""
@@ -22,8 +25,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$(uname -s)" == Darwin ]] || { echo "macOS required." >&2; exit 1; }
 if [[ $(sw_vers -productVersion | cut -d. -f1) -lt 13 ]]; then echo 'macOS 13 or newer required.' >&2; exit 1; fi
-if [[ "${1:-}" != --ci ]] && pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
-if [[ "${1:-}" == --ci ]]; then
+if [[ "$mode" == --ci ]]; then
   api="https://api.github.com/repos/$repo"
   curl -fsSL --retry 2 -H 'Cache-Control: no-cache' "$api/branches/preview-builds" -o "$work/branch.json"
   revision=$(osascript -l JavaScript - "$work/branch.json" <<'JXA'
@@ -98,7 +100,7 @@ id=com.openclipboardpro.mac
 plist="$app/Contents/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" == "$id" ]] || { echo "Bundle identifier mismatch." >&2; exit 1; }
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" == "${tag#v}" ]] || { echo "Version mismatch." >&2; exit 1; }
-if [[ "${1:-}" == --ci ]]; then
+if [[ "$mode" == --ci ]]; then
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" == "$build" ]]
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardCommit' "$plist")" == "${source:0:7}" ]]
 fi
@@ -188,7 +190,7 @@ stage=$(mktemp -d "$folder/.ocp-install.XXXXXX")
 ditto "$app" "$stage/new.app"
 codesign --verify --deep --strict "$stage/new.app"
 ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
-if [[ "${1:-}" == --ci && -d "$dest" ]]; then
+if [[ "$mode" == --ci && -d "$dest" ]]; then
   oldVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$dest/Contents/Info.plist")
   oldBuild=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$dest/Contents/Info.plist")
   oldSource=$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardCommit' "$dest/Contents/Info.plist")
@@ -198,22 +200,28 @@ JXA
 )
   if [[ "$verdict" != newer ]]; then echo 'Already current or candidate is older.'; open "$dest"; exit 0; fi
 fi
-if [[ "${1:-}" == --ci ]] && pgrep -x OpenClipboardPro >/dev/null; then
+if pgrep -x OpenClipboardPro >/dev/null; then
   osascript -e 'tell application id "com.openclipboardpro.mac" to quit' || true
   for ((i=0;i<50;i++)); do
     if ! pgrep -x OpenClipboardPro >/dev/null; then break; fi
     sleep .2
   done
 fi
-if pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
+if pgrep -x OpenClipboardPro >/dev/null; then echo 'Could not quit Open Clipboard Pro safely; existing app retained.' >&2; exit 1; fi
 if [[ -e "$dest" ]]; then mv "$dest" "$stage/previous.app"; fi
 mv "$stage/new.app" "$dest"
+# Relaunch the verified replacement before deleting the backup.
+if ! /usr/bin/open "$dest"; then
+  mv "$dest" "$stage/failed.app"
+  if [[ -d "$stage/previous.app" ]]; then mv "$stage/previous.app" "$dest"; /usr/bin/open "$dest" || true; fi
+  echo "Could not relaunch the new version; previous application restored where available." >&2
+  exit 1
+fi
 installed=1
 echo "Installed $tag: $dest"
 shortcut="$HOME/Desktop/$name"
 if [[ -d "$HOME/Desktop" && ! -e "$shortcut" && ! -L "$shortcut" ]]; then
   ln -s "$dest" "$shortcut" || echo "Desktop shortcut not created."
 fi
-open "$dest" || echo "Open the installed application from Finder."
 echo "Existing privacy consent is not reset. Grant Accessibility/Input Monitoring only if macOS or the app reports missing permission."
 
