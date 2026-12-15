@@ -1,3 +1,6 @@
+# macOS 0.2.12 — ASO2 borderless appearance (experimental)
+- Port the existing main-branch borderless window appearance, twenty-theme palette, theme swatches, soft controls and adaptive seven-action toolbar from 0.2.16. Preserve experimental clipboard capture, selection, queue, paste, updater and signing logic. Add toolbar layout regression assertions; macOS build and visual verification pending.
+
 # macOS — in-app version selection and DMG updater
 - Add Settings → Updates with official releases and up to five recent immutable Preview builds; explicit version selection including downgrade/reinstall. Download or choose a local DMG matching the selected checksum, verify SHA-256, disk image, bundle ID, signature, version and preview revision/build. Stage in the existing writable application folder before exiting; local installer waits for quit, swaps bundles, relaunches and attempts rollback on failure. Preserve user data, avoid administrator privileges, warn on older-version compatibility and macOS permission reapproval. External Finder DMGs are not silently installed; select a verified DMG in the updater. Add metadata regression tests; real installation and rollback tests pending. Stable unchanged.
 

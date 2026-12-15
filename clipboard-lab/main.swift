@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.8"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.12"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -535,6 +535,102 @@ struct PasteQueueState: Codable {
     var pending: [UUID]
     var saved: [SavedPasteQueue]
 }
+struct OCPTheme {
+    let canvas: Color
+    let surface: Color
+    let accent: Color
+    static let names = ["System","Light","Dark","AMOLED","Graphite","Ocean","Forest","Lavender","Rose","Amber","UE Violet","Midnight","Tropical","Cyber","Cherry","Mocha","Sand","Ivory","Glacier","Sage"]
+    static let lightNames = ["Light","Sand","Ivory","Glacier","Sage"]
+    static func color(_ h: UInt32) -> Color {
+        Color(red: Double((h >> 16) & 255)/255, green: Double((h >> 8) & 255)/255, blue: Double(h & 255)/255)
+    }
+    static func palette(_ name: String, light: Bool = false) -> OCPTheme {
+        let key = name == "System" ? (light ? "Light" : "Dark") : name
+        let v: (UInt32, UInt32, UInt32)
+        switch key {
+        case "Light": v = (0xF3F5F8, 0xFFFFFF, 0x6254BD)
+        case "Dark": v = (0x15171E, 0x242833, 0xBA9CFF)
+        case "AMOLED": v = (0x000000, 0x101115, 0xB8AEFF)
+        case "Graphite": v = (0x1C2024, 0x30363D, 0xBAC7D7)
+        case "Ocean": v = (0x102735, 0x163B4C, 0x62DDEB)
+        case "Forest": v = (0x142820, 0x213B2B, 0x8BD9A6)
+        case "Lavender": v = (0x26213A, 0x3B3156, 0xD4BCFF)
+        case "Rose": v = (0x311E2C, 0x4C2D40, 0xFF9FCD)
+        case "Amber": v = (0x2D241B, 0x493829, 0xFFCA79)
+        case "UE Violet": v = (0x211638, 0x39235C, 0xC39AFF)
+        case "Midnight": v = (0x10192F, 0x1C2C49, 0x83B3FF)
+        case "Tropical": v = (0x132F30, 0x22504B, 0x6EE7C1)
+        case "Cyber": v = (0x19192A, 0x30234A, 0xFA91E8)
+        case "Cherry": v = (0x351923, 0x502631, 0xFF9399)
+        case "Mocha": v = (0x2F2521, 0x4A3930, 0xE9B99D)
+        case "Sand": v = (0xF4EADF, 0xFFF9EF, 0x93603B)
+        case "Ivory": v = (0xF6F3E9, 0xFFFCF5, 0x7D6943)
+        case "Glacier": v = (0xE9F3F8, 0xFAFDFF, 0x216C91)
+        case "Sage": v = (0xE6EFE6, 0xF6FCF4, 0x42764F)
+        default: v = (0x15171E, 0x242833, 0xBA9CFF)
+        }
+        return OCPTheme(canvas: color(v.0), surface: color(v.1), accent: color(v.2))
+    }
+    static func scheme(_ name: String) -> ColorScheme? {
+        name == "System" ? nil : (lightNames.contains(name) ? .light : .dark)
+    }
+}
+struct OCPSoftButton: ButtonStyle {
+    let accent: Color
+    let surface: Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.padding(5)
+            .foregroundStyle(enabled ? accent : Color.secondary)
+            .background(configuration.isPressed ? accent.opacity(0.22) : surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 11))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
+            .opacity(enabled ? 1 : 0.48)
+    }
+}
+struct OCPToolbarButton: ButtonStyle {
+    let accent: Color
+    let surface: Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 7)
+            .frame(height: 40)
+            .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            .background(configuration.isPressed ? accent.opacity(0.28) : surface, in: RoundedRectangle(cornerRadius: 8))
+            .opacity(enabled ? 1 : 0.58)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+struct OCPThemeGrid: View {
+    @ObservedObject var store: Store
+    @Environment(\.colorScheme) private var systemScheme
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
+            ForEach(OCPTheme.names, id: \.self) { name in
+                let p = OCPTheme.palette(name, light: systemScheme == .light)
+                Button {
+                    store.theme = name
+                    store.accentName = "Theme"
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 5) {
+                            Circle().fill(p.canvas).frame(width: 18, height: 18)
+                            Circle().fill(p.surface).frame(width: 18, height: 18)
+                            Circle().fill(p.accent).frame(width: 18, height: 18)
+                            Spacer(minLength: 0)
+                            if store.theme == name { Image(systemName: "checkmark.circle.fill").foregroundStyle(p.accent) }
+                        }
+                        Text(store.tr(name)).font(.caption.weight(.medium))
+                            .foregroundStyle(OCPTheme.lightNames.contains(name) || (name == "System" && systemScheme == .light) ? Color.black : Color.white)
+                            .lineLimit(1)
+                    }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
+            }
+        }
+    }
+}
 final class Store: ObservableObject {
     @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); if !soundEnabled { activeSounds.values.forEach { $0.stop() }; activeSounds.removeAll() }; controller?.configurePasteMonitor() } }
     @Published var soundTheme = UserDefaults.standard.string(forKey:"soundTheme") ?? "Minimal" { didSet { defaults.set(soundTheme,forKey:"soundTheme") } }
@@ -1028,7 +1124,7 @@ final class Store: ObservableObject {
         case "Orange": return .orange
         default: break
         }
-        switch theme { case "Ocean": return .cyan; case "Forest": return .green; case "Rose": return .pink; case "Amber": return .orange; case "Graphite": return .gray; default: return Color(red: 0.737, green: 0.486, blue: 1) }
+        return OCPTheme.palette(theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua).accent
     }
     private(set) var historyRevision: UInt64 = 0
     @Published var clips: [Clip] = [] { didSet { historyRevision &+= 1 } }
@@ -1798,7 +1894,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         let hidden = Self.startsHidden(arguments: ProcessInfo.processInfo.arguments, loginEvent: loginEvent, hasLaunchEvent: event != nil, loginEnabled: SMAppService.mainApp.status == .enabled)
         NSApp.setActivationPolicy(ProcessInfo.processInfo.arguments.contains("--temporary") ? .regular : .accessory); store.controller = self
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.isMovableByWindowBackground = true
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
         window.collectionBehavior = Self.clipboardSpaceBehavior
         if !hidden { ensureHistoryView() }
@@ -2084,6 +2181,41 @@ private final class VisibleHistoryCache {
         let next=compute(); key=k; value=next; return next
     }
 }
+struct OCPAdaptiveToolbar: Layout {
+    static let spacing: CGFloat = 6
+    static let cellHeight: CGFloat = 40
+    static let minimumCellWidth: CGFloat = 92
+    static func columns(_ available: CGFloat) -> Int {
+        available >= 7 * minimumCellWidth + 6 * spacing ? 7 : 4
+    }
+    static func cellWidth(_ available: CGFloat) -> CGFloat {
+        let count = columns(available)
+        return max(1, min(112, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count))))
+    }
+    static func height(_ available: CGFloat, count: Int = 7) -> CGFloat {
+        let c = columns(available)
+        let rows = (count + c - 1) / c
+        return CGFloat(rows) * cellHeight + CGFloat(max(0, rows - 1)) * spacing
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 496
+        return CGSize(width: width, height: Self.height(width, count: subviews.count))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let c = Self.columns(bounds.width)
+        let width = Self.cellWidth(bounds.width)
+        for (offset, subview) in subviews.enumerated() {
+            let row = offset / c
+            let column = offset % c
+            let count = min(c, subviews.count - row * c)
+            let rowWidth = CGFloat(count) * width + CGFloat(count - 1) * Self.spacing
+            let x = bounds.minX + (bounds.width - rowWidth) / 2 + CGFloat(column) * (width + Self.spacing)
+            let y = bounds.minY + CGFloat(row) * (Self.cellHeight + Self.spacing)
+            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: width, height: Self.cellHeight))
+        }
+    }
+}
 struct MainView: View {
     @ClipboardViewState private var visibleCache=VisibleHistoryCache()
     @ObservedObject var store: Store
@@ -2181,63 +2313,74 @@ struct MainView: View {
         bulkItems=results;bulkDelete=true
     }
     var accent: Color { store.themeAccent }
-    var scheme: ColorScheme? { if ["Dark","AMOLED","Graphite","Ocean","Forest","Lavender","Rose","Amber"].contains(store.theme) { return .dark }; if store.theme == "Light" { return .light }; return nil }
+    var scheme: ColorScheme? { OCPTheme.scheme(store.theme) }
     var isLight: Bool { (scheme ?? systemScheme) == .light }
-    var backgroundColor: Color { if isLight { return Color(red: 0.94, green: 0.96, blue: 0.99) }; if store.theme == "AMOLED" { return .black }; return Color(red: 0.031, green: 0.055, blue: 0.082) }
-    var panelColor: Color { if isLight { return .white }; if store.theme == "AMOLED" { return Color(white: 0.035) }; return Color(red: 0.063, green: 0.098, blue: 0.137) }
+    var palette: OCPTheme { OCPTheme.palette(store.theme, light: isLight) }
+    var backgroundColor: Color { palette.canvas }
+    var panelColor: Color { palette.surface }
     func nav(_ key: String, _ symbol: String, _ count: Int) -> some View {
         Button { tab = key } label: {
             HStack(spacing: 5) { Image(systemName: symbol); Text(store.tr(key)).lineLimit(1); Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(tab == key ? accent.opacity(0.20) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(tab == key ? accent.opacity(0.20) : panelColor.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
                 .foregroundStyle(tab == key ? accent : Color.primary)
         }.buttonStyle(.plain).help(store.tr(key))
     }
-    func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
+    // Equal cells, independent of translated text length.
+    func action(_ icon: String, _ title: String, short: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(accent).frame(width: 17, height: 17)
+                Text(short).font(.system(size: 11, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }.buttonStyle(OCPToolbarButton(accent: accent, surface: panelColor))
+            .help(title).accessibilityLabel(title)
+    }
     var body: some View {
         let visible=results
         let activeSelection = selected
         let active = activeSelection.first
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "clipboard.fill").font(.system(size: 22)).foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 2) { Text("Open Clipboard").font(.system(size: 17, weight: .semibold)); Text(BuildInfo.label).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary) }
+                Image(systemName: "clipboard.fill").font(.system(size: 22, weight: .semibold)).foregroundStyle(accent).frame(width: 42, height: 42).background(panelColor, in: RoundedRectangle(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 2) { Text("Open Clipboard").font(.system(size: 19, weight: .bold)); Text(BuildInfo.label).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary) }
                 Spacer()
-                Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(.borderless).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
-                Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Notes"))
-                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
-            }.padding(15)
-            Divider()
-            HStack(spacing: 4) {
-                action("doc.on.doc", store.tr("Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
-                action("clipboard", store.tr("Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
-                action("eye", store.tr("Preview")) { preview = current }.disabled(active == nil)
-                action("star", store.tr("Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
-                action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
-                action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
-                action("macwindow", store.tr("Open floating window")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
-            }.padding(.horizontal, 12)
-            Divider()
+                Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
+                Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
+                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
+            }.padding(.horizontal, 15).padding(.top, 30).padding(.bottom, 10)
+            OCPAdaptiveToolbar {
+                    action("doc.on.doc", store.tr("Copy"), short: store.local("Sao chép","Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
+                    action("clipboard", store.tr("Paste"), short: store.local("Dán","Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
+                    action("eye", store.tr("Preview"), short: store.local("Xem trước","Preview")) { preview = current }.disabled(active == nil)
+                    action("star", store.tr("Favorite"), short: store.local("Yêu thích","Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
+                    action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue"), short: store.local("Hàng đợi","Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
+                    action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note"), short: active?.isPinned == true ? store.local("Bỏ ghim","Unpin") : store.local("Ghim","Pin")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
+                    action("macwindow", store.tr("Open floating window"), short: store.local("Cửa sổ nổi","Float")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
+            }.padding(.horizontal, 12).padding(.bottom, 4)
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
             if tab == "Queue" { PasteQueueView(store:store) } else {
-            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().frame(width: 125) }.padding(8).background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 9)).padding(14)
+            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu).frame(width: 125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
             HStack(spacing: 8) {
-                Picker("", selection: $sortOrder) { ForEach(["Newest","Oldest","A–Z"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
-                Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden()
-                Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
-            }.padding(.horizontal, 14).padding(.bottom, 8)
+                Picker("", selection: $sortOrder) { ForEach(["Newest","Oldest","A–Z"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu)
+                Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden().pickerStyle(.menu)
+                Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu)
+            }.padding(8).background(panelColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 14).padding(.bottom, 8)
             if activeSelection.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(activeSelection.count) mục" : "\(activeSelection.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List(visible) { c in
-                ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowBackground(selection.contains(c.id) ? accent.opacity(0.23) : Color.clear).contextMenu {
+                ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowSeparator(.hidden).listRowBackground(RoundedRectangle(cornerRadius: 12).fill(selection.contains(c.id) ? accent.opacity(0.22) : panelColor.opacity(0.68)).padding(.vertical, 3)).contextMenu {
                     Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.local("Đổi tên gợi nhớ","Rename clipping")) { renameID = c.id; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
             }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
-            Divider()
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
-        }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
+        }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
         .background(Button("") { if !searchFocused { explicitlyDeselected=false;selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
 
@@ -3134,7 +3277,7 @@ struct SettingsView: View {
             ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames, id: \.0) { locale in Text(locale.1).tag(locale.0) } }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: loginBinding).onAppear(perform: refreshLoginStatus).onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLoginStatus() }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
-                Picker(store.tr("Theme"),selection:$store.theme){ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"],id:\.self){Text(store.tr($0)).tag($0)}}
+                OCPThemeGrid(store: store)
                 Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
                 SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
                 Divider()
@@ -3301,6 +3444,8 @@ func runStorageSelfTest() throws {
     let testKey = Data(repeating: 0, count: 32)
     let testPacket = Data([79,67,80,49,0,0,0,0,0,0,0,0,0,0,0,0,150,167,41,61,35,96,75,110,100,78,173,211,90,243,242,24,182,107,31,91,253,244,158,143,1,177,68,33,137,67,192,71])
     let testPlain = try PortableSync.open(testPacket, key:testKey)
+    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(679) == 4 && OCPAdaptiveToolbar.columns(680) == 7 && OCPAdaptiveToolbar.columns(700) == 7, "adaptive toolbar column breakpoints")
+    try verify(OCPAdaptiveToolbar.cellWidth(396) == 94 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 86 && OCPAdaptiveToolbar.height(680) == 40, "adaptive toolbar equal widths and row heights")
     try verify(String(data:testPlain, encoding:.utf16LittleEndian) == "Xin chào", "portable AES known answer")
     let encoded = try PortableSync.encode(["Xin chào","hello"])
     let decoded = try PortableSync.decode(PortableSync.open(PortableSync.seal(encoded,key:testKey),key:testKey))
