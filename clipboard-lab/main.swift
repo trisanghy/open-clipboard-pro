@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.20"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.21"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -3461,23 +3461,95 @@ struct OCPPermissionSettings: View {
         .onAppear { store.controller?.refreshPasteAccess() }
     }
 }
+// Avoid Form's label-column alignment for full-width cards in a narrow sheet.
+struct OCPGeneralSettings: View {
+    @ObservedObject var store: Store
+    @Binding var login: Bool
+    var body: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 12) {
+                OCPPermissionSettings(store: store, detailed: true)
+                Divider()
+                HStack {
+                    Text(store.tr("Language"))
+                    Spacer(minLength: 8)
+                    Picker("", selection: $store.language) {
+                        ForEach(Store.localeNames.map{$0.0},id:\.self) { code in
+                            Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)
+                        }
+                    }.labelsHidden().frame(maxWidth: 200)
+                }
+                HStack {
+                    Text(store.tr("History limit"))
+                    Spacer(minLength: 8)
+                    Picker("", selection: $store.limit) {
+                        Text("100").tag(100)
+                        Text("1,000").tag(1000)
+                        Text("5,000").tag(5000)
+                        Text("10,000").tag(10000)
+                        Text(store.tr("Unlimited")).tag(0)
+                    }.labelsHidden().frame(maxWidth: 200)
+                }
+                Divider()
+                Toggle(store.tr("Paste text without formatting"), isOn: $store.plain)
+                Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste)
+                Text(store.singleClickPaste ?
+                     store.local("Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục.","Single or double click: paste directly. Hold Command or Shift to select multiple items.") :
+                     store.local("Bấm một lần: sao chép. Bấm đúp: dán trực tiếp.","Click once to copy. Double-click to paste."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Divider()
+                Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in
+                    do {
+                        if v { try SMAppService.mainApp.register() }
+                        else { try SMAppService.mainApp.unregister() }
+                    } catch { store.status = "Login item: \(error.localizedDescription)" }
+                }
+                Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.","At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Toggle(store.tr("Keep window on top"), isOn: $store.floating)
+                Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon)
+                Text(store.local("Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock.","When hidden, the app keeps running; reopen with the shortcut or Dock icon."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(store.tr("Favorites do not count against the history limit."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(maxWidth:.infinity)
+    }
+}
 struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
     @ClipboardViewState private var login = SMAppService.mainApp.status == .enabled
     @ClipboardViewState private var selectedTab = "General"
+    @ClipboardViewState private var themeExpanded = false
     private let tabs=["General","Appearance","Sounds","Shortcuts","Privacy","Data","Updates"]
     var body: some View { VStack(alignment: .leading, spacing: 12) {
         HStack { Text(store.tr("Settings")).font(.title2.bold()); Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }
-        Picker("",selection:$selectedTab){ForEach(tabs,id:\.self){Text($0=="Updates" ? store.local("Cập nhật","Updates"):store.tr($0)).tag($0)}}.pickerStyle(.segmented).labelsHidden()
+        Picker("",selection:$selectedTab){ForEach(tabs,id:\.self){Text($0=="Updates" ? store.local("Cập nhật","Updates"):store.tr($0)).tag($0)}}.pickerStyle(.segmented).labelsHidden().onChange(of: selectedTab) { _ in themeExpanded = false }
         Group {
           switch selectedTab {
           case "General":
-            ScrollView { Form { OCPPermissionSettings(store: store); Divider(); Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames.map{$0.0},id:\.self){code in Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)} }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
+            OCPGeneralSettings(store:store,login:$login)
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
-                Text(store.tr("Theme")).font(.headline)
-                OCPThemeGrid(store: store)
+                Button {
+                    themeExpanded.toggle()
+                } label: {
+                    HStack(spacing: 10) {
+                        let preview = OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua)
+                        Image(systemName: "paintpalette")
+                        Text(store.tr("Theme")).font(.headline)
+                        Spacer(minLength: 4)
+                        Circle().fill(preview.accent).frame(width: 16, height: 16)
+                        Text(store.tr(store.theme)).font(.subheadline).lineLimit(1)
+                        Image(systemName: themeExpanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if themeExpanded { OCPThemeGrid(store: store) }
                 Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
                 SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
                 Divider()
@@ -3520,9 +3592,6 @@ struct SettingsView: View {
             ShortcutSettings(store: store).padding(16)
           case "Privacy":
             ScrollView { VStack(alignment: .leading, spacing: 10) {
-                OCPPermissionSettings(store: store, detailed: true)
-                Text(store.local("Nếu mục quyền đã bật nhưng trạng thái vẫn thiếu, bỏ đúng mục Open Clipboard Pro cũ rồi thêm lại bản đang cài. Không cần đặt lại quyền của ứng dụng khác.","If a grant is enabled but still unavailable, remove only the old Open Clipboard Pro entry and add the installed app again.")).font(.caption).foregroundStyle(.secondary)
-                Divider()
  Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           case "Updates":
             OCPUpdateView(store:store)
