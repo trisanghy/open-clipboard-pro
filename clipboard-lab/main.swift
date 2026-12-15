@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.8"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.9"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -498,7 +498,92 @@ struct PasteQueueState: Codable {
     var pending: [UUID]
     var saved: [SavedPasteQueue]
 }
+struct OCPTheme {
+    let canvas: Color
+    let surface: Color
+    let accent: Color
+    static let names = ["System","Light","Dark","AMOLED","Graphite","Ocean","Forest","Lavender","Rose","Amber","UE Violet","Midnight","Tropical","Cyber","Cherry","Mocha","Sand","Ivory","Glacier","Sage"]
+    static let lightNames = ["Light","Sand","Ivory","Glacier","Sage"]
+    static func color(_ h: UInt32) -> Color {
+        Color(red: Double((h >> 16) & 255)/255, green: Double((h >> 8) & 255)/255, blue: Double(h & 255)/255)
+    }
+    static func palette(_ name: String, light: Bool = false) -> OCPTheme {
+        let key = name == "System" ? (light ? "Light" : "Dark") : name
+        let v: (UInt32, UInt32, UInt32)
+        switch key {
+        case "Light": v = (0xF3F5F8, 0xFFFFFF, 0x6254BD)
+        case "Dark": v = (0x15171E, 0x242833, 0xBA9CFF)
+        case "AMOLED": v = (0x000000, 0x101115, 0xB8AEFF)
+        case "Graphite": v = (0x1C2024, 0x30363D, 0xBAC7D7)
+        case "Ocean": v = (0x102735, 0x163B4C, 0x62DDEB)
+        case "Forest": v = (0x142820, 0x213B2B, 0x8BD9A6)
+        case "Lavender": v = (0x26213A, 0x3B3156, 0xD4BCFF)
+        case "Rose": v = (0x311E2C, 0x4C2D40, 0xFF9FCD)
+        case "Amber": v = (0x2D241B, 0x493829, 0xFFCA79)
+        case "UE Violet": v = (0x211638, 0x39235C, 0xC39AFF)
+        case "Midnight": v = (0x10192F, 0x1C2C49, 0x83B3FF)
+        case "Tropical": v = (0x132F30, 0x22504B, 0x6EE7C1)
+        case "Cyber": v = (0x19192A, 0x30234A, 0xFA91E8)
+        case "Cherry": v = (0x351923, 0x502631, 0xFF9399)
+        case "Mocha": v = (0x2F2521, 0x4A3930, 0xE9B99D)
+        case "Sand": v = (0xF4EADF, 0xFFF9EF, 0x93603B)
+        case "Ivory": v = (0xF6F3E9, 0xFFFCF5, 0x7D6943)
+        case "Glacier": v = (0xE9F3F8, 0xFAFDFF, 0x216C91)
+        case "Sage": v = (0xE6EFE6, 0xF6FCF4, 0x42764F)
+        default: v = (0x15171E, 0x242833, 0xBA9CFF)
+        }
+        return OCPTheme(canvas: color(v.0), surface: color(v.1), accent: color(v.2))
+    }
+    static func scheme(_ name: String) -> ColorScheme? {
+        name == "System" ? nil : (lightNames.contains(name) ? .light : .dark)
+    }
+}
+struct OCPSoftButton: ButtonStyle {
+    let accent: Color
+    let surface: Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.padding(5)
+            .foregroundStyle(enabled ? accent : Color.secondary)
+            .background(configuration.isPressed ? accent.opacity(0.22) : surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 11))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
+            .opacity(enabled ? 1 : 0.48)
+    }
+}
+struct OCPThemeGrid: View {
+    @ObservedObject var store: Store
+    @Environment(\.colorScheme) private var systemScheme
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
+            ForEach(OCPTheme.names, id: \.self) { name in
+                let p = OCPTheme.palette(name, light: systemScheme == .light)
+                Button {
+                    store.theme = name
+                    store.accentName = "Theme"
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 5) {
+                            Circle().fill(p.canvas).frame(width: 18, height: 18)
+                            Circle().fill(p.surface).frame(width: 18, height: 18)
+                            Circle().fill(p.accent).frame(width: 18, height: 18)
+                            Spacer(minLength: 0)
+                            if store.theme == name { Image(systemName: "checkmark.circle.fill").foregroundStyle(p.accent) }
+                        }
+                        Text(store.tr(name)).font(.caption.weight(.medium))
+                            .foregroundStyle(OCPTheme.lightNames.contains(name) || (name == "System" && systemScheme == .light) ? Color.black : Color.white)
+                            .lineLimit(1)
+                    }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
+            }
+        }
+    }
+}
 final class Store: ObservableObject {
+    @Published var automaticUpdates = UserDefaults.standard.object(forKey:"automaticUpdates") as? Bool ?? true { didSet { defaults.set(automaticUpdates,forKey:"automaticUpdates") } }
+    @Published var updateInProgress = false
+    @Published var autoUpdateStatus = ""
     @Published var soundEnabled = UserDefaults.standard.object(forKey:"soundEnabled") as? Bool ?? true { didSet { defaults.set(soundEnabled,forKey:"soundEnabled"); if !soundEnabled { activeSounds.values.forEach { $0.stop() }; activeSounds.removeAll() }; controller?.configurePasteMonitor() } }
     @Published var soundTheme = UserDefaults.standard.string(forKey:"soundTheme") ?? "Minimal" { didSet { defaults.set(soundTheme,forKey:"soundTheme") } }
     @Published var soundVolume = UserDefaults.standard.object(forKey:"soundVolume") as? Double ?? 0.35 { didSet { defaults.set(soundVolume,forKey:"soundVolume") } }
@@ -991,7 +1076,7 @@ final class Store: ObservableObject {
         case "Orange": return .orange
         default: break
         }
-        switch theme { case "Ocean": return .cyan; case "Forest": return .green; case "Rose": return .pink; case "Amber": return .orange; case "Graphite": return .gray; default: return Color(red: 0.737, green: 0.486, blue: 1) }
+        return OCPTheme.palette(theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua).accent
     }
     private(set) var historyRevision: UInt64 = 0
     @Published var clips: [Clip] = [] { didSet { historyRevision &+= 1 } }
@@ -1586,6 +1671,28 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }()
     var window: NSWindow!
     private var settingsWindow: NSWindow?
+    private var updateTimer: Timer?
+    private var lastAutomaticCheck = Date.distantPast
+    private var canAutoUpdate: Bool {
+        store.automaticUpdates && !window.isVisible && settingsWindow?.isVisible != true && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
+    }
+    private func checkAutomaticUpdate() {
+        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 21600 else { return }
+        lastAutomaticCheck = Date(); store.updateInProgress = true
+        Task { @MainActor in
+            defer { self.store.updateInProgress = false }
+            do {
+                guard let choice = try await OCPUpdater.latestStable(), let destination = OCPUpdater.installDestination() else { return }
+                guard self.canAutoUpdate else { self.lastAutomaticCheck = .distantPast; return }
+                self.store.autoUpdateStatus = self.store.local("Đang chuẩn bị bản cập nhật…","Preparing update…")
+                let stage = try await Task.detached(priority: .utility) { try await OCPUpdater.prepare(choice, local: nil, destination: destination, requirePersistentIdentity: true) }.value
+                guard self.canAutoUpdate else { try? FileManager.default.removeItem(at: stage); self.lastAutomaticCheck = .distantPast; return }
+                self.store.flush(); self.store.flushNotes(); self.store.saveQueues()
+                try OCPUpdater.handoff(stage, destination: destination)
+                NSApp.terminate(nil)
+            } catch { self.store.autoUpdateStatus = error.localizedDescription }
+        }
+    }
     private var releaseHistoryView: DispatchWorkItem?
     private func ensureHistoryView() {
         releaseHistoryView?.cancel(); releaseHistoryView = nil
@@ -1719,7 +1826,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         let hidden = Self.startsHidden(arguments: ProcessInfo.processInfo.arguments, loginEvent: loginEvent, hasLaunchEvent: event != nil, loginEnabled: SMAppService.mainApp.status == .enabled)
         NSApp.setActivationPolicy(ProcessInfo.processInfo.arguments.contains("--temporary") ? .regular : .accessory); store.controller = self
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.isMovableByWindowBackground = true
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
         window.collectionBehavior = Self.clipboardSpaceBehavior
         if !hidden { ensureHistoryView() }
@@ -1730,6 +1838,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let button = statusItem.button { button.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Open Clipboard Pro"); button.image?.isTemplate = true; button.target = self; button.action = #selector(statusClick); button.sendAction(on: [.leftMouseUp, .rightMouseUp]); button.toolTip = "Open Clipboard Pro" }
         updateMenuBarVisibility()
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); store.startLive(); store.startStorageUsage()
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true" && !ProcessInfo.processInfo.arguments.contains("--temporary") {
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkAutomaticUpdate() }
+        }
         if !hidden {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
         }
@@ -2031,33 +2143,33 @@ struct MainView: View {
         bulkItems=results;bulkDelete=true
     }
     var accent: Color { store.themeAccent }
-    var scheme: ColorScheme? { if ["Dark","AMOLED","Graphite","Ocean","Forest","Lavender","Rose","Amber"].contains(store.theme) { return .dark }; if store.theme == "Light" { return .light }; return nil }
+    var scheme: ColorScheme? { OCPTheme.scheme(store.theme) }
     var isLight: Bool { (scheme ?? systemScheme) == .light }
-    var backgroundColor: Color { if isLight { return Color(red: 0.94, green: 0.96, blue: 0.99) }; if store.theme == "AMOLED" { return .black }; return Color(red: 0.031, green: 0.055, blue: 0.082) }
-    var panelColor: Color { if isLight { return .white }; if store.theme == "AMOLED" { return Color(white: 0.035) }; return Color(red: 0.063, green: 0.098, blue: 0.137) }
+    var palette: OCPTheme { OCPTheme.palette(store.theme, light: isLight) }
+    var backgroundColor: Color { palette.canvas }
+    var panelColor: Color { palette.surface }
     func nav(_ key: String, _ symbol: String, _ count: Int) -> some View {
         Button { tab = key } label: {
             HStack(spacing: 5) { Image(systemName: symbol); Text(store.tr(key)).lineLimit(1); Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(tab == key ? accent.opacity(0.20) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(tab == key ? accent.opacity(0.20) : panelColor.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
                 .foregroundStyle(tab == key ? accent : Color.primary)
         }.buttonStyle(.plain).help(store.tr(key))
     }
-    func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(.borderless).help(title).accessibilityLabel(title) }
+    func action(_ icon: String, _ title: String, _ run: @escaping () -> Void) -> some View { Button(action: run) { VStack(spacing: 5) { Image(systemName: icon).font(.system(size: 17, weight: .medium)); Text(title).font(.system(size: 10)) }.frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4).contentShape(Rectangle()) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(title).accessibilityLabel(title) }
     var body: some View {
         let visible=results
         let active=selected.first
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "clipboard.fill").font(.system(size: 22)).foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 2) { Text("Open Clipboard").font(.system(size: 17, weight: .semibold)); Text(BuildInfo.label).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary) }
+                Image(systemName: "clipboard.fill").font(.system(size: 22, weight: .semibold)).foregroundStyle(accent).frame(width: 42, height: 42).background(panelColor, in: RoundedRectangle(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 2) { Text("Open Clipboard").font(.system(size: 19, weight: .bold)); Text(BuildInfo.label).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary) }
                 Spacer()
-                Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(.borderless).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
-                Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Notes"))
-                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(.borderless).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
-            }.padding(15)
-            Divider()
+                Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
+                Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
+                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
+            }.padding(.horizontal, 15).padding(.top, 30).padding(.bottom, 10)
             HStack(spacing: 4) {
                 action("doc.on.doc", store.tr("Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
                 action("clipboard", store.tr("Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
@@ -2066,27 +2178,25 @@ struct MainView: View {
                 action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
                 action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
                 action("macwindow", store.tr("Open floating window")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
-            }.padding(.horizontal, 12)
-            Divider()
+            }.padding(.horizontal, 12).padding(.bottom, 4)
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
             if tab == "Queue" { PasteQueueView(store:store) } else {
-            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().frame(width: 125) }.padding(8).background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 9)).padding(14)
+            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu).frame(width: 125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
             HStack(spacing: 8) {
-                Picker("", selection: $sortOrder) { ForEach(["Newest","Oldest","A–Z"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
-                Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden()
-                Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden()
-            }.padding(.horizontal, 14).padding(.bottom, 8)
+                Picker("", selection: $sortOrder) { ForEach(["Newest","Oldest","A–Z"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu)
+                Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden().pickerStyle(.menu)
+                Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu)
+            }.padding(8).background(panelColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 14).padding(.bottom, 8)
             if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List { ForEach(visible) { c in
-                ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowBackground(selection.contains(c.id) ? accent.opacity(0.23) : Color.clear).contextMenu {
+                ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowSeparator(.hidden).listRowBackground(RoundedRectangle(cornerRadius: 12).fill(selection.contains(c.id) ? accent.opacity(0.22) : panelColor.opacity(0.68)).padding(.vertical, 3)).contextMenu {
                     Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.local("Đổi tên gợi nhớ","Rename clipping")) { renameID = c.id; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
             } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
-            Divider()
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
-        }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
+        }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped() }.onAppear{store.loadWallpaper()}.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
         .background(Button("") { if !searchFocused { explicitlyDeselected=false;selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
 
@@ -2649,6 +2759,20 @@ enum OCPUpdater {
               let url=URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos/\(asset)") else{return nil}
         return OCPUpdateChoice(id:revision,label:"v\(p.version) • Preview \(p.build) • \(p.source_sha.prefix(7))",version:p.version,build:String(p.build),commit:String(p.source_sha.prefix(7)),digest:p.sha256,url:url)
     }
+    static func isNewer(_ candidate: String, than installed: String) -> Bool {
+        func parts(_ value: String) -> [Int]? {
+            let fields = value.split(separator: ".", omittingEmptySubsequences: false)
+            let numbers = fields.compactMap { Int($0) }
+            return fields.count == 3 && numbers.count == 3 && numbers.allSatisfy { $0 >= 0 } ? numbers : nil
+        }
+        guard let a = parts(candidate), let b = parts(installed) else { return false }
+        return b.lexicographicallyPrecedes(a)
+    }
+    static func latestStable() async throws -> OCPUpdateChoice? {
+        let release = try await json(URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!, as: Release.self)
+        guard !release.prerelease, !release.draft, let choice = releaseChoice(release), release.tag_name == "v" + choice.version, isNewer(choice.version, than: BuildInfo.version) else { return nil }
+        return choice
+    }
     static func catalog() async -> ([OCPUpdateChoice],[String]) {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
         do {
@@ -2775,6 +2899,12 @@ if [[ "$mode" == prepare ]]; then
   [[ -z "$commit" || "$("$plist" -c 'Print :OpenClipboardCommit' "$info")" == "$commit" ]]
   /usr/bin/ditto "$app" "$stage/new.app"
   check_app "$stage/new.app"
+  if [[ "${OCP_REQUIRE_PERSISTENT_IDENTITY:-0}" == 1 ]]; then
+    current_info=$(/usr/bin/codesign -dv --verbose=4 "$dest" 2>&1)
+    if printf '%s\n' "$current_info" | grep -q '^Signature=adhoc$'; then
+      echo "Automatic update skipped: establish persistent signing identity first." >&2; exit 1
+    fi
+  fi
   ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
   /usr/bin/hdiutil detach "$stage/mount"
   mounted=0
@@ -2825,7 +2955,7 @@ for ((i=0;i<30;i++)); do
 done
 exit 1
 """#
-    static func prepare(_ choice:OCPUpdateChoice, local:URL?, destination:URL) async throws -> URL {
+    static func prepare(_ choice:OCPUpdateChoice, local:URL?, destination:URL, requirePersistentIdentity:Bool = false) async throws -> URL {
         let fm=FileManager.default
         let stage=destination.deletingLastPathComponent().appendingPathComponent(".ocp-update-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:stage,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -2844,6 +2974,11 @@ exit 1
             let handle=try FileHandle(forWritingTo:log);defer{try? handle.close()}
             let process=Process();process.executableURL=URL(fileURLWithPath:"/bin/bash")
             process.arguments=[stage.appendingPathComponent("install.sh").path,"prepare",stage.path,destination.path,String(ProcessInfo.processInfo.processIdentifier),dmg.path,choice.digest,choice.version,choice.build,choice.commit]
+            if requirePersistentIdentity {
+                var env = ProcessInfo.processInfo.environment
+                env["OCP_REQUIRE_PERSISTENT_IDENTITY"] = "1"
+                process.environment = env
+            }
             process.standardOutput=handle;process.standardError=handle
             try process.run();process.waitUntilExit()
             guard process.terminationStatus==0 else{
@@ -2889,10 +3024,12 @@ struct OCPUpdateView: View {
         }
     }
     private func update(){
+        guard !store.updateInProgress else { return }
         guard let c=choice,let destination=OCPUpdater.installDestination() else{
             notice=store.local("Hãy chạy ứng dụng từ Applications hoặc ~/Applications, chỉ giữ một bản cài có quyền ghi.","Run the app from Applications or ~/Applications, with one writable installation.");return
         }
         let local=localDMG
+        store.updateInProgress=true
         busy=true;notice=store.local("Đang tải, kiểm tra SHA-256 và mở DMG…","Downloading, verifying SHA-256 and mounting DMG…")
         Task { @MainActor in
             do {
@@ -2901,7 +3038,7 @@ struct OCPUpdateView: View {
                 store.queuePasteMode=false;store.flush();store.flushNotes();store.saveQueues()
                 try OCPUpdater.handoff(stage,destination:destination)
                 NSApp.terminate(nil)
-            } catch {notice=error.localizedDescription;busy=false}
+            } catch {notice=error.localizedDescription;busy=false;store.updateInProgress=false}
         }
     }
     var body:some View {
@@ -2909,7 +3046,10 @@ struct OCPUpdateView: View {
             VStack(alignment:.leading,spacing:14){
                 Label(store.local("Cập nhật ứng dụng","App updates"),systemImage:"arrow.triangle.2.circlepath").font(.title2.bold())
                 Text(store.local("Đang sử dụng: ","Installed: ")+BuildInfo.label).font(.system(.caption,design:.monospaced))
-                Button(store.local("Kiểm tra phiên bản","Check for versions")){check()}.disabled(busy)
+                Toggle(store.local("Tự động cập nhật bản ổn định mới nhất","Automatically install latest stable release"),isOn:$store.automaticUpdates)
+                Text(store.local("Chỉ cập nhật khi ứng dụng đang ẩn, không có ghi chú đang mở, và chữ ký cũ có thể được giữ nguyên.","Updates only while hidden, with no open notes and a preservable signing identity.")).font(.caption).foregroundStyle(.secondary)
+                if !store.autoUpdateStatus.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                Button(store.local("Kiểm tra phiên bản","Check for versions")){check()}.disabled(busy || store.updateInProgress)
                 if !choices.isEmpty {
                     Picker(store.local("Chọn phiên bản","Choose version"),selection:$selected){
                         ForEach(choices){c in Text(c.label).tag(c.id)}
@@ -2917,7 +3057,7 @@ struct OCPUpdateView: View {
                     if let c=choice{
                         Text("SHA-256: "+c.digest).font(.system(.caption2,design:.monospaced)).textSelection(.enabled)
                         HStack{
-                            Button(store.local("Tải và cập nhật","Download & install")){localDMG=nil;confirm=true}.buttonStyle(.borderedProminent)
+                            Button(store.local("Tải và cập nhật","Download & install")){localDMG=nil;confirm=true}.buttonStyle(.borderedProminent).disabled(store.updateInProgress)
                             Button(store.local("Chọn DMG đã tải…","Choose downloaded DMG…")){
                                 let panel=NSOpenPanel();panel.allowedContentTypes=[UTType(filenameExtension:"dmg") ?? .data];panel.allowsMultipleSelection=false
                                 if panel.runModal() == .OK {localDMG=panel.url;confirm=true}
@@ -2951,7 +3091,8 @@ struct SettingsView: View {
             ScrollView { Form { Picker(store.tr("Language"), selection: $store.language) { ForEach(Store.localeNames.map{$0.0},id:\.self){code in Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)} }; Picker(store.tr("History limit"), selection: $store.limit) { Text("100").tag(100); Text("1,000").tag(1000); Text("5,000").tag(5000); Text("10,000").tag(10000); Text(store.tr("Unlimited")).tag(0) }; Toggle(store.tr("Paste text without formatting"), isOn: $store.plain); Toggle(store.local("Bấm một lần để dán trực tiếp","Single click to paste directly"), isOn: $store.singleClickPaste); Text(store.singleClickPaste ? (store.language == "vi" ? "Bấm một lần hoặc bấm đúp: dán trực tiếp. Giữ Command hoặc Shift để chọn nhiều mục." : "Single or double click: paste directly. Hold Command or Shift to select multiple items.") : (store.language == "vi" ? "Bấm một lần: sao chép. Bấm đúp: dán trực tiếp." : "Click once to copy. Double-click to paste.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in do { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { store.status = "Login item: \(error.localizedDescription)" } }; Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.", "At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut.")).font(.caption).foregroundStyle(.secondary); Toggle(store.tr("Keep window on top"), isOn: $store.floating); Toggle(store.local("Hiện icon trên thanh menu","Show menu bar icon"), isOn:$store.showMenuBarIcon); Text(store.language == "vi" ? "Khi ẩn icon, ứng dụng vẫn chạy; mở lại bằng phím tắt hoặc icon Dock." : "When hidden, the app keeps running; reopen with the shortcut or Dock icon.").font(.caption).foregroundStyle(.secondary); Text(store.tr("Favorites do not count against the history limit.")).font(.caption).foregroundStyle(.secondary) }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
-                Picker(store.tr("Theme"),selection:$store.theme){ForEach(["System","Light","Dark","AMOLED","Ocean","Forest","Lavender","Rose","Amber","Graphite"],id:\.self){Text(store.tr($0)).tag($0)}}
+                Text(store.tr("Theme")).font(.headline)
+                OCPThemeGrid(store: store)
                 Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
                 SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
                 Divider()
@@ -3001,7 +3142,7 @@ struct SettingsView: View {
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-    }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading).tint(store.themeAccent) }
+    }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
 }
 
 // Platform crypto bridge for shared LAN transport. No private key or code is persisted.
@@ -3224,6 +3365,8 @@ func runStorageSelfTest() throws {
     let remaining = try Data(contentsOf: corrupt)
     try verify(remaining == bytes, "corrupt history preserved")
     try verify(OCPUpdater.validHash(String(repeating:"a",count:64)) && !OCPUpdater.validHash(String(repeating:"z",count:64)), "updater checksum validation")
+    precondition(OCPUpdater.isNewer("0.2.10", than: "0.2.9") && !OCPUpdater.isNewer("0.2.9", than: "0.2.9") && !OCPUpdater.isNewer("0.2.8", than: "0.2.9") && !OCPUpdater.isNewer("invalid", than: "0.2.9"))
+    precondition(Set(OCPTheme.names).count == 20 && OCPTheme.scheme("System") == nil && OCPTheme.scheme("Ivory") == .light && OCPTheme.scheme("UE Violet") == .dark)
     let updatePreview=OCPUpdater.Preview(version:"0.2.7",sha256:String(repeating:"a",count:64),source_sha:String(repeating:"b",count:40),build:60)
     let pinned=OCPUpdater.previewChoice(updatePreview,revision:String(repeating:"c",count:40))
     try verify(pinned?.build=="60" && pinned?.url.absoluteString.contains(String(repeating:"c",count:40))==true, "updater immutable preview selection")
