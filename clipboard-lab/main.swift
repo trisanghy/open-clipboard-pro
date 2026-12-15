@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.14"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.15"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1882,7 +1882,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let source=queueTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes) }
         queueTap=nil;queueTapSource=nil;queuePasteKeyHeld=false
         guard store.queuePasteMode else{return}
-        guard AXIsProcessTrusted(),!store.queue.isEmpty else{
+        guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightListenEventAccess(), !store.queue.isEmpty else{
             store.queuePasteMode=false
             store.status=store.local("Cần quyền Trợ năng và hàng đợi có mục.","Accessibility and a nonempty queue are required.")
             return
@@ -1945,7 +1945,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         // Passive shortcut observation while enabled; never retain keys, text or event contents.
-        guard AXIsProcessTrusted() else { store.pasteMonitorNotice = store.local("Cần cấp lại quyền Trợ năng để phát âm phím tắt.", "Grant Accessibility again to hear shortcut sounds."); return }
+        guard AXIsProcessTrusted(), CGPreflightListenEventAccess() else { store.pasteMonitorNotice = store.local("Chưa có quyền Trợ năng hoặc Giám sát đầu vào thực tế. Kiểm tra quyền trong Cài đặt.", "Accessibility or Input Monitoring is not currently authorized. Check permissions in Settings."); return }
         pasteMonitor = NSEvent.addGlobalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard let self = self, !event.isARepeat else { return }
             if Self.isSelectAll(event) { self.store.playCue(.selectAll); return }
@@ -1966,13 +1966,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return front?.processIdentifier==ProcessInfo.processInfo.processIdentifier ? previous : front
     }
     func directPaste(completion: ((Bool)->Void)? = nil) {
-        guard AXIsProcessTrusted() else { let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary; _ = AXIsProcessTrustedWithOptions(opts); store.status = "Copied. Enable Accessibility for direct paste, or press ⌘V manually."; store.playCue(.copy); completion?(false); return }
+        guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
+            store.status = store.local("Đã sao chép. Chưa có quyền dán thực tế; nhấn ⌘V hoặc kiểm tra quyền trong Cài đặt → Riêng tư.", "Copied. Paste access unavailable; press ⌘V or check Settings → Privacy.")
+            store.playCue(.copy); completion?(false); return
+        }
         let own = ProcessInfo.processInfo.processIdentifier; let target = pasteDestination()
         guard let target = target, target.processIdentifier != own, !target.isTerminated else { store.status = "Copied. Select a destination and press ⌘V."; store.playCue(.copy); completion?(false); return }
         let expectedClipboard = NSPasteboard.general.changeCount
         hideHistoryWindow(); target.activate(options: [.activateIgnoringOtherApps])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-            guard NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; self?.store.playCue(.copy); completion?(false); return }
+            guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), NSPasteboard.general.changeCount == expectedClipboard, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { self?.store.status = "Copied. Destination did not activate."; self?.store.playCue(.copy); completion?(false); return }
             let source = CGEventSource(stateID: .hidSystemState); let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true); let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false); guard let down = down, let up = up else { self?.store.playCue(.copy); completion?(false); return }; self?.ignoreManualPasteUntil = ProcessInfo.processInfo.systemUptime + 0.45; down.flags = .maskCommand; up.flags = .maskCommand; down.setIntegerValueField(.eventSourceUserData,value:Self.syntheticPasteMarker); up.setIntegerValueField(.eventSourceUserData,value:Self.syntheticPasteMarker); down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap); self?.store.status = "Paste sent"; self?.store.playCue(.direct); completion?(true)
         }
     }
@@ -2067,14 +2070,14 @@ private final class VisibleHistoryCache {
 // buttons the same size, including the centered second row.
 struct OCPAdaptiveToolbar: Layout {
     static let spacing: CGFloat = 5
-    static let cellHeight: CGFloat = 64
-    static let minimumCellWidth: CGFloat = 62
+    static let cellHeight: CGFloat = 30
+    static let minimumCellWidth: CGFloat = 86
     static func columns(_ available: CGFloat) -> Int {
         available >= 7 * minimumCellWidth + 6 * spacing ? 7 : 4
     }
     static func cellWidth(_ available: CGFloat) -> CGFloat {
         let count = columns(available)
-        return max(1, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count)))
+        return max(1, min(112, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count))))
     }
     static func height(_ available: CGFloat, count: Int = 7) -> CGFloat {
         let c = columns(available)
@@ -2203,14 +2206,13 @@ struct MainView: View {
     // Equal cells, independent of translated text length.
     func action(_ icon: String, _ title: String, short: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 18, weight: .medium))
-                    .frame(width: 24, height: 22)
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 13, weight: .medium))
+                    .frame(width: 15, height: 15)
                 Text(short).font(.system(size: 10, weight: .medium))
-                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.75)
-                    .frame(maxWidth: .infinity).frame(height: 24, alignment: .center)
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .frame(maxWidth: .infinity).frame(height: 54)
+            .frame(maxWidth: .infinity).frame(height: 20)
             .contentShape(Rectangle())
         }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor))
             .help(title).accessibilityLabel(title)
@@ -2907,9 +2909,12 @@ ocp_preserve_signing() {
       # A distribution-signed replacement may already share the old identity.
       if [[ -z "$identity" ]] && /usr/bin/codesign --verify --strict -R="$prior_dr" "$new" 2>/dev/null; then
         new_dr=$(/usr/bin/codesign -d -r- "$new" 2>&1 | sed -n 's/^designated => //p')
-        if [[ -n "$new_dr" ]] && /usr/bin/codesign --verify --strict -R="$new_dr" "$old" 2>/dev/null; then
-          echo 'OCP_SIGNING_IDENTITY_PRESERVED (compatible existing signature)'
-          return 0
+        if [[ "$new_dr" == "$prior_dr" ]] && /usr/bin/codesign --verify --strict -R="$new_dr" "$old" 2>/dev/null; then
+          info=$(/usr/bin/codesign -dv --verbose=4 "$new" 2>&1) || return 1
+          if printf '%s\n' "$info" | grep -q '^Authority=' && ! printf '%s\n' "$info" | grep -q '^Signature=adhoc$'; then
+            echo 'OCP_SIGNING_IDENTITY_PRESERVED (same designated requirement)'
+            return 0
+          fi
         fi
       fi
       /usr/bin/codesign -d --extract-certificates="$scratch/ocp-prior-cert-" "$old" >/dev/null 2>&1 || return 1
@@ -2942,12 +2947,9 @@ ocp_preserve_signing() {
     elif [[ "$count" -gt 1 ]]; then
       echo 'Multiple valid Apple signing identities. Set OCP_SIGN_IDENTITY to the fingerprint of your preferred certificate. Existing app retained.' >&2
       return 1
-    elif [[ -e "$old" ]]; then
-      echo 'No persistent signing identity found. Existing application retained; refusing another ad-hoc update.' >&2
-      return 1
     else
-      echo 'No persistent signing identity found. Fresh installation uses ad-hoc signing; privacy permissions may need consent again.' >&2
-      return 0
+      echo 'No valid Apple code-signing identity found. Installation stopped; no ad-hoc application will be installed.' >&2
+      return 1
     fi
   fi
   [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo 'OCP_SIGN_IDENTITY must be a 40-character certificate SHA-1.' >&2; return 1; }
@@ -2959,9 +2961,14 @@ ocp_preserve_signing() {
   # OCP is a single executable bundle; no nested executable frameworks.
   /usr/bin/codesign --force --sign "$identity" "$new" || return 1
   /usr/bin/codesign --verify --deep --strict "$new" || return 1
+  info=$(/usr/bin/codesign -dv --verbose=4 "$new" 2>&1) || return 1
+  if printf '%s\n' "$info" | grep -q '^Signature=adhoc$' || ! printf '%s\n' "$info" | grep -q '^Authority='; then
+    echo 'Refusing non-certificate-signed installation.' >&2; return 1
+  fi
   new_dr=$(/usr/bin/codesign -d -r- "$new" 2>&1 | sed -n 's/^designated => //p')
   [[ -n "$new_dr" ]] || return 1
   if [[ -n "$prior_dr" ]]; then
+    [[ "$prior_dr" == "$new_dr" ]] || { echo 'Designated requirement changed; refusing update.' >&2; return 1; }
     /usr/bin/codesign --verify --strict -R="$prior_dr" "$new" || return 1
     /usr/bin/codesign --verify --strict -R="$new_dr" "$old" || return 1
     echo 'OCP_SIGNING_IDENTITY_PRESERVED (mutually compatible designated requirements)'
@@ -3021,10 +3028,14 @@ check_app "$dest"
 check_app "$stage/new.app"
 # Recheck identity at handoff, in case the installation changed during staging.
 old_info=$(/usr/bin/codesign -dv --verbose=4 "$dest" 2>&1)
+new_info=$(/usr/bin/codesign -dv --verbose=4 "$stage/new.app" 2>&1)
+if printf '%s\n' "$new_info" | grep -q '^Signature=adhoc$' || ! printf '%s\n' "$new_info" | grep -q '^Authority='; then
+  echo 'Refusing ad-hoc replacement; previous application retained.' >&2; exit 1
+fi
 if ! printf '%s\n' "$old_info" | grep -q '^Signature=adhoc$'; then
   old_dr=$(/usr/bin/codesign -d -r- "$dest" 2>&1 | sed -n 's/^designated => //p')
   new_dr=$(/usr/bin/codesign -d -r- "$stage/new.app" 2>&1 | sed -n 's/^designated => //p')
-  [[ -n "$old_dr" && -n "$new_dr" ]]
+  [[ -n "$old_dr" && "$old_dr" == "$new_dr" ]]
   /usr/bin/codesign --verify --strict -R="$old_dr" "$stage/new.app"
   /usr/bin/codesign --verify --strict -R="$new_dr" "$dest"
 fi
@@ -3223,7 +3234,28 @@ struct SettingsView: View {
           case "Shortcuts":
             ShortcutSettings(store: store).padding(16)
           case "Privacy":
-            ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+            ScrollView { VStack(alignment: .leading, spacing: 10) {
+                TimelineView(.periodic(from: Date(), by: 2)) { _ in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(store.local("Quyền macOS thực tế","Actual macOS permissions")).font(.headline)
+                        Label(store.local("Trợ năng","Accessibility"), systemImage: AXIsProcessTrusted() ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(AXIsProcessTrusted() ? Color.green : Color.orange)
+                        Label(store.local("Gửi thao tác dán","Post paste events"), systemImage: CGPreflightPostEventAccess() ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(CGPreflightPostEventAccess() ? Color.green : Color.orange)
+                        Label(store.local("Giám sát đầu vào","Input Monitoring"), systemImage: CGPreflightListenEventAccess() ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(CGPreflightListenEventAccess() ? Color.green : Color.orange)
+                    }
+                }
+                HStack {
+                    Button(store.local("Mở Trợ năng","Open Accessibility")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
+                    Button(store.local("Mở Giám sát đầu vào","Open Input Monitoring")) { if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") { NSWorkspace.shared.open(url) } }
+                }
+                Button(store.local("Yêu cầu quyền dán","Request paste access")) {
+                    let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                    _ = AXIsProcessTrustedWithOptions(opts)
+                    if AXIsProcessTrusted() && !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
+                    store.controller?.configurePasteMonitor()
+                }
+                Text(store.local("Nếu mục quyền đã bật nhưng trạng thái vẫn thiếu, bỏ đúng mục Open Clipboard Pro cũ rồi thêm lại bản đang cài. Không cần đặt lại quyền của ứng dụng khác.","If a grant is enabled but still unavailable, remove only the old Open Clipboard Pro entry and add the installed app again.")).font(.caption).foregroundStyle(.secondary)
+                Divider()
+ Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           case "Updates":
             OCPUpdateView(store:store)
           default:
@@ -3474,8 +3506,8 @@ func runStorageSelfTest() throws {
     try verify(!Controller.startsHidden(arguments: ["--temporary"], loginEvent: false, hasLaunchEvent: false, loginEnabled: true), "temporary launch shows window")
     try verify(Controller.startsHidden(arguments: ["--start-hidden"], loginEvent: false, hasLaunchEvent: false, loginEnabled: false), "explicit background launch")
     try verify(Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace) && !Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces), "clipboard follows active Space")
-    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(463) == 4 && OCPAdaptiveToolbar.columns(464) == 7 && OCPAdaptiveToolbar.columns(496) == 7, "adaptive toolbar column breakpoints")
-    try verify(OCPAdaptiveToolbar.cellWidth(396) == 95 && OCPAdaptiveToolbar.cellWidth(496) == 66 && OCPAdaptiveToolbar.height(396) == 133 && OCPAdaptiveToolbar.height(496) == 64, "adaptive toolbar equal widths and row heights")
+    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(631) == 4 && OCPAdaptiveToolbar.columns(632) == 7 && OCPAdaptiveToolbar.columns(700) == 7, "adaptive toolbar column breakpoints")
+    try verify(OCPAdaptiveToolbar.cellWidth(396) == 95 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 65 && OCPAdaptiveToolbar.height(632) == 30, "adaptive toolbar equal widths and row heights")
     try verify(ClipboardSound.themes.count == 50, "50 sound themes")
     var uniqueWaves = Set<Data>()
     for theme in ClipboardSound.themes.indices {

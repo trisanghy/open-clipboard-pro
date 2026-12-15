@@ -59,9 +59,12 @@ ocp_preserve_signing() {
       # A distribution-signed replacement may already share the old identity.
       if [[ -z "$identity" ]] && /usr/bin/codesign --verify --strict -R="$prior_dr" "$new" 2>/dev/null; then
         new_dr=$(/usr/bin/codesign -d -r- "$new" 2>&1 | sed -n 's/^designated => //p')
-        if [[ -n "$new_dr" ]] && /usr/bin/codesign --verify --strict -R="$new_dr" "$old" 2>/dev/null; then
-          echo 'OCP_SIGNING_IDENTITY_PRESERVED (compatible existing signature)'
-          return 0
+        if [[ "$new_dr" == "$prior_dr" ]] && /usr/bin/codesign --verify --strict -R="$new_dr" "$old" 2>/dev/null; then
+          info=$(/usr/bin/codesign -dv --verbose=4 "$new" 2>&1) || return 1
+          if printf '%s\n' "$info" | grep -q '^Authority=' && ! printf '%s\n' "$info" | grep -q '^Signature=adhoc$'; then
+            echo 'OCP_SIGNING_IDENTITY_PRESERVED (same designated requirement)'
+            return 0
+          fi
         fi
       fi
       /usr/bin/codesign -d --extract-certificates="$scratch/ocp-prior-cert-" "$old" >/dev/null 2>&1 || return 1
@@ -94,12 +97,9 @@ ocp_preserve_signing() {
     elif [[ "$count" -gt 1 ]]; then
       echo 'Multiple valid Apple signing identities. Set OCP_SIGN_IDENTITY to the fingerprint of your preferred certificate. Existing app retained.' >&2
       return 1
-    elif [[ -e "$old" ]]; then
-      echo 'No persistent signing identity found. Existing application retained; refusing another ad-hoc update.' >&2
-      return 1
     else
-      echo 'No persistent signing identity found. Fresh installation uses ad-hoc signing; privacy permissions may need consent again.' >&2
-      return 0
+      echo 'No valid Apple code-signing identity found. Installation stopped; no ad-hoc application will be installed.' >&2
+      return 1
     fi
   fi
   [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo 'OCP_SIGN_IDENTITY must be a 40-character certificate SHA-1.' >&2; return 1; }
@@ -111,9 +111,14 @@ ocp_preserve_signing() {
   # OCP is a single executable bundle; no nested executable frameworks.
   /usr/bin/codesign --force --sign "$identity" "$new" || return 1
   /usr/bin/codesign --verify --deep --strict "$new" || return 1
+  info=$(/usr/bin/codesign -dv --verbose=4 "$new" 2>&1) || return 1
+  if printf '%s\n' "$info" | grep -q '^Signature=adhoc$' || ! printf '%s\n' "$info" | grep -q '^Authority='; then
+    echo 'Refusing non-certificate-signed installation.' >&2; return 1
+  fi
   new_dr=$(/usr/bin/codesign -d -r- "$new" 2>&1 | sed -n 's/^designated => //p')
   [[ -n "$new_dr" ]] || return 1
   if [[ -n "$prior_dr" ]]; then
+    [[ "$prior_dr" == "$new_dr" ]] || { echo 'Designated requirement changed; refusing update.' >&2; return 1; }
     /usr/bin/codesign --verify --strict -R="$prior_dr" "$new" || return 1
     /usr/bin/codesign --verify --strict -R="$new_dr" "$old" || return 1
     echo 'OCP_SIGNING_IDENTITY_PRESERVED (mutually compatible designated requirements)'
