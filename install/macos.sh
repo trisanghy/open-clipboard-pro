@@ -22,7 +22,36 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$(uname -s)" == Darwin ]] || { echo "macOS required." >&2; exit 1; }
 if [[ $(sw_vers -productVersion | cut -d. -f1) -lt 13 ]]; then echo 'macOS 13 or newer required.' >&2; exit 1; fi
-if pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
+if [[ "${1:-}" != --ci ]] && pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
+if [[ "${1:-}" == --ci ]]; then
+  api="https://api.github.com/repos/$repo"
+  curl -fsSL --retry 2 -H 'Cache-Control: no-cache' "$api/branches/preview-builds" -o "$work/branch.json"
+  revision=$(osascript -l JavaScript - "$work/branch.json" <<'JXA'
+ObjC.import('Foundation');
+function run(a){const r=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(!/^[a-f0-9]{40}$/.test(r.commit.sha))throw Error('Invalid CI revision');return r.commit.sha;}
+JXA
+)
+  [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+  raw="https://raw.githubusercontent.com/$repo/$revision/macos"
+  curl -fsSL --retry 2 "$raw/latest.json" -o "$work/preview.json"
+  result=$(osascript -l JavaScript - "$work/preview.json" <<'JXA'
+ObjC.import('Foundation');
+function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(!/^\d+\.\d+\.\d+$/.test(p.version)||!(/^[a-f0-9]{64}$/).test(p.sha256)||!(/^[a-f0-9]{40}$/).test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('Invalid CI metadata');return [p.version,p.sha256,p.source_sha,p.build,p.run_id,p.run_attempt].join('\n');}
+JXA
+)
+  tag="v$(printf '%s\n' "$result" | sed -n '1p')"
+  sha=$(printf '%s\n' "$result" | sed -n '2p')
+  source=$(printf '%s\n' "$result" | sed -n '3p')
+  build=$(printf '%s\n' "$result" | sed -n '4p')
+  runid=$(printf '%s\n' "$result" | sed -n '5p')
+  attempt=$(printf '%s\n' "$result" | sed -n '6p')
+  curl -fsSL --retry 2 "$api/actions/runs/$runid" -o "$work/run.json"
+  osascript -l JavaScript - "$work/run.json" "$source" "$build" "$attempt" <<'JXA'
+ObjC.import('Foundation');
+function run(a){const r=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(r.path!=='.github/workflows/clipboard-lab.yml'||r.head_sha!==a[1]||r.head_branch!=='main'||r.status!=='completed'||r.conclusion!=='success'||String(r.run_number)!==a[2]||String(r.run_attempt)!==a[3])throw Error('CI has not passed verification');return 'CI verified';}
+JXA
+  url="$raw/OpenClipboardPro-universal.dmg"
+else
 # Use the public API by default. CI may supply an optional GitHub token.
 api="https://api.github.com/repos/$repo/releases/latest?fresh=$(date +%s)"
 headers=(-H 'Accept: application/vnd.github+json' -H 'Cache-Control: no-cache')
@@ -55,6 +84,7 @@ url=$(printf '%s\n' "$result" | sed -n '1p')
 sha=$(printf '%s\n' "$result" | sed -n '2p')
 tag=$(printf '%s\n' "$result" | sed -n '3p')
 [[ "$url" == "https://github.com/$repo/releases/download/$tag/OpenClipboardPro-universal.dmg" && "$sha" =~ ^[a-f0-9]{64}$ ]]
+fi
 curl -fSL --retry 2 "$url" -o "$work/app.dmg"
 [[ $(shasum -a 256 "$work/app.dmg" | awk '{print $1}') == "$sha" ]] || { echo 'Checksum mismatch' >&2; exit 1; }
 hdiutil verify "$work/app.dmg"
@@ -68,6 +98,10 @@ id=com.openclipboardpro.mac
 plist="$app/Contents/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" == "$id" ]] || { echo "Bundle identifier mismatch." >&2; exit 1; }
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" == "${tag#v}" ]] || { echo "Version mismatch." >&2; exit 1; }
+if [[ "${1:-}" == --ci ]]; then
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" == "$build" ]]
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardCommit' "$plist")" == "${source:0:7}" ]]
+fi
 # Preserve the location of an existing installation; never create a second copy.
 system="/Applications/$name"
 user="$HOME/Applications/$name"
@@ -154,6 +188,23 @@ stage=$(mktemp -d "$folder/.ocp-install.XXXXXX")
 ditto "$app" "$stage/new.app"
 codesign --verify --deep --strict "$stage/new.app"
 ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
+if [[ "${1:-}" == --ci && -d "$dest" ]]; then
+  oldVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$dest/Contents/Info.plist")
+  oldBuild=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$dest/Contents/Info.plist")
+  oldSource=$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardCommit' "$dest/Contents/Info.plist")
+  verdict=$(osascript -l JavaScript - "$oldVersion" "${tag#v}" "$oldBuild" "$build" "$oldSource" "${source:0:7}" <<'JXA'
+function run(a){let x=a[0].split('.').map(Number),y=a[1].split('.').map(Number);for(let i=0;i<3;i++){if(x[i]>y[i])return 'older';if(x[i]<y[i])return 'newer';}if(a[4]===a[5]|| (a[4]!=='local'&&Number(a[2])>=Number(a[3])))return 'same';return 'newer';}
+JXA
+)
+  if [[ "$verdict" != newer ]]; then echo 'Already current or candidate is older.'; open "$dest"; exit 0; fi
+fi
+if [[ "${1:-}" == --ci ]] && pgrep -x OpenClipboardPro >/dev/null; then
+  osascript -e 'tell application id "com.openclipboardpro.mac" to quit' || true
+  for ((i=0;i<50;i++)); do
+    if ! pgrep -x OpenClipboardPro >/dev/null; then break; fi
+    sleep .2
+  done
+fi
 if pgrep -x OpenClipboardPro >/dev/null; then echo 'Quit Open Clipboard Pro before updating.' >&2; exit 1; fi
 if [[ -e "$dest" ]]; then mv "$dest" "$stage/previous.app"; fi
 mv "$stage/new.app" "$dest"

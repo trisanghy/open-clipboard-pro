@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.9"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.10"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1677,12 +1677,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.automaticUpdates && !window.isVisible && settingsWindow?.isVisible != true && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
-        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 21600 else { return }
+        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
         lastAutomaticCheck = Date(); store.updateInProgress = true
         Task { @MainActor in
             defer { self.store.updateInProgress = false }
             do {
-                guard let choice = try await OCPUpdater.latestStable(), let destination = OCPUpdater.installDestination() else { return }
+                guard let choice = try await OCPUpdater.latestCI(), let destination = OCPUpdater.installDestination() else { return }
                 guard self.canAutoUpdate else { self.lastAutomaticCheck = .distantPast; return }
                 self.store.autoUpdateStatus = self.store.local("Đang chuẩn bị bản cập nhật…","Preparing update…")
                 let stage = try await Task.detached(priority: .utility) { try await OCPUpdater.prepare(choice, local: nil, destination: destination, requirePersistentIdentity: true) }.value
@@ -2745,7 +2745,9 @@ enum OCPUpdater {
         let tag_name:String;let draft:Bool;let prerelease:Bool;let assets:[Asset]
     }
     struct Revision:Decodable {let sha:String}
-    struct Preview:Decodable {let version:String;let sha256:String;let source_sha:String;let build:Int}
+    struct Preview:Decodable {let version:String;let sha256:String;let source_sha:String;let build:Int;var run_id:Int64? = nil;var run_attempt:Int? = nil}
+    struct Branch:Decodable {let commit:Revision}
+    struct CIRun:Decodable {let path:String;let head_sha:String;let head_branch:String;let status:String;let conclusion:String?;let run_number:Int;let run_attempt:Int}
     static func releaseChoice(_ r:Release)->OCPUpdateChoice? {
         guard !r.draft,r.tag_name.range(of:"^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9.\\-]+)?$",options:.regularExpression) != nil,
               let a=r.assets.first(where:{$0.name==asset}),let digest=a.digest,digest.hasPrefix("sha256:"),
@@ -2768,9 +2770,20 @@ enum OCPUpdater {
         guard let a = parts(candidate), let b = parts(installed) else { return false }
         return b.lexicographicallyPrecedes(a)
     }
-    static func latestStable() async throws -> OCPUpdateChoice? {
-        let release = try await json(URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!, as: Release.self)
-        guard !release.prerelease, !release.draft, let choice = releaseChoice(release), release.tag_name == "v" + choice.version, isNewer(choice.version, than: BuildInfo.version) else { return nil }
+    static func newerBuild(version:String, build:Int, source:String, installedVersion:String, installedBuild:String, installedSource:String) -> Bool {
+        if isNewer(version, than: installedVersion) { return true }
+        guard version == installedVersion, !source.hasPrefix(installedSource) || installedSource == "local" else { return false }
+        return installedSource == "local" || build > (Int(installedBuild) ?? 0)
+    }
+    static func latestCI() async throws -> OCPUpdateChoice? {
+        let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
+        let revision = branch.commit.sha
+        guard validHash(revision,40) else { throw fail("Invalid CI revision") }
+        let p = try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos/latest.json")!,as:Preview.self)
+        guard let choice = previewChoice(p,revision:revision), let id = p.run_id, id > 0, let attempt = p.run_attempt, attempt > 0 else { throw fail("Invalid CI metadata") }
+        guard newerBuild(version:p.version,build:p.build,source:p.source_sha,installedVersion:BuildInfo.version,installedBuild:BuildInfo.build,installedSource:BuildInfo.commit) else { return nil }
+        let run = try await json(URL(string:"https://api.github.com/repos/\(repo)/actions/runs/\(id)")!,as:CIRun.self)
+        guard run.path == ".github/workflows/clipboard-lab.yml",run.head_sha == p.source_sha,run.head_branch == "main",run.status == "completed",run.conclusion == "success",run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
         return choice
     }
     static func catalog() async -> ([OCPUpdateChoice],[String]) {
@@ -3016,7 +3029,9 @@ struct OCPUpdateView: View {
     private func check(){
         busy=true;notice=store.local("Đang kiểm tra phiên bản…","Checking versions…")
         Task { @MainActor in
-            let (items,errors)=await OCPUpdater.catalog()
+            let (catalog,errors)=await OCPUpdater.catalog()
+            let latest = try? await OCPUpdater.latestCI()
+            let items = latest.map { c in [c] + catalog.filter { $0.id != c.id } } ?? catalog
             choices=items
             if !items.contains(where:{$0.id==selected}){selected=items.first?.id ?? ""}
             notice=errors.isEmpty ? store.local("Tìm thấy \(items.count) phiên bản có checksum.","Found \(items.count) verified-checksum versions.") : errors.joined(separator:"\n")
@@ -3046,8 +3061,8 @@ struct OCPUpdateView: View {
             VStack(alignment:.leading,spacing:14){
                 Label(store.local("Cập nhật ứng dụng","App updates"),systemImage:"arrow.triangle.2.circlepath").font(.title2.bold())
                 Text(store.local("Đang sử dụng: ","Installed: ")+BuildInfo.label).font(.system(.caption,design:.monospaced))
-                Toggle(store.local("Tự động cập nhật bản ổn định mới nhất","Automatically install latest stable release"),isOn:$store.automaticUpdates)
-                Text(store.local("Chỉ cập nhật khi ứng dụng đang ẩn, không có ghi chú đang mở, và chữ ký cũ có thể được giữ nguyên.","Updates only while hidden, with no open notes and a preservable signing identity.")).font(.caption).foregroundStyle(.secondary)
+                Toggle(store.local("Tự động cập nhật bản build mới nhất","Automatically install latest CI build"),isOn:$store.automaticUpdates)
+                Text(store.local("Không cần Release. Kiểm tra build CI đã thành công mỗi 15 phút; chỉ cài khi ứng dụng đang ẩn và giữ được chữ ký cũ.","No release required. Checks successful CI builds every 15 minutes; installs only while hidden and with a preservable signing identity.")).font(.caption).foregroundStyle(.secondary)
                 if !store.autoUpdateStatus.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 Button(store.local("Kiểm tra phiên bản","Check for versions")){check()}.disabled(busy || store.updateInProgress)
                 if !choices.isEmpty {
@@ -3367,6 +3382,9 @@ func runStorageSelfTest() throws {
     try verify(OCPUpdater.validHash(String(repeating:"a",count:64)) && !OCPUpdater.validHash(String(repeating:"z",count:64)), "updater checksum validation")
     precondition(OCPUpdater.isNewer("0.2.10", than: "0.2.9") && !OCPUpdater.isNewer("0.2.9", than: "0.2.9") && !OCPUpdater.isNewer("0.2.8", than: "0.2.9") && !OCPUpdater.isNewer("invalid", than: "0.2.9"))
     precondition(Set(OCPTheme.names).count == 20 && OCPTheme.scheme("System") == nil && OCPTheme.scheme("Ivory") == .light && OCPTheme.scheme("UE Violet") == .dark)
+    try verify(OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"73",installedSource:"1111111"), "new CI build on same version")
+    try verify(!OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"abcdef0"), "skip installed CI source")
+    try verify(!OCPUpdater.newerBuild(version:"0.2.9",build:99,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"1111111"), "reject version downgrade")
     let updatePreview=OCPUpdater.Preview(version:"0.2.7",sha256:String(repeating:"a",count:64),source_sha:String(repeating:"b",count:40),build:60)
     let pinned=OCPUpdater.previewChoice(updatePreview,revision:String(repeating:"c",count:40))
     try verify(pinned?.build=="60" && pinned?.url.absoluteString.contains(String(repeating:"c",count:40))==true, "updater immutable preview selection")
