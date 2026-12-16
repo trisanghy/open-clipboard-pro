@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "developer": "Trisanghy",
+  "channel": "stable",
+  "apps": [
+    {
+      "name": "Open Media Player",
+      "repo": "open-media-player",
+      "icon": "music.note",
+      "vi": "Trình phát nhạc và quản lý thư viện",
+      "en": "Media player and library",
+      "mac": "/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-mac-stable.sh -o \"$p\"; /bin/bash \"$p\"'",
+      "win": "powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-windows-stable.ps1').Content))\"",
+      "macArch": "Apple Silicon",
+      "winArch": "x64"
+    },
+    {
+      "name": "Open IPTV Pro",
+      "repo": "open-iptv-pro",
+      "icon": "tv",
+      "vi": "Xem truyền hình trực tuyến",
+      "en": "Online television",
+      "mac": "/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-iptv-pro/main/scripts/install-mac-stable.sh -o \"$p\"; /bin/bash \"$p\" electron'",
+      "win": "powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-iptv-pro/main/scripts/install-windows-stable.ps1').Content)) -Edition electron\"",
+      "macArch": "Apple Silicon / Intel",
+      "winArch": "x64"
+    },
+    {
+      "name": "Keep Screen On",
+      "repo": "keep-screen-on-apps-schedule",
+      "icon": "display",
+      "vi": "Quản lý màn hình và lịch trình",
+      "en": "Screen and schedule management",
+      "mac": "/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/keep-screen-on-apps-schedule/main/scripts/INSTALL_MAC_STABLE.sh -o \"$p\"; /bin/bash \"$p\"'",
+      "win": "powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/keep-screen-on-apps-schedule/main/scripts/INSTALL_WINDOWS_STABLE.ps1').Content))\"",
+      "macArch": "Apple Silicon / Intel",
+      "winArch": "x64 / ARM64"
+    },
+    {
+      "name": "UE BOOM Control",
+      "repo": "ue-boom-control",
+      "icon": "speaker.wave.2",
+      "vi": "Quản lý và điều khiển loa",
+      "en": "Speaker control",
+      "mac": "/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/ue-boom-control/main/ue-boom-control/scripts/install-mac-stable.sh -o \"$p\"; /bin/bash \"$p\"'",
+      "win": null,
+      "macArch": "Apple Silicon",
+      "winArch": null
+    },
+    {
+      "name": "Open Clipboard Pro",
+      "repo": "open-clipboard-pro",
+      "icon": "clipboard",
+      "vi": "Lịch sử và đồng bộ clipboard",
+      "en": "Clipboard history and sync",
+      "mac": "/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o \"$p\"; /bin/bash \"$p\" --stable'",
+      "win": "powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))\"",
+      "macArch": "Apple Silicon / Intel",
+      "winArch": "x64 / x86"
+    }
+  ]
+}
