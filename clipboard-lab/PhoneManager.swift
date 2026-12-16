@@ -6,6 +6,7 @@ import CryptoKit
 import Security
 import Darwin
 import Combine
+import UniformTypeIdentifiers
 
 extension Notification.Name {
     static let ocpOpenPhoneManager = Notification.Name("ocpOpenPhoneManager")
@@ -172,6 +173,79 @@ while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null && (( SECOND
 """#
 }
 
+// A session exposes only an explicit, bounded snapshot. Never serve a path
+// supplied by the browser or render untrusted HTML/SVG as web content.
+enum OCPPhoneTransfer {
+    static let maxAsset=50*1024*1024
+    static let maxUpload=16*1024*1024
+    static let maxSession=96*1024*1024
+    static let maxAssets=80
+    struct Asset {
+        let name:String
+        let mime:String
+        let format:String
+        let data:Data
+        var preview:Bool {["image/png","image/jpeg","image/gif","image/webp"].contains(mime)}
+    }
+    struct Snapshot {
+        let updated:Date
+        let revision:String
+        let assets:[Asset]
+        let omitted:Int
+        var bytes:Int {assets.reduce(0){$0+$1.data.count}}
+    }
+    static func eligible(_ clip:Clip)->Bool {clip.items.contains{!$0.formats.isEmpty}}
+    static func editable(_ clip:Clip)->Bool {
+        clip.kind=="Text" && clip.items.count==1 && Set(clip.items[0].formats.keys)==Set([NSPasteboard.PasteboardType.string.rawValue]) && clip.text.utf8.count<=65536
+    }
+    static func safeName(_ value:String)->String {
+        let cleaned=String(value.unicodeScalars.filter{!CharacterSet.controlCharacters.contains($0) && $0.value != 47 && $0.value != 92}.prefix(160))
+        let name=cleaned.trimmingCharacters(in:.whitespacesAndNewlines)
+        return name.isEmpty || name=="." || name==".." ? "clipboard.bin" : name
+    }
+    static func fileData(_ url:URL,limit:Int)->Data? {
+        guard url.isFileURL,url.host==nil || url.host=="" || url.host=="localhost",limit>0 else{return nil}
+        let fd=url.path.withCString{Darwin.open($0,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)}
+        guard fd>=0 else{return nil}
+        let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+        defer{try? handle.close()}
+        var st=stat()
+        guard fstat(fd,&st)==0,(st.st_mode & mode_t(S_IFMT))==mode_t(S_IFREG),st.st_size>=0,st.st_size<=Int64(limit) else{return nil}
+        guard let data=try? handle.read(upToCount:Int(st.st_size)+1),data.count==Int(st.st_size) else{
+            return st.st_size==0 ? Data() : nil
+        }
+        return data
+    }
+    static func snapshot(_ clip:Clip,budget:Int)->Snapshot {
+        var remaining=max(0,budget),assets:[Asset]=[],omitted=0
+        func add(_ name:String,_ mime:String,_ format:String,_ data:Data) {
+            guard assets.count<maxAssets,data.count<=maxAsset,data.count<=remaining else{omitted+=1;return}
+            remaining-=data.count;assets.append(Asset(name:safeName(name),mime:mime,format:format,data:data))
+        }
+        for (n,item) in clip.items.enumerated() {
+            for key in item.formats.keys.sorted() {
+                guard let data=item.formats[key] else{continue}
+                if key==NSPasteboard.PasteboardType.fileURL.rawValue {
+                    guard assets.count<maxAssets,let value=String(data:data,encoding:.utf8),let url=URL(string:value),
+                          let bytes=fileData(url,limit:min(maxAsset,remaining)) else{omitted+=1;continue}
+                    let type=UTType(filenameExtension:url.pathExtension)
+                    add(url.lastPathComponent,type?.preferredMIMEType ?? "application/octet-stream","file",bytes)
+                } else {
+                    let type=UTType(key)
+                    let ext=type?.preferredFilenameExtension ?? "bin"
+                    let name="clipboard-\(n+1)-\(safeName(key)).\(ext)"
+                    add(name,type?.preferredMIMEType ?? "application/octet-stream",key,data)
+                }
+            }
+        }
+        return Snapshot(updated:clip.updated,revision:"\(clip.updated.timeIntervalSince1970):\(clip.fingerprint)",assets:assets,omitted:omitted)
+    }
+    static func hex(_ color:Color)->String {
+        guard let c=NSColor(color).usingColorSpace(.sRGB) else{return "#888888"}
+        return String(format:"#%02X%02X%02X",Int((min(1,max(0,c.redComponent))*255).rounded()),Int((min(1,max(0,c.greenComponent))*255).rounded()),Int((min(1,max(0,c.blueComponent))*255).rounded()))
+    }
+}
+
 private final class OCPPhoneSession:ObservableObject {
     @Published var selected=Set<UUID>()
     @Published var search=""
@@ -199,14 +273,41 @@ private final class OCPPhoneSession:ObservableObject {
     private var expires=Date.distantPast
     private var generation=UUID()
     private weak var store:Store?
-    private let maxBody=262144
+    private let maxBody=OCPPhoneTransfer.maxUpload
+    private var snapshots:[UUID:OCPPhoneTransfer.Snapshot]=[:]
     private let maxItems=30
     private let maxText=65536
 
+    struct AssetInfo:Codable {
+        let index:Int
+        let name:String
+        let mime:String
+        let format:String
+        let size:Int
+        let preview:Bool
+    }
     struct Item:Codable {
         let id:UUID
+        let title:String
+        let kind:String
+        let app:String
         let text:String
         let revision:String
+        let editable:Bool
+        let assets:[AssetInfo]
+        let omitted:Int
+    }
+    struct WebTheme:Codable {
+        let canvas:String
+        let surface:String
+        let accent:String
+        let light:Bool
+        let language:String
+    }
+    struct WebResponse:Codable {
+        let items:[Item]
+        let theme:WebTheme
+        let seconds:Int
     }
     struct Change:Decodable {
         let action:String
@@ -214,8 +315,10 @@ private final class OCPPhoneSession:ObservableObject {
         let text:String?
         let revision:String?
     }
-    static func eligible(_ clip:Clip)->Bool {
-        clip.kind=="Text" && !clip.text.isEmpty && clip.text.utf8.count<=65536
+    static func eligible(_ clip:Clip)->Bool {OCPPhoneTransfer.eligible(clip)}
+    private func capture(_ clip:Clip){
+        let used=snapshots.filter{$0.key != clip.id}.values.reduce(0){$0+$1.bytes}
+        snapshots[clip.id]=OCPPhoneTransfer.snapshot(clip,budget:OCPPhoneTransfer.maxSession-used)
     }
     static func privateIP()->String? {
         var list:UnsafeMutablePointer<ifaddrs>?
@@ -279,7 +382,9 @@ private final class OCPPhoneSession:ObservableObject {
         var bytes=[UInt8](repeating:0,count:32)
         guard bytes.withUnsafeMutableBytes({SecRandomCopyBytes(kSecRandomDefault,32,$0.baseAddress!)})==errSecSuccess else { notice="Cannot generate session key.";return }
         token=bytes.map{String(format:"%02x",$0)}.joined()
-        scope=Set(store.clips.filter{selected.contains($0.id) && Self.eligible($0)}.prefix(maxItems).map(\.id))
+        let chosen=Array(store.clips.filter{selected.contains($0.id) && Self.eligible($0)}.prefix(maxItems))
+        scope=Set(chosen.map(\.id));snapshots.removeAll()
+        for clip in chosen {capture(clip)}
         self.store=store
         expires=Date().addingTimeInterval(300)
         generation=UUID()
@@ -302,11 +407,11 @@ private final class OCPPhoneSession:ObservableObject {
                 }
             }
             server.newConnectionHandler={ [weak self] c in
-                guard let self=self,self.active,self.generation==current,self.connections.count<12 else {c.cancel();return}
+                guard let self=self,self.active,self.generation==current,self.connections.count<4 else {c.cancel();return}
                 let id=UUID();self.connections[id]=c
                 c.start(queue:.main)
                 self.read(c,id,Data())
-                DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in self?.close(id)}
+                DispatchQueue.main.asyncAfter(deadline:.now()+60){[weak self] in self?.close(id)}
             }
             server.start(queue:.main)
             DispatchQueue.main.asyncAfter(deadline:.now()+300){[weak self] in
@@ -380,7 +485,7 @@ private final class OCPPhoneSession:ObservableObject {
         generation=UUID()
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
-        connections.removeAll();scope.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         approved=false;awaitingApproval=false;connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -423,146 +528,259 @@ private final class OCPPhoneSession:ObservableObject {
             if done || error != nil {self.close(id)} else {self.read(c,id,all)}
         }
     }
-    private func revision(_ c:Clip)->String { "\(c.updated.timeIntervalSince1970):\(c.fingerprint)" }
     private func list(_ store:Store)->[Item] {
-        store.clips.filter{scope.contains($0.id) && Self.eligible($0)}.map{Item(id:$0.id,text:$0.text,revision:revision($0))}
+        store.clips.compactMap{clip in
+            guard scope.contains(clip.id),let snapshot=snapshots[clip.id],snapshot.updated==clip.updated else{return nil}
+            let assets=snapshot.assets.enumerated().map{i,a in
+                AssetInfo(index:i,name:a.name,mime:a.mime,format:a.format,size:a.data.count,preview:a.preview)
+            }
+            return Item(id:clip.id,title:String(clip.summary.prefix(180)),kind:clip.kind,app:clip.app,text:String(clip.text.prefix(maxText)),revision:snapshot.revision,editable:OCPPhoneTransfer.editable(clip),assets:assets,omitted:snapshot.omitted)
+        }
     }
     private func route(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ body:Data) {
         guard active,Date()<expires,let store=store else {reply(c,id,403,"text/plain",Data());return}
         if method=="GET" && path=="/" {reply(c,id,200,"text/html; charset=utf-8",Data(Self.page.utf8));return}
-        guard path=="/api",headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
+        guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
         if effectiveMode == .internet && !approved {
-            if method=="GET" {awaitingApproval=true}
+            if method=="GET" && path=="/api" {awaitingApproval=true}
             reply(c,id,423,"text/plain",Data());return
         }
         connected=true
-        if method=="POST" {
-            guard store.canManagePhoneClips,let change=try? JSONDecoder().decode(Change.self,from:body) else {reply(c,id,400,"text/plain",Data());return}
-            switch change.action {
-            case "add":
-                guard scope.count<maxItems,let text=change.text, text.utf8.count<=maxText,let key=store.addPhoneText(text) else {reply(c,id,409,"text/plain",Data());return}
-                scope.insert(key)
-            case "edit","delete":
-                guard let key=change.id,scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),Self.eligible(clip),change.revision==revision(clip) else {reply(c,id,409,"text/plain",Data());return}
-                if change.action=="edit" {
-                    guard let text=change.text,!text.isEmpty,text.utf8.count<=maxText,store.editText(key,text) else {reply(c,id,409,"text/plain",Data());return}
-                } else {store.delete([key]);scope.remove(key)}
-                store.flush();store.saveQueues()
-            default:reply(c,id,400,"text/plain",Data());return
-            }
-        } else if method != "GET" {reply(c,id,405,"text/plain",Data());return}
-        guard let encoded=try? JSONEncoder().encode(list(store)) else {reply(c,id,500,"text/plain",Data());return}
+        if method=="GET",path.hasPrefix("/asset/"){
+            let parts=path.split(separator:"/")
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),scope.contains(key),
+                  let clip=store.clips.first(where:{$0.id==key}),let snapshot=snapshots[key],snapshot.updated==clip.updated,
+                  snapshot.assets.indices.contains(index) else{reply(c,id,404,"text/plain",Data());return}
+            reply(c,id,200,"application/octet-stream",snapshot.assets[index].data);return
+        }
+        if method=="POST" && path=="/upload" {
+            guard store.canManagePhoneClips,scope.count<maxItems,body.count<=OCPPhoneTransfer.maxUpload,
+                  let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
+                  let key=store.addPhoneFile(name,body),let clip=store.clips.first(where:{$0.id==key}) else{reply(c,id,409,"text/plain",Data());return}
+            scope.insert(key);capture(clip)
+        } else {
+            guard path=="/api" else{reply(c,id,404,"text/plain",Data());return}
+            if method=="POST" {
+                guard body.count<=262144,store.canManagePhoneClips,let change=try? JSONDecoder().decode(Change.self,from:body) else {reply(c,id,400,"text/plain",Data());return}
+                switch change.action {
+                case "add":
+                    guard scope.count<maxItems,let text=change.text,text.utf8.count<=maxText,let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else {reply(c,id,409,"text/plain",Data());return}
+                    scope.insert(key);capture(clip)
+                case "edit","delete","rename":
+                    guard let key=change.id,scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),
+                          let snapshot=snapshots[key],snapshot.updated==clip.updated,change.revision==snapshot.revision else {reply(c,id,409,"text/plain",Data());return}
+                    if change.action=="edit" {
+                        guard OCPPhoneTransfer.editable(clip),let text=change.text,!text.isEmpty,text.utf8.count<=maxText,store.editText(key,text) else {reply(c,id,409,"text/plain",Data());return}
+                    } else if change.action=="rename" {
+                        guard let title=change.text,title.utf8.count<=800 else{reply(c,id,400,"text/plain",Data());return}
+                        store.rename(key,title)
+                    } else {store.delete([key]);scope.remove(key);snapshots.removeValue(forKey:key)}
+                    if let updated=store.clips.first(where:{$0.id==key}),let prior=snapshots[key] {
+                        if change.action=="rename" {
+                            snapshots[key]=OCPPhoneTransfer.Snapshot(updated:updated.updated,revision:"\(updated.updated.timeIntervalSince1970):\(updated.fingerprint)",assets:prior.assets,omitted:prior.omitted)
+                        }else{capture(updated)}
+                    }
+                    store.flush();store.saveQueues()
+                default:reply(c,id,400,"text/plain",Data());return
+                }
+            } else if method != "GET" {reply(c,id,405,"text/plain",Data());return}
+        }
+        let light=OCPTheme.scheme(store.theme).map{$0 == .light} ?? (NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
+        let palette=OCPTheme.palette(store.theme,light:light)
+        let theme=WebTheme(canvas:OCPPhoneTransfer.hex(palette.canvas),surface:OCPPhoneTransfer.hex(palette.surface),accent:OCPPhoneTransfer.hex(store.themeAccent),light:light,language:store.language)
+        guard let encoded=try? JSONEncoder().encode(WebResponse(items:list(store),theme:theme,seconds:max(0,Int(expires.timeIntervalSinceNow)))) else{reply(c,id,500,"text/plain",Data());return}
         reply(c,id,200,"application/json",encoded)
     }
     private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data) {
         let reason=status==200 ? "OK" : "Error"
-        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
+        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
         response.append(body)
         c.send(content:response,completion:.contentProcessed{[weak self] _ in self?.close(id)})
     }
     static let page = #"""
-<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Clipboard Pro</title>
-<style>body{font:16px system-ui;background:#16171d;color:#eee;margin:0;padding:20px}main{max-width:640px;margin:auto}textarea{box-sizing:border-box;width:100%;min-height:76px;background:#242631;color:#fff;border:1px solid #444;border-radius:8px;padding:10px;font:inherit}button{background:#7657cc;color:white;border:0;border-radius:8px;padding:10px 14px;font:inherit;margin:5px 6px 5px 0}article{background:#20222a;border-radius:12px;padding:12px;margin:12px 0}small{color:#bbb}.delete{background:#69434c}</style>
-<main><h2>Open Clipboard Pro</h2><small>Quản lý văn bản đã chia sẻ · phiên 5 phút</small><p id="status"></p><textarea id="new" placeholder="Nhập văn bản mới"></textarea><button id="add">Thêm</button><button id="refresh">Làm mới</button><section id="items"></section></main>
-<script>
-const key=location.hash.slice(1);history.replaceState(null,'','/');
-const status=document.querySelector('#status'),items=document.querySelector('#items'),input=document.querySelector('#new');
-let busy=false;
-async function run(change){if(busy)return;busy=true;status.textContent='Đang xử lý…';try{
-const opts={headers:{Authorization:'Bearer '+key},cache:'no-store'};
-if(change){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(change)}
-const res=await fetch('/api',opts);if(res.status===423){status.textContent='Hãy bấm Cho phép điện thoại trên Mac…';setTimeout(()=>run(),1800);return;}if(!res.ok)throw Error(res.status===403?'Phiên hết hạn. Quét QR mới.':'Không thể lưu. Làm mới hoặc kiểm tra trùng nội dung.');
-const list=await res.json();items.replaceChildren();for(const item of list){
-const card=document.createElement('article'),text=document.createElement('textarea');text.value=item.text;
-const save=document.createElement('button');save.textContent='Lưu';save.onclick=()=>run({action:'edit',id:item.id,text:text.value,revision:item.revision});
-const del=document.createElement('button');del.className='delete';del.textContent='Xóa';del.onclick=()=>{if(confirm('Xóa mục này trên Mac?'))run({action:'delete',id:item.id,revision:item.revision})};
-card.append(text,save,del);items.append(card);}
-if(change&&change.action==='add')input.value='';status.textContent=list.length+' mục';
-}catch(e){status.textContent=e.message}finally{busy=false}}
-document.querySelector('#add').onclick=()=>run({action:'add',text:input.value});document.querySelector('#refresh').onclick=()=>run();run();
-</script></html>
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>Open Clipboard Pro</title>
+<style>
+:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick{display:none}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
+</style></head><body><main>
+<header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
+<section class="panel"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Tệp tối đa 16 MB</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><input class="filepick" id="files" type="file" multiple></div></section>
+<div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
+</main><script>
+"use strict";
+const key=location.hash.slice(1);history.replaceState(null,"","/");
+const $=id=>document.getElementById(id),items=$("items"),status=$("status"),input=$("new");
+let busy=false,list=[],vi=true,deadline=Date.now()+300000,urls=[];
+const tr=(v,e)=>vi?v:e;
+function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n}
+function btn(txt,fn,cls){const b=node("button",txt,cls);b.type="button";b.onclick=fn;return b}
+function msg(txt,error=false){status.textContent=txt;status.className="status"+(error?" error":"")}
+function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
+$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Tệp tối đa 16 MB","Files up to 16 MB");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
+function setBusy(v){busy=v;for(const id of ["add","upload","refresh"])$(id).disabled=v}
+async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const r=await fetch(path,{...opts,headers,cache:"no-store"});if(r.status===423)throw Error("APPROVAL");if(!r.ok)throw Error(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===409?tr("Không thể lưu: mục đã đổi, trùng lặp hoặc vượt giới hạn.","Cannot save: changed, duplicate or over limit."):tr("Không thể truyền dữ liệu. Thử lại.","Transfer failed. Retry."));return r}
+function update(data){theme(data.theme);list=data.items;deadline=Date.now()+data.seconds*1000;render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
+async function run(change){if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};update(await (await request("/api",opts)).json());if(change&&change.action==="add")input.value=""}catch(e){if(e.message==="APPROVAL"){msg(tr("Chờ xác nhận trên Mac…","Waiting for Mac approval…"));setTimeout(()=>run(),1800)}else msg(e.message,true)}finally{setBusy(false)}}
+async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const r=await request("/asset/"+item.id+"/"+asset.index);const data=await r.arrayBuffer();const blob=new Blob([data],{type:preview?asset.mime:"application/octet-stream"});const u=URL.createObjectURL(blob);if(preview){const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u)}else{const a=node("a");a.href=u;a.download=asset.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000)}msg(tr("Đã tải dữ liệu","Downloaded"))}catch(e){msg(e.message,true)}finally{setBusy(false)}}
+function bytes(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
+function editCard(card,item){const area=node("textarea");area.value=item.text;const row=node("div",undefined,"row");row.append(btn(tr("Lưu","Save"),()=>run({action:"edit",id:item.id,text:area.value,revision:item.revision}),"primary"),btn(tr("Hủy","Cancel"),()=>render()));card.replaceChildren(area,row);area.focus()}
+function render(){for(const u of urls)URL.revokeObjectURL(u);urls=[];items.replaceChildren();const query=$("search").value.toLowerCase();const shown=list.filter(x=>(x.title+" "+x.text+" "+x.app+" "+x.kind+" "+x.assets.map(a=>a.name).join(" ")).toLowerCase().includes(query));if(!shown.length){items.append(node("div",tr("Chưa có mục phù hợp","No matching items"),"empty"));return}
+for(const x of shown){const card=node("article"),head=node("div",undefined,"head"),meta=node("div"),icon=node("span",({Text:"Aa","Rich text":"RT",Image:"IMG",Files:"FILE",Other:"•••"})[x.kind]||"•••","glyph");const title=node("div",x.title,"title");meta.append(title,node("small",x.app||"OCP"));head.append(icon,meta,node("span",x.kind,"pill"));card.append(head);
+if(x.text)card.append(node("div",x.text,"snippet"));const preview=x.assets.find(a=>a.preview);if(preview){const target=node("div");target.append(btn(tr("Xem ảnh","View image"),()=>transfer(x,preview,true,target)));card.append(target)}
+if(x.assets.length){const details=node("details"),summary=node("summary",tr("Định dạng và tệp gốc","Original formats and files")+" ("+x.assets.length+")");details.append(summary);for(const a of x.assets){const r=node("div",undefined,"asset"),d=node("div");d.append(node("div",a.name),node("small",a.format+" · "+bytes(a.size)));r.append(d,btn(tr("Tải","Download"),()=>transfer(x,a,false,null)));details.append(r)}card.append(details)}
+if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt giới hạn phiên.","Some files are unavailable, folders or exceed session limits."),"hint"));
+const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),async()=>{try{if(!navigator.clipboard)throw Error();await navigator.clipboard.writeText(x.text);msg(tr("Đã sao chép","Copied"))}catch{const area=node("textarea");area.value=x.text;card.append(area);area.select();msg(tr("Chọn Sao chép trên điện thoại.","Use your phone's Copy command."))}}));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
+$("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>$("files").click();
+$("files").onchange=async()=>{if(busy)return;const files=Array.from($("files").files);setBusy(true);try{for(const f of files){if(f.size>16777216)throw Error(tr("Tệp vượt 16 MB: ","File exceeds 16 MB: ")+f.name);msg(tr("Đang tải lên: ","Uploading: ")+f.name);update(await (await request("/upload",{method:"POST",headers:{"Content-Type":"application/octet-stream","X-OCP-Filename":encodeURIComponent(f.name)},body:f})).json())}}catch(e){msg(e.message,true)}finally{$("files").value="";setBusy(false)}};
+setInterval(()=>{const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);run();
+</script></body></html>
 """#
 }
 
+private struct OCPPhoneButton:ButtonStyle {
+    let accent:Color
+    let surface:Color
+    var primary=false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label.font(.system(size:13,weight:.semibold)).padding(.horizontal,13).padding(.vertical,10)
+            .foregroundStyle(primary ? Color.black.opacity(0.85) : accent)
+            .background(primary ? accent : surface,in:RoundedRectangle(cornerRadius:10,style:.continuous))
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.42)
+    }
+}
 struct OCPPhoneManagerView: View {
     @ObservedObject var store:Store
     @StateObject private var session=OCPPhoneSession()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var typeFilter="All types"
+    private var palette:OCPTheme{OCPTheme.palette(store.theme,light:scheme == .light)}
+    private var accent:Color{store.themeAccent}
+    private var filtered:[Clip]{store.clips.filter{clip in
+        OCPPhoneSession.eligible(clip) && (typeFilter=="All types" || clip.kind==typeFilter) &&
+        (session.search.isEmpty || (clip.summary+" "+clip.app+" "+clip.kind).localizedCaseInsensitiveContains(session.search))
+    }}
     private func modeTitle(_ mode:OCPPhoneMode)->String {
         switch mode {
         case .auto:return store.local("Tự động","Auto")
-        case .local:return store.local("Nội bộ / Offline","LAN / Offline")
+        case .local:return store.local("Nội bộ","Local")
         case .internet:return "Internet"
         }
     }
+    private func modeIcon(_ mode:OCPPhoneMode)->String {
+        switch mode{case .auto:return "sparkles";case .local:return "wifi";case .internet:return "globe"}
+    }
     private var modePicker:some View {
-        VStack(alignment:.leading,spacing:6) {
-            Picker(store.local("Kết nối","Connection"),selection:Binding(get:{session.mode},set:{session.chooseMode($0)})) {
-                ForEach(OCPPhoneMode.allCases) { Text(modeTitle($0)).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            if session.mode == .auto {
-                Label(store.local("Gợi ý: ","Suggested: ")+modeTitle(session.suggestedMode),systemImage:"sparkles").font(.caption.weight(.medium))
+        VStack(alignment:.leading,spacing:10){
+            HStack(spacing:6){
+                ForEach(OCPPhoneMode.allCases){mode in
+                    Button{session.chooseMode(mode)}label:{
+                        Label(modeTitle(mode),systemImage:modeIcon(mode)).font(.system(size:12,weight:.semibold))
+                            .frame(maxWidth:.infinity).padding(.vertical,10)
+                            .foregroundStyle(session.mode==mode ? accent : Color.secondary)
+                            .background(session.mode==mode ? accent.opacity(0.17) : Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:9,style:.continuous))
+                    }.buttonStyle(.plain)
+                }
             }
-            if session.suggestedMode == .local {
-                Text(store.local("Cùng Wi-Fi hoặc điểm phát Wi-Fi, kể cả không có Internet. Nếu điện thoại ở xa, chọn Internet.","Same Wi-Fi or hotspot, even offline. If the phone is elsewhere, choose Internet.")).font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text(store.local("Dùng 4G/5G hoặc Wi-Fi khác. Hai thiết bị cần Internet. Không cần tài khoản; tự chuẩn bị Cloudflared.","Use cellular or another Wi-Fi. Both devices need Internet. No account; Cloudflared is prepared automatically.")).font(.caption).foregroundStyle(.secondary)
-                if !session.networkAvailable {Text(store.local("Chưa phát hiện kết nối mạng. Nếu ở gần, hãy kết nối cùng Wi-Fi hoặc hotspot.","No network route detected. If nearby, connect to the same Wi-Fi or hotspot.")).font(.caption).foregroundStyle(.orange)}
+            Label(session.suggestedMode == .local ? store.local("Cùng Wi-Fi / hotspot, không cần Internet.","Same Wi-Fi / hotspot, works offline.") : store.local("Kết nối từ xa qua HTTPS, xác nhận trên Mac.","Remote HTTPS connection, approve on Mac."),systemImage:modeIcon(session.suggestedMode)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if session.suggestedMode == .internet && !session.networkAvailable{
+                Text(store.local("Chưa phát hiện kết nối mạng.","No network connection detected.")).font(.caption).foregroundStyle(.orange)
             }
-        }
+        }.padding(12).background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
     }
     private func qr(_ address:String)->NSImage? {
         guard let filter=CIFilter(name:"CIQRCodeGenerator") else{return nil}
         filter.setValue(Data(address.utf8),forKey:"inputMessage")
         filter.setValue("M",forKey:"inputCorrectionLevel")
-        guard let image=filter.outputImage?.transformed(by:CGAffineTransform(scaleX:8,y:8)),
-              let cg=CIContext().createCGImage(image,from:image.extent) else{return nil}
+        guard let image=filter.outputImage?.transformed(by:CGAffineTransform(scaleX:8,y:8)),let cg=CIContext().createCGImage(image,from:image.extent) else{return nil}
         return NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height))
     }
+    private func kindIcon(_ kind:String)->String {
+        switch kind{case "Text":return "text.alignleft";case "Rich text":return "doc.richtext";case "Image":return "photo";case "Files":return "folder";default:return "doc.on.doc"}
+    }
+    private func clipRow(_ clip:Clip)->some View{
+        let selected=session.selected.contains(clip.id)
+        return Button{session.choose(clip.id,!selected)}label:{
+            HStack(spacing:10){
+                Image(systemName:kindIcon(clip.kind)).font(.system(size:16,weight:.medium)).foregroundStyle(accent).frame(width:34,height:34)
+                    .background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                VStack(alignment:.leading,spacing:4){
+                    Text(clip.summary).font(.system(size:13,weight:.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(store.tr(clip.kind)+" · "+clip.app).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength:3)
+                Image(systemName:selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? accent : Color.secondary).font(.system(size:19))
+            }.padding(9).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                .background(selected ? accent.opacity(0.14) : Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:10,style:.continuous))
+        }.buttonStyle(.plain).accessibilityLabel(clip.summary).accessibilityValue(selected ? store.local("Đã chọn","Selected") : store.local("Chưa chọn","Not selected"))
+    }
+    private var selectionPanel:some View{
+        VStack(alignment:.leading,spacing:10){
+            HStack{
+                Text(store.local("Nội dung chia sẻ","Shared content")).font(.headline)
+                Spacer()
+                Text("\(session.selected.count)/30").font(.system(.caption,design:.monospaced)).foregroundStyle(accent)
+            }
+            HStack(spacing:8){
+                HStack(spacing:8){
+                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                    TextField(store.local("Tìm clipboard…","Search clipboard…"),text:$session.search).textFieldStyle(.plain)
+                }.padding(10).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
+                Menu{
+                    ForEach(["All types","Text","Rich text","Image","Files","Other"],id:\.self){kind in Button(store.tr(kind)){typeFilter=kind}}
+                }label:{Label(store.tr(typeFilter),systemImage:"line.3.horizontal.decrease").font(.caption)}.menuStyle(.borderlessButton).fixedSize()
+            }
+            if filtered.isEmpty{Text(store.local("Không có mục phù hợp","No matching items")).font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:55)}
+            else{
+                ScrollView{
+                    LazyVStack(spacing:6){ForEach(filtered){clipRow($0)}}.padding(.horizontal,2)
+                }.frame(height:238).ocpSoftScrollEdges()
+            }
+            HStack{
+                Text(store.local("Chỉ chia sẻ mục đã chọn.","Only selected items are shared.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(store.local("Bỏ chọn","Clear")){session.selected.removeAll()}.buttonStyle(.plain).foregroundStyle(accent).disabled(session.selected.isEmpty)
+            }
+        }.padding(12).background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+    }
+    private var consentPanel:some View{
+        VStack(alignment:.leading,spacing:9){
+            Toggle(isOn:Binding(get:{session.consent},set:{session.setConsent($0)})){
+                Text(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ qua Cloudflare HTTPS, thêm/sửa/xóa các mục đã chọn. Không chia sẻ thông tin bí mật.","Allow selected items through Cloudflare HTTPS, including add/edit/delete. Never share secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm/sửa/xóa. HTTP nội bộ không mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
+            }.toggleStyle(.checkbox)
+            Text(store.local("Tối đa 30 mục · 96 MB mỗi phiên · tệp tải lên tối đa 16 MB. Chỉ tệp thường còn tồn tại; không truyền thư mục.","Up to 30 items · 96 MB per session · uploads up to 16 MB. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Button{session.start(store)}label:{Label(store.local("Tạo mã QR","Create QR"),systemImage:"qrcode").frame(maxWidth:.infinity)}
+                .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true)).disabled(!session.consent || !store.canManagePhoneClips)
+        }.padding(12).background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+    }
+    private var activePanel:some View{
+        VStack(spacing:12){
+            if let image=qr(session.address),!session.address.isEmpty{
+                Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(13).background(Color.white,in:RoundedRectangle(cornerRadius:15))
+                Text(session.effectiveMode == .internet ? store.local("Quét QR và xác nhận kết nối trên Mac.","Scan QR and approve on Mac.") : store.local("Quét QR khi hai máy cùng Wi-Fi / hotspot.","Scan QR on the same Wi-Fi / hotspot.")).font(.caption).multilineTextAlignment(.center)
+            }else{ProgressView().controlSize(.small);Text(store.local("Đang tạo QR…","Preparing QR…")).font(.caption)}
+            if session.awaitingApproval{Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))}
+            if session.connected{Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
+            Text(store.local("Phiên chia sẻ tối đa 5 phút.","Session lasts up to five minutes.")).font(.caption).foregroundStyle(.secondary)
+            HStack{
+                Button(store.local("Dừng chia sẻ","Stop sharing")){session.stop()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
+                Button(session.effectiveMode == .local ? "Internet" : store.local("Nội bộ","Local")){session.chooseMode(session.effectiveMode == .local ? .internet : .local)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
+            }
+        }.padding(20).frame(maxWidth:.infinity).background(palette.surface,in:RoundedRectangle(cornerRadius:16,style:.continuous))
+    }
     var body:some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Label(store.local("Quản lý bằng điện thoại","Phone manager"),systemImage:"qrcode").font(.title2.bold())
-                Spacer();Button(store.tr("Done")){session.stop();dismiss()}
+        VStack(alignment:.leading,spacing:12){
+            HStack(spacing:10){
+                Image(systemName:"qrcode").font(.system(size:23,weight:.medium)).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:12))
+                VStack(alignment:.leading,spacing:3){Text(store.local("Quản lý điện thoại","Phone manager")).font(.title2.bold());Text("Open Clipboard Pro").font(.caption).foregroundStyle(.secondary)}
+                Spacer()
+                Button{session.stop();dismiss()}label:{Image(systemName:"xmark").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
-            if session.active {
-                if let image=qr(session.address),!session.address.isEmpty {
-                    HStack {Spacer();Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(12).background(Color.white);Spacer()}
-                    Text(session.effectiveMode == .internet ? store.local("Quét bằng camera từ bất kỳ mạng Internet nào. Xác nhận trên Mac khi điện thoại kết nối.","Scan from any Internet connection. Approve the phone on the Mac.") : store.local("Quét bằng camera khi hai máy cùng Wi-Fi/hotspot. Không cần Internet.","Scan on the same Wi-Fi/hotspot. No Internet required.")).font(.caption)
-                } else { HStack {ProgressView().controlSize(.small);Text(store.local("Đang tạo QR…","Preparing QR…")).font(.caption)} }
-                if session.awaitingApproval {
-                    Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(.borderedProminent)
-                }
-                if session.connected {Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
-                Text(store.local("Phiên chia sẻ tối đa 5 phút.","Session lasts up to five minutes.")).font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button(store.local("Dừng chia sẻ","Stop sharing")){session.stop()}.buttonStyle(.borderedProminent)
-                    if session.effectiveMode == .local {
-                        Button(store.local("Khác Wi-Fi? Dùng Internet","Different Wi-Fi? Use Internet")){session.chooseMode(.internet)}
-                    } else {
-                        Button(store.local("Dùng nội bộ","Use LAN")){session.chooseMode(.local)}
-                    }
-                }
-            } else {
-                modePicker
-                Divider()
-                Text(store.local("Chọn văn bản muốn quản lý (tối đa 30 mục). Không chọn mục nào nếu chỉ muốn thêm mới.","Select text to manage (up to 30 items). Leave empty to add new text only.")).font(.caption)
-                TextField(store.local("Tìm văn bản…","Find text…"),text:$session.search).textFieldStyle(.roundedBorder)
-                ScrollView {
-                    LazyVStack(alignment:.leading,spacing:6) {
-                        ForEach(store.clips.filter{OCPPhoneSession.eligible($0) && (session.search.isEmpty || $0.summary.localizedCaseInsensitiveContains(session.search))}) { clip in
-                            Toggle(isOn:Binding(get:{session.selected.contains(clip.id)},set:{session.choose(clip.id,$0)})) {
-                                Text(clip.summary).lineLimit(2)
-                            }.toggleStyle(.checkbox)
-                        }
-                    }
-                }.frame(height:145).ocpSoftScrollEdges()
-                Text(store.local("Đã chọn \(session.selected.count)/30","Selected \(session.selected.count)/30")).font(.caption)
-                Toggle(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ các mục đã chọn qua Cloudflare HTTPS. Cloudflare là bên trung gian; không chia sẻ mật khẩu/API key.","Allow selected items via Cloudflare HTTPS. Cloudflare is an intermediary; do not share passwords/API keys.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa mục đã chia sẻ. HTTP nội bộ không mã hóa.","I trust this network and allow changes to shared items. Local HTTP is not encrypted."),isOn:Binding(get:{session.consent},set:{session.setConsent($0)})).toggleStyle(.checkbox).font(.caption)
-                Button(store.local("Tạo QR","Create QR")){session.start(store)}.buttonStyle(.borderedProminent).disabled(!session.consent || !store.canManagePhoneClips)
-            }
-            if !session.notice.isEmpty {Text(session.notice).font(.caption).foregroundStyle(.orange)}
-        }.padding(16).frame(width:440).onAppear{session.observeNetwork()}.onDisappear{session.finish()}
-        .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
+            if session.active{activePanel}else{modePicker;selectionPanel;consentPanel}
+            if !session.notice.isEmpty{Text(session.notice).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)}
+        }.padding(16).frame(width:480).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
+            .onAppear{session.observeNetwork()}.onDisappear{session.finish()}
+            .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
     }
 }

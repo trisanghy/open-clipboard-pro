@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.26"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.27"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1360,7 +1360,7 @@ final class Store: ObservableObject {
         status = clips[i].isPinned ? "Pinned to top" : "Unpinned"
         prune(); save()
     }
-    // QR management is scoped to explicitly shared plain-text clips.
+    // QR management is scoped to explicitly shared clipboard items.
     var canManagePhoneClips: Bool { historyReadable && !updateInProgress && !queuePastePending }
     func addPhoneText(_ text: String) -> UUID? {
         guard canManagePhoneClips, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
@@ -1369,6 +1369,21 @@ final class Store: ObservableObject {
         guard !clips.contains(where:{$0.fingerprint == clip.fingerprint}) else { return nil }
         clips.insert(clip,at:0); rebuildIndex(); prune(); save(); flush()
         return clip.id
+    }
+    // Imports are inert local files. Never execute, expand archives or overwrite existing files.
+    func addPhoneFile(_ name:String,_ data:Data)->UUID? {
+        guard canManagePhoneClips,data.count<=OCPPhoneTransfer.maxUpload else{return nil}
+        let fm=FileManager.default
+        let folder=dir.appendingPathComponent("Phone Imports",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
+        let url=folder.appendingPathComponent(OCPPhoneTransfer.safeName(name),isDirectory:false)
+        do{
+            try fm.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try data.write(to:url,options:.atomic)
+            try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+            let clip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(url.absoluteString.utf8)])],app:"Open Clipboard Phone",bundle:"")
+            clips.insert(clip,at:0);rebuildIndex();prune();save();flush()
+            return clip.id
+        }catch{try? fm.removeItem(at:folder);self.error=error.localizedDescription;return nil}
     }
     func editText(_ id: UUID, _ value: String) -> Bool {
         guard let i = clips.firstIndex(where: { $0.id == id }), clips[i].canEditText, !value.isEmpty else { return false }
@@ -3842,6 +3857,19 @@ func runStorageSelfTest() throws {
     func verify(_ condition: @autoclosure () -> Bool, _ message: String) throws {
         if !condition() { throw NSError(domain: "OpenClipboardSelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
+    let phonePlain=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("phone".utf8)])],app:"Test",bundle:"")
+    let phoneRich=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("rich".utf8),NSPasteboard.PasteboardType.rtf.rawValue:Data("{\\rtf1 rich}".utf8)])],app:"Test",bundle:"")
+    let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
+    try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
+    try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:10).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
+    try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:1).omitted==1,"phone session limit")
+    let phoneFile=root.appendingPathComponent("fixture.bin")
+    try Data([1,2,3]).write(to:phoneFile)
+    let phoneFileClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(phoneFile.absoluteString.utf8)])],app:"Test",bundle:"")
+    try verify(OCPPhoneTransfer.snapshot(phoneFileClip,budget:10).assets.first?.data==Data([1,2,3]),"phone original file bytes")
+    let symlink=root.appendingPathComponent("phone-link")
+    try FileManager.default.createSymbolicLink(at:symlink,withDestinationURL:phoneFile)
+    try verify(OCPPhoneTransfer.fileData(symlink,limit:100)==nil && OCPPhoneTransfer.fileData(root,limit:100)==nil,"phone refuses symlinks and directories")
     let testKey = Data(repeating: 0, count: 32)
     let testPacket = Data([79,67,80,49,0,0,0,0,0,0,0,0,0,0,0,0,150,167,41,61,35,96,75,110,100,78,173,211,90,243,242,24,182,107,31,91,253,244,158,143,1,177,68,33,137,67,192,71])
     let testPlain = try PortableSync.open(testPacket, key:testKey)
