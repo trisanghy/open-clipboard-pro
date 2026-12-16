@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.29"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.30"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -164,7 +164,7 @@ struct Payload: Codable, Hashable {
 }
 // History thumbnails are derived on demand; never decode a full-size NSImage
 // for a list row or just to display the source dimensions.
-private final class ClipboardThumbnailCache {
+final class ClipboardThumbnailCache {
     static let shared = ClipboardThumbnailCache()
     private final class Preview {
         let image: NSImage?

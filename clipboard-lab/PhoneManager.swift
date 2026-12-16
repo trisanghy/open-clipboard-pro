@@ -720,8 +720,16 @@ struct OCPPhoneManagerView: View {
         let selected=session.selected.contains(clip.id)
         return Button{session.choose(clip.id,!selected)}label:{
             HStack(spacing:10){
-                Image(systemName:kindIcon(clip.kind)).font(.system(size:16,weight:.medium)).foregroundStyle(accent).frame(width:34,height:34)
+                Group {
+                    if clip.kind == "Image", let thumbnail = ClipboardThumbnailCache.shared.thumbnail(clip) {
+                        Image(nsImage:thumbnail).resizable().scaledToFit().padding(2)
+                    } else {
+                        Image(systemName:kindIcon(clip.kind)).font(.system(size:16,weight:.medium)).foregroundStyle(accent)
+                    }
+                }.frame(width:38,height:38)
                     .background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                    .clipShape(RoundedRectangle(cornerRadius:9))
+                    .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:4){
                     Text(clip.summary).font(.system(size:13,weight:.medium)).lineLimit(2).multilineTextAlignment(.leading)
                     Text(store.tr(clip.kind)+" · "+clip.app).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
