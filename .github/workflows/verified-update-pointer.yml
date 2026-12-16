@@ -14,11 +14,15 @@ jobs:
   publish:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.pointer.outputs.source_sha }}
+      mac_build: ${{ steps.pointer.outputs.mac_build }}
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ github.event.workflow_run.id }}
     steps:
       - name: Match completed successful run to immutable preview
+        id: pointer
         shell: bash
         run: |
           set -euo pipefail
@@ -52,3 +56,25 @@ jobs:
           blob="$(jq -r .sha current.json)"
           payload="$(base64 -w0 pointer.json)"
           gh api --method PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" -f message="Publish verified OCP update from CI $RUN_ID" -f content="$payload" >/dev/null
+          # Read back the public update catalog before allowing any Windows build.
+          gh api "repos/$repo/contents/$path?ref=$branch" --jq .content | base64 -d > published.json
+          python3 - <<'PY'
+          import json,os
+          expected=json.load(open("pointer.json"))
+          actual=json.load(open("published.json"))
+          assert actual==expected, "Verified update pointer did not publish expected DMG"
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              print("source_sha="+actual["preview"]["source_sha"],file=f)
+              print("mac_build="+str(actual["preview"]["build"]),file=f)
+          PY
+  windows:
+    name: Windows only after verified macOS update is published
+    needs: publish
+    if: needs.publish.outputs.source_sha != ''
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/clipboard-windows.yml
+    with:
+      source_sha: ${{ needs.publish.outputs.source_sha }}
+      mac_build: ${{ needs.publish.outputs.mac_build }}

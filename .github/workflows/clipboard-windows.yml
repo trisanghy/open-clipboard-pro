@@ -1,9 +1,18 @@
 name: Open Clipboard Pro - Windows portable preview
 on:
-  push:
-    branches: [main]
-    paths: ['clipboard-lab/**', 'tools/ci/**', '.github/workflows/clipboard-windows.yml', '.github/workflows/clipboard-lab.yml']
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source of the published, verified macOS update
+        required: true
+        type: string
+      mac_build:
+        description: Verified macOS build number
+        required: true
+        type: string
+env:
+  OCP_SOURCE_SHA: ${{ inputs.source_sha }}
+  OCP_MAC_BUILD: ${{ inputs.mac_build }}
 permissions:
   contents: read
 concurrency:
@@ -16,14 +25,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
       - run: sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 && sudo apt-get install -y --no-install-recommends g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
       - name: Cross-compile Win32 x86 and x64
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$OCP_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$OCP_MAC_BUILD" =~ ^[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$OCP_SOURCE_SHA"
           mkdir -p dist
           for arch in i686 x86_64; do
-            "$arch-w64-mingw32-g++-posix" -std=c++17 -DOCP_BUILD="L\"$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:7}\"" -finput-charset=UTF-8 -Os -municode -mwindows -static -static-libgcc -static-libstdc++ -Wl,--subsystem,windows:6.01 clipboard-lab/windows/main.cpp clipboard-lab/lan/lan.cpp -o "dist/OpenClipboardPro-$arch.exe" -lcomctl32 -lcrypt32 -lshell32 -ladvapi32 -lole32 -lgdi32 -luser32 -lgdiplus -lcomdlg32 -lbcrypt -lwinmm -lws2_32
+            "$arch-w64-mingw32-g++-posix" -std=c++17 -DOCP_BUILD="L\"$OCP_MAC_BUILD-${OCP_SOURCE_SHA:0:7}\"" -finput-charset=UTF-8 -Os -municode -mwindows -static -static-libgcc -static-libstdc++ -Wl,--subsystem,windows:6.01 clipboard-lab/windows/main.cpp clipboard-lab/lan/lan.cpp -o "dist/OpenClipboardPro-$arch.exe" -lcomctl32 -lcrypt32 -lshell32 -ladvapi32 -lole32 -lgdi32 -luser32 -lgdiplus -lcomdlg32 -lbcrypt -lwinmm -lws2_32
             "$arch-w64-mingw32-objdump" -p "dist/OpenClipboardPro-$arch.exe" > "dist/imports-$arch.txt"
           done
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
@@ -38,6 +51,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
       - uses: actions/download-artifact@v4
         with:
           name: clipboard-windows-build
@@ -59,6 +74,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
       - uses: actions/download-artifact@v4
         with:
           name: clipboard-windows-tested
@@ -86,12 +103,17 @@ jobs:
             git -C "$tmp" switch --orphan "$branch"
           fi
           mkdir -p "$tmp/windows"
+          # Do not overwrite a newer Windows preview if a prior run finishes late.
+          if [[ -s "$tmp/windows/latest.json" ]]; then
+            previous="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mac_build",0))' "$tmp/windows/latest.json")"
+            if (( previous > OCP_MAC_BUILD )); then echo "Newer Windows preview already published"; exit 0; fi
+          fi
           cp dist/*.exe dist/*.zip dist/SHA256SUMS.txt "$tmp/windows/"
           rm -f "$tmp/windows/"*.png
           python3 - "$tmp/windows/latest.json" <<'PY'
           import json,os,sys
           with open(sys.argv[1],"w") as f:
-              json.dump(dict(source_sha=os.environ["GITHUB_SHA"],run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"])),f)
+              json.dump(dict(source_sha=os.environ["OCP_SOURCE_SHA"],mac_build=int(os.environ["OCP_MAC_BUILD"]),run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"])),f)
           PY
           git -C "$tmp" config user.name 'github-actions[bot]'
           git -C "$tmp" config user.email '41898282+github-actions[bot]@users.noreply.github.com'

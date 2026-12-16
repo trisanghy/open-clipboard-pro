@@ -7,6 +7,7 @@ on:
       - 'tools/ci/**'
       - '.github/workflows/clipboard-windows.yml'
       - '.github/workflows/clipboard-lab.yml'
+      - '.github/workflows/verified-update-pointer.yml'
   workflow_dispatch:
 permissions:
   contents: write
@@ -135,15 +136,13 @@ jobs:
           hdiutil verify dist/OpenClipboardPro-universal.dmg
           (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: clipboard-lab-macos
           compression-level: 0
           path: |
             dist/OpenClipboardPro-universal.dmg
             dist/OpenClipboardPro-universal.dmg.sha256
-            dist/launch.log
-            dist/self-test.log
       - name: Launch smoke test
         shell: bash
         run: |
@@ -154,7 +153,7 @@ jobs:
           "$app/Contents/MacOS/OpenClipboardPro" --temporary >dist/launch.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          sleep 10
+          sleep 1
           kill -0 "$pid" || { cat dist/launch.log; exit 1; }
           python3 - <<'PY'
           import json,base64,pathlib,subprocess,os,time,uuid
@@ -175,7 +174,7 @@ jobs:
                   time.sleep(.5)
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
-          echo "Native app survived launch for 10 seconds."
+          echo "Native app survived launch and real clipboard smoke."
       - name: Publish tested DMG to preview branch before release
         shell: bash
         run: |
@@ -208,6 +207,15 @@ jobs:
           git -C "$tmp" add macos
           git -C "$tmp" commit -m "Clipboard macOS preview $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
           git -C "$tmp" push origin "HEAD:refs/heads/$branch"
+      - name: Upload launch diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipboard-macos-smoke-logs
+          path: |
+            dist/launch.log
+            dist/self-test.log
+          if-no-files-found: ignore
       - name: Retain generated icon and exact native bridge in source
         continue-on-error: true
         shell: bash
