@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.27"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.28"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1836,6 +1836,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     // Move the utility window to the active Space instead of activating its previous Space.
     static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    static func historyLevel(floating:Bool)->NSWindow.Level {floating ? .floating : .normal}
+    static func historySpaceBehavior(floating:Bool)->NSWindow.CollectionBehavior {
+        floating ? clipboardSpaceBehavior : [.moveToActiveSpace]
+    }
     static func hasUsableScreenArea(_ frame: NSRect, screens: [NSRect]) -> Bool {
         screens.contains { screen in
             let overlap = frame.intersection(screen)
@@ -1843,8 +1847,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func revealOnActiveSpace(_ panel: NSWindow, moveToActiveSpace: Bool = true) {
-        if moveToActiveSpace && panel.collectionBehavior != Self.clipboardSpaceBehavior {
-            panel.collectionBehavior = Self.clipboardSpaceBehavior
+        let behavior = panel === window ? Self.historySpaceBehavior(floating:store.floating) : Self.clipboardSpaceBehavior
+        if moveToActiveSpace && panel.collectionBehavior != behavior {
+            panel.collectionBehavior = behavior
         }
         if moveToActiveSpace && panel.isVisible && !panel.isOnActiveSpace { panel.orderOut(nil) }
         if panel.isMiniaturized { panel.deminiaturize(nil) }
@@ -1852,8 +1857,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.center()
         }
         panel.ignoresMouseEvents = false
-        panel.orderFrontRegardless()
+        if panel === window { updateFloatingLevel() }
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if panel.level != .normal { panel.orderFrontRegardless() }
         panel.makeKeyAndOrderFront(nil)
         // Do not order an attached sheet as an independent window.
         panel.attachedSheet?.makeKey()
@@ -1887,14 +1893,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.contentView = nil
             if self.settingsWindow === panel { self.settingsWindow = nil }
             self.registerKeys()
+            self.updateFloatingLevel()
         }
+        updateFloatingLevel()
     }
     private func closeSettings() {
         guard let panel = settingsWindow, window.attachedSheet === panel else { return }
         window.endSheet(panel)
     }
     func updateFloatingLevel() {
-        window?.level = store.floating ? .floating : .normal
+        guard let window else{return}
+        let level=Self.historyLevel(floating:store.floating)
+        window.level=level
+        window.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
+        // A visible settings/QR sheet must not retain a prior floating level.
+        if let sheet=window.attachedSheet{sheet.level=level}
+        if let settingsWindow,settingsWindow !== window.attachedSheet{settingsWindow.level=level}
+    }
+    func applicationDidResignActive(_ notification:Notification){
+        guard !store.floating else{return}
+        updateFloatingLevel()
+        // Accessory apps can keep their normal windows above the newly active
+        // application after a sheet was raised. Lower this window without
+        // closing it or changing separately pinned notes.
+        if let window,window.isVisible,!window.isMiniaturized {window.order(.below,relativeTo:0)}
     }
     var statusItem: NSStatusItem!
     func updateMenuBarVisibility() {
@@ -1949,7 +1971,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.isMovableByWindowBackground = true
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
-        window.collectionBehavior = Self.clipboardSpaceBehavior
+        updateFloatingLevel()
         applyWindowTheme()
         if !hidden { ensureHistoryView() }
         if !window.setFrameUsingName("OpenClipboardCompactMain") { window.center() }
@@ -3863,6 +3885,8 @@ func runStorageSelfTest() throws {
     try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:10).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:1).omitted==1,"phone session limit")
+    try verify(Controller.historyLevel(floating:false) == .normal && Controller.historyLevel(floating:true) == .floating,"history floating level")
+    try verify(!Controller.historySpaceBehavior(floating:false).contains(.fullScreenAuxiliary) && Controller.historySpaceBehavior(floating:true).contains(.fullScreenAuxiliary),"history normal window space policy")
     let phoneFile=root.appendingPathComponent("fixture.bin")
     try Data([1,2,3]).write(to:phoneFile)
     let phoneFileClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(phoneFile.absoluteString.utf8)])],app:"Test",bundle:"")

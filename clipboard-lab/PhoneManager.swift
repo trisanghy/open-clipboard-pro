@@ -99,10 +99,10 @@ private enum OCPQuickTunnel {
     static let version="2026.12.0"
     #if arch(arm64)
     static let architecture="arm64"
-    static let digest="95b34a85e06aa1d11e3b62fc305fa41078f33db0774f9c6ef5a298f52b1ba9dc"
+    static let digest="898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60"
     #else
     static let architecture="amd64"
-    static let digest="0a36e20797f48bf8db09baa95a99a5f1293ebdc027b46ad9bc82b3166e0d791b"
+    static let digest="09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7"
     #endif
     static func error(_ text:String)->NSError {
         NSError(domain:"OCPQuickTunnel",code:1,userInfo:[NSLocalizedDescriptionKey:text])
@@ -129,7 +129,8 @@ private enum OCPQuickTunnel {
             let (temp,response)=try await URLSession.shared.download(for:request)
             defer{try? fm.removeItem(at:temp)}
             try Task.checkCancellation()
-            guard (response as? HTTPURLResponse)?.statusCode==200,valid(temp) else {throw error("Cloudflared download/checksum failed.")}
+            guard let http=response as? HTTPURLResponse,http.statusCode==200 else {throw error("Cloudflared download failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)).")}
+            guard valid(temp) else {throw error("Cloudflared SHA-256 mismatch. Download rejected.")}
             let data=try Data(contentsOf:temp)
             try data.write(to:archive,options:.atomic)
         }
@@ -153,6 +154,14 @@ private enum OCPQuickTunnel {
         try Task.checkCancellation()
         return executable
     }
+    static func failureReason(_ file:URL)->String{
+        guard let data=try? Data(contentsOf:file),let log=String(data:data.suffix(64000),encoding:.utf8) else{return "Tunnel đã ngắt / Tunnel disconnected."}
+        let lower=log.lowercased()
+        if lower.contains("429") || lower.contains("rate limit"){return "Cloudflare đang giới hạn yêu cầu. Thử lại sau hoặc dùng Nội bộ / Cloudflare rate limit."}
+        if lower.contains("timeout") || lower.contains("7844") || lower.contains("connection refused"){return "Không kết nối được Cloudflare qua TCP 7844. Kiểm tra mạng hoặc thử Nội bộ / Cloudflare connection failed."}
+        if lower.contains("certificate") || lower.contains("x509"){return "Lỗi chứng chỉ HTTPS. Kiểm tra ngày giờ và mạng / TLS certificate error."}
+        return "Tunnel đã ngắt. Thử lại Internet hoặc chọn Nội bộ / Tunnel disconnected."
+    }
     static func publicURL(_ log:String)->URL? {
         guard let range=log.range(of:#"https://[a-z0-9-]+\.trycloudflare\.com\b"#,options:.regularExpression),
               let url=URL(string:String(log[range])),url.scheme=="https",
@@ -164,12 +173,12 @@ private enum OCPQuickTunnel {
     static let watchdog = #"""
 set -eu
 parent="$1"; exe="$2"; origin="$3"
-"$exe" tunnel --no-autoupdate --url "$origin" &
+"$exe" tunnel --no-autoupdate --protocol http2 --url "$origin" &
 child=$!
 cleanup() { kill -TERM "$child" 2>/dev/null || true; for i in 1 2 3 4 5; do kill -0 "$child" 2>/dev/null || break; sleep .2; done; kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; }
 trap cleanup EXIT
 trap 'exit 0' TERM INT HUP
-while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null && (( SECONDS < 300 )); do sleep 1; done
+while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null && (( SECONDS < 420 )); do sleep 1; done
 """#
 }
 
@@ -386,7 +395,7 @@ private final class OCPPhoneSession:ObservableObject {
         scope=Set(chosen.map(\.id));snapshots.removeAll()
         for clip in chosen {capture(clip)}
         self.store=store
-        expires=Date().addingTimeInterval(300)
+        expires=Date().addingTimeInterval(resolved == .internet ? 420 : 300)
         generation=UUID()
         let current=generation
         do {
@@ -414,10 +423,16 @@ private final class OCPPhoneSession:ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline:.now()+60){[weak self] in self?.close(id)}
             }
             server.start(queue:.main)
-            DispatchQueue.main.asyncAfter(deadline:.now()+300){[weak self] in
-                if self?.generation==current { self?.stop();self?.notice="Phiên đã hết hạn. / Session expired." }
-            }
+            if resolved == .local {scheduleExpiry(current)}
+
         } catch {stop();notice=error.localizedDescription}
+    }
+    private func scheduleExpiry(_ current:UUID){
+        expires=Date().addingTimeInterval(300)
+        DispatchQueue.main.asyncAfter(deadline:.now()+300){[weak self] in
+            guard let self,self.generation==current else{return}
+            self.stop();self.notice="Phiên đã hết hạn. / Session expired."
+        }
     }
     private func startTunnel(port:UInt16,current:UUID) {
         notice="Đang chuẩn bị kết nối Internet…"
@@ -448,12 +463,13 @@ private final class OCPPhoneSession:ObservableObject {
                     try? handle.close()
                     DispatchQueue.main.async {
                         guard let self=self,self.generation==current,self.active else{return}
-                        self.stop();self.notice="Tunnel đã ngắt. Chọn Nội bộ hoặc thử lại Internet."
+                        let reason=OCPQuickTunnel.failureReason(log)
+                        self.stop();self.notice=reason
                     }
                 }
                 try process.run();self.tunnel=process
                 self.notice="Đang tạo đường dẫn HTTPS…"
-                for _ in 0..<40 {
+                for _ in 0..<90 {
                     try Task.checkCancellation()
                     guard self.generation==current,self.active,process.isRunning else{return}
                     if let data=try? Data(contentsOf:log,options:.mappedIfSafe),data.count<1_000_000,
@@ -465,18 +481,19 @@ private final class OCPPhoneSession:ObservableObject {
                            response.url?.host==publicURL.host,body==Data(Self.page.utf8) {
                             guard self.generation==current,self.active else{return}
                             self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
+                            self.scheduleExpiry(current)
                             self.notice="";return
                         }
                     }
                     try await Task.sleep(nanoseconds:500_000_000)
                 }
-                throw OCPQuickTunnel.error("Không tạo được HTTPS. Kiểm tra Internet hoặc chọn Nội bộ.")
+                throw OCPQuickTunnel.error(OCPQuickTunnel.failureReason(log))
             } catch {
                 if self.generation==current {self.stop();self.notice=error.localizedDescription}
                 else {try? FileManager.default.removeItem(at:directory)}
             }
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+90){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+110){[weak self] in
             guard let self=self,self.generation==current,self.address.isEmpty,self.active else{return}
             self.stop();self.notice="Internet không phản hồi. Thử lại hoặc chọn Nội bộ."
         }
