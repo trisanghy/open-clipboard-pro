@@ -268,26 +268,54 @@ while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 1;
 """#
 }
 
-// A session exposes only an explicit, bounded snapshot. Never serve a path
+// A session exposes only explicitly selected assets. Never serve a path
 // supplied by the browser or render untrusted HTML/SVG as web content.
 enum OCPPhoneTransfer {
-    static let maxAsset=50*1024*1024
-    static let maxUpload=16*1024*1024
-    static let maxSession=96*1024*1024
+    // Transport chunks bound RAM use, not total file or session size.
+    static let chunkSize=4*1024*1024
     static let maxAssets=80
+    struct FileAsset {
+        let url:URL
+        let info:stat
+        var size:Int64 {info.st_size}
+        static func capture(_ url:URL)->FileAsset? {
+            guard url.isFileURL,url.host==nil || url.host=="" || url.host=="localhost" else{return nil}
+            let fd=url.path.withCString{Darwin.open($0,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)}
+            guard fd>=0 else{return nil}
+            defer{Darwin.close(fd)}
+            var st=stat()
+            guard fstat(fd,&st)==0,(st.st_mode & mode_t(S_IFMT))==mode_t(S_IFREG),st.st_size>=0 else{return nil}
+            return FileAsset(url:url,info:st)
+        }
+        func matches(_ fd:Int32)->Bool {
+            var st=stat()
+            return fstat(fd,&st)==0 && (st.st_mode & mode_t(S_IFMT))==mode_t(S_IFREG) &&
+                st.st_dev==info.st_dev && st.st_ino==info.st_ino && st.st_size==info.st_size &&
+                st.st_mtimespec.tv_sec==info.st_mtimespec.tv_sec && st.st_mtimespec.tv_nsec==info.st_mtimespec.tv_nsec &&
+                st.st_ctimespec.tv_sec==info.st_ctimespec.tv_sec && st.st_ctimespec.tv_nsec==info.st_ctimespec.tv_nsec
+        }
+        func openHandle()->FileHandle? {
+            let fd=url.path.withCString{Darwin.open($0,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)}
+            guard fd>=0 else{return nil}
+            guard matches(fd) else{Darwin.close(fd);return nil}
+            return FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+        }
+    }
     struct Asset {
         let name:String
         let mime:String
         let format:String
-        let data:Data
-        var preview:Bool {["image/png","image/jpeg","image/gif","image/webp"].contains(mime)}
+        let data:Data?
+        let file:FileAsset?
+        var size:Int64 {file?.size ?? Int64(data?.count ?? 0)}
+        // A thumbnail is optional; unrestricted original downloads remain available.
+        var preview:Bool {size<=8*1024*1024 && ["image/png","image/jpeg","image/gif","image/webp"].contains(mime)}
     }
     struct Snapshot {
         let updated:Date
         let revision:String
         let assets:[Asset]
         let omitted:Int
-        var bytes:Int {assets.reduce(0){$0+$1.data.count}}
     }
     static func eligible(_ clip:Clip)->Bool {clip.items.contains{!$0.formats.isEmpty}}
     static func editable(_ clip:Clip)->Bool {
@@ -298,38 +326,22 @@ enum OCPPhoneTransfer {
         let name=cleaned.trimmingCharacters(in:.whitespacesAndNewlines)
         return name.isEmpty || name=="." || name==".." ? "clipboard.bin" : name
     }
-    static func fileData(_ url:URL,limit:Int)->Data? {
-        guard url.isFileURL,url.host==nil || url.host=="" || url.host=="localhost",limit>0 else{return nil}
-        let fd=url.path.withCString{Darwin.open($0,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)}
-        guard fd>=0 else{return nil}
-        let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
-        defer{try? handle.close()}
-        var st=stat()
-        guard fstat(fd,&st)==0,(st.st_mode & mode_t(S_IFMT))==mode_t(S_IFREG),st.st_size>=0,st.st_size<=Int64(limit) else{return nil}
-        guard let data=try? handle.read(upToCount:Int(st.st_size)+1),data.count==Int(st.st_size) else{
-            return st.st_size==0 ? Data() : nil
-        }
-        return data
-    }
-    static func snapshot(_ clip:Clip,budget:Int)->Snapshot {
-        var remaining=max(0,budget),assets:[Asset]=[],omitted=0
-        func add(_ name:String,_ mime:String,_ format:String,_ data:Data) {
-            guard assets.count<maxAssets,data.count<=maxAsset,data.count<=remaining else{omitted+=1;return}
-            remaining-=data.count;assets.append(Asset(name:safeName(name),mime:mime,format:format,data:data))
-        }
+    static func snapshot(_ clip:Clip)->Snapshot {
+        var assets:[Asset]=[],omitted=0
         for (n,item) in clip.items.enumerated() {
             for key in item.formats.keys.sorted() {
                 guard let data=item.formats[key] else{continue}
+                guard assets.count<maxAssets else{omitted+=1;continue}
                 if key==NSPasteboard.PasteboardType.fileURL.rawValue {
-                    guard assets.count<maxAssets,let value=String(data:data,encoding:.utf8),let url=URL(string:value),
-                          let bytes=fileData(url,limit:min(maxAsset,remaining)) else{omitted+=1;continue}
+                    guard let value=String(data:data,encoding:.utf8),let url=URL(string:value),
+                          let file=FileAsset.capture(url) else{omitted+=1;continue}
                     let type=UTType(filenameExtension:url.pathExtension)
-                    add(url.lastPathComponent,type?.preferredMIMEType ?? "application/octet-stream","file",bytes)
+                    assets.append(Asset(name:safeName(url.lastPathComponent),mime:type?.preferredMIMEType ?? "application/octet-stream",format:"file",data:nil,file:file))
                 } else {
                     let type=UTType(key)
                     let ext=type?.preferredFilenameExtension ?? "bin"
                     let name="clipboard-\(n+1)-\(safeName(key)).\(ext)"
-                    add(name,type?.preferredMIMEType ?? "application/octet-stream",key,data)
+                    assets.append(Asset(name:safeName(name),mime:type?.preferredMIMEType ?? "application/octet-stream",format:key,data:data,file:nil))
                 }
             }
         }
@@ -339,6 +351,41 @@ enum OCPPhoneTransfer {
         guard let c=NSColor(color).usingColorSpace(.sRGB) else{return "#888888"}
         return String(format:"#%02X%02X%02X",Int((min(1,max(0,c.redComponent))*255).rounded()),Int((min(1,max(0,c.greenComponent))*255).rounded()),Int((min(1,max(0,c.blueComponent))*255).rounded()))
     }
+}
+
+// One upload at a time, sequential chunks, private temporary storage, atomic import.
+final class OCPPhoneUpload {
+    let id=UUID()
+    let name:String
+    let size:Int64
+    let folder:URL
+    let file:URL
+    private let handle:FileHandle
+    private(set) var received:Int64=0
+    private(set) var lastActivity=Date()
+    private var closed=false
+    init(name:String,size:Int64,root:URL=FileManager.default.temporaryDirectory)throws{
+        guard size>=0 else{throw CocoaError(.fileWriteUnknown)}
+        self.name=OCPPhoneTransfer.safeName(name);self.size=size
+        let folder=root.appendingPathComponent("ocp-phone-upload-"+UUID().uuidString,isDirectory:true)
+        let file=folder.appendingPathComponent("payload")
+        self.folder=folder;self.file=file
+        let fm=FileManager.default
+        try fm.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        do{
+            guard fm.createFile(atPath:file.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw CocoaError(.fileWriteUnknown)}
+            self.handle=try FileHandle(forWritingTo:file)
+        }catch{try? fm.removeItem(at:folder);throw error}
+    }
+    func append(_ data:Data,offset:Int64)throws {
+        guard !closed,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
+        try handle.write(contentsOf:data);received+=Int64(data.count);lastActivity=Date()
+    }
+    func finish()throws {
+        guard !closed,received==size else{throw CocoaError(.fileWriteUnknown)}
+        try handle.synchronize();try handle.close();closed=true
+    }
+    deinit{try? handle.close();try? FileManager.default.removeItem(at:folder)}
 }
 
 private final class OCPPhoneSession:ObservableObject {
@@ -387,7 +434,16 @@ private final class OCPPhoneSession:ObservableObject {
     private var token=""
     private var generation=UUID()
     private weak var store:Store?
-    private let maxBody=OCPPhoneTransfer.maxUpload
+    private let maxBody=OCPPhoneTransfer.chunkSize
+    private var upload:OCPPhoneUpload?
+    private var lastActivity:[UUID:Date]=[:]
+    private struct DownloadTicket {
+        let clip:UUID
+        let index:Int
+        let revision:String
+        let expires:Date
+    }
+    private var downloadTickets:[UUID:DownloadTicket]=[:]
     private var snapshots:[UUID:OCPPhoneTransfer.Snapshot]=[:]
     static let maxItems=100
     private var maxItems:Int{Self.maxItems}
@@ -398,7 +454,7 @@ private final class OCPPhoneSession:ObservableObject {
         let name:String
         let mime:String
         let format:String
-        let size:Int
+        let size:Int64
         let preview:Bool
     }
     struct Item:Codable {
@@ -437,8 +493,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     static func eligible(_ clip:Clip)->Bool {OCPPhoneTransfer.eligible(clip)}
     private func capture(_ clip:Clip){
-        let used=snapshots.filter{$0.key != clip.id}.values.reduce(0){$0+$1.bytes}
-        snapshots[clip.id]=OCPPhoneTransfer.snapshot(clip,budget:OCPPhoneTransfer.maxSession-used)
+        snapshots[clip.id]=OCPPhoneTransfer.snapshot(clip)
     }
     static func privateIP()->String? {
         var list:UnsafeMutablePointer<ifaddrs>?
@@ -541,7 +596,7 @@ private final class OCPPhoneSession:ObservableObject {
                 let id=UUID();self.connections[id]=c
                 c.start(queue:.main)
                 self.read(c,id,Data())
-                DispatchQueue.main.asyncAfter(deadline:.now()+60){[weak self] in self?.close(id)}
+                self.lastActivity[id]=Date();self.checkIdle(id)
             }
             server.start(queue:.main)
             startExpiryTimer(current)
@@ -650,7 +705,7 @@ private final class OCPPhoneSession:ObservableObject {
         expiryTimer?.invalidate();expiryTimer=nil;expires=Date.distantPast
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
-        connections.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();downloadTickets.removeAll();upload=nil;scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         approved=false;awaitingApproval=false;connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -663,13 +718,19 @@ private final class OCPPhoneSession:ObservableObject {
         } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
         tunnel=nil;tunnelDirectory=nil
     }
-    private func close(_ id:UUID) { connections.removeValue(forKey:id)?.cancel() }
+    private func close(_ id:UUID) { lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
+    private func checkIdle(_ id:UUID){
+        DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
+            guard let self,let last=self.lastActivity[id],self.connections[id] != nil else{return}
+            if Date().timeIntervalSince(last)>=60{self.close(id)}else{self.checkIdle(id)}
+        }
+    }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
         guard active,isUnexpired,connections[id] != nil else {close(id);return}
         c.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
             var all=data
-            if let chunk=chunk {all.append(chunk)}
+            if let chunk=chunk {all.append(chunk);self.lastActivity[id]=Date()}
             if all.count>self.maxBody+16384 {self.reply(c,id,413,"text/plain",Data());return}
             if let boundary=all.range(of:Data("\r\n\r\n".utf8)) {
                 guard boundary.lowerBound<=16384,let head=String(data:all[..<boundary.lowerBound],encoding:.utf8) else {self.reply(c,id,400,"text/plain",Data());return}
@@ -697,7 +758,7 @@ private final class OCPPhoneSession:ObservableObject {
         store.clips.compactMap{clip in
             guard scope.contains(clip.id),let snapshot=snapshots[clip.id],snapshot.updated==clip.updated else{return nil}
             let assets=snapshot.assets.enumerated().map{i,a in
-                AssetInfo(index:i,name:a.name,mime:a.mime,format:a.format,size:a.data.count,preview:a.preview)
+                AssetInfo(index:i,name:a.name,mime:a.mime,format:a.format,size:a.size,preview:a.preview)
             }
             return Item(id:clip.id,title:String(clip.summary.prefix(180)),kind:clip.kind,app:clip.app,text:String(clip.text.prefix(maxText)),revision:snapshot.revision,editable:OCPPhoneTransfer.editable(clip),assets:assets,omitted:snapshot.omitted)
         }
@@ -709,6 +770,16 @@ private final class OCPPhoneSession:ObservableObject {
             reply(c,id,200,"text/plain",OCPQuickTunnel.healthBody(generation));return
         }
         if method=="GET" && path=="/" {reply(c,id,200,"text/html; charset=utf-8",Data(Self.page.utf8));return}
+        // Browser downloads use short-lived one-time capabilities issued only
+        // from the authenticated API, never the session token in a URL.
+        if method=="GET",path.hasPrefix("/download/") {
+            let parts=path.split(separator:"/")
+            guard parts.count==2,let key=UUID(uuidString:String(parts[1])),
+                  let ticket=downloadTickets.removeValue(forKey:key),Date()<ticket.expires,
+                  effectiveMode != .internet || approved,
+                  let asset=sharedAsset(store,ticket.clip,ticket.index,revision:ticket.revision) else{reply(c,id,403,"text/plain",Data());return}
+            replyAsset(c,id,asset,attachment:true);return
+        }
         guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
         if effectiveMode == .internet && !approved {
             if method=="GET" && path=="/api" {awaitingApproval=true}
@@ -719,18 +790,45 @@ private final class OCPPhoneSession:ObservableObject {
             guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
             reply(c,id,200,"application/json",data);return
         }
-        if method=="GET",path.hasPrefix("/asset/"){
+        if (method=="GET" || method=="POST"),path.hasPrefix("/asset/"){
             let parts=path.split(separator:"/")
-            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),scope.contains(key),
-                  let clip=store.clips.first(where:{$0.id==key}),let snapshot=snapshots[key],snapshot.updated==clip.updated,
-                  snapshot.assets.indices.contains(index) else{reply(c,id,404,"text/plain",Data());return}
-            reply(c,id,200,"application/octet-stream",snapshot.assets[index].data);return
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),
+                  let asset=sharedAsset(store,key,index),let snapshot=snapshots[key] else{reply(c,id,404,"text/plain",Data());return}
+            if method=="POST" {
+                downloadTickets=downloadTickets.filter{$0.value.expires>Date()}
+                guard downloadTickets.count<32 else{reply(c,id,409,"text/plain",Data());return}
+                let ticket=UUID()
+                downloadTickets[ticket]=DownloadTicket(clip:key,index:index,revision:snapshot.revision,expires:Date().addingTimeInterval(120))
+                reply(c,id,200,"text/plain",Data(ticket.uuidString.utf8));return
+            }
+            replyAsset(c,id,asset,attachment:false);return
         }
-        if method=="POST" && path=="/upload" {
-            guard store.canManagePhoneClips,scope.count<maxItems,body.count<=OCPPhoneTransfer.maxUpload,
-                  let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
-                  let key=store.addPhoneFile(name,body),let clip=store.clips.first(where:{$0.id==key}) else{reply(c,id,409,"text/plain",Data());return}
-            scope.insert(key);capture(clip)
+        if method=="POST" && path.hasPrefix("/upload/") {
+            let parts=path.split(separator:"/")
+            if parts.count==2 && parts[1]=="start" {
+                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300{upload=nil}
+                guard upload==nil,store.canManagePhoneClips,scope.count<maxItems,
+                      let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
+                      let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{reply(c,id,409,"text/plain",Data());return}
+                do{
+                    let pending=try OCPPhoneUpload(name:name,size:size);upload=pending
+                    reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
+                }catch{reply(c,id,507,"text/plain",Data())};return
+            }
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
+            if parts[2]=="finish" {
+                guard body.isEmpty,store.canManagePhoneClips,scope.count<maxItems else{upload=nil;reply(c,id,409,"text/plain",Data());return}
+                do{
+                    try pending.finish()
+                    guard let key=store.addPhoneFile(pending.name,staged:pending.file),let clip=store.clips.first(where:{$0.id==key}) else{upload=nil;reply(c,id,507,"text/plain",Data());return}
+                    upload=nil;scope.insert(key);capture(clip)
+                }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
+            }else{
+                guard let offset=Int64(parts[2]),offset==pending.received else{reply(c,id,409,"text/plain",Data());return}
+                do{try pending.append(body,offset:offset);reply(c,id,200,"text/plain",Data(String(pending.received).utf8))}
+                catch{upload=nil;reply(c,id,507,"text/plain",Data())};return
+            }
         } else {
             guard path=="/api" else{reply(c,id,404,"text/plain",Data());return}
             if method=="POST" {
@@ -771,6 +869,43 @@ private final class OCPPhoneSession:ObservableObject {
         guard let encoded=try? JSONEncoder().encode(WebResponse(items:list(store),theme:theme,seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
         reply(c,id,200,"application/json",encoded)
     }
+    private func sharedAsset(_ store:Store,_ key:UUID,_ index:Int,revision:String?=nil)->OCPPhoneTransfer.Asset? {
+        guard scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),let snapshot=snapshots[key],snapshot.updated==clip.updated,
+              revision==nil || revision==snapshot.revision,snapshot.assets.indices.contains(index) else{return nil}
+        return snapshot.assets[index]
+    }
+    private func replyAsset(_ c:NWConnection,_ id:UUID,_ asset:OCPPhoneTransfer.Asset,attachment:Bool){
+        let handle=asset.file?.openHandle()
+        guard asset.file==nil || handle != nil else{reply(c,id,409,"text/plain",Data());return}
+        let allowed=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let name=asset.name.addingPercentEncoding(withAllowedCharacters:allowed) ?? "clipboard.bin"
+        let disposition=attachment ? "Content-Disposition: attachment; filename=clipboard.bin; filename*=UTF-8''\(name)\r\n" : ""
+        let header=Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(asset.size)\r\n\(disposition)Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\r\n".utf8)
+        c.send(content:header,completion:.contentProcessed{[weak self] error in
+            guard let self else{return}
+            guard error==nil else{self.close(id);return}
+            self.sendAsset(c,id,asset,handle,offset:0)
+        })
+    }
+    private func sendAsset(_ c:NWConnection,_ id:UUID,_ asset:OCPPhoneTransfer.Asset,_ handle:FileHandle?,offset:Int64){
+        guard active,isUnexpired,connections[id] != nil else{close(id);return}
+        lastActivity[id]=Date()
+        guard offset<asset.size else{close(id);return}
+        let count=Int(min(Int64(1024*1024),asset.size-offset))
+        let bytes:Data
+        if let handle,let file=asset.file{
+            do{
+                guard file.matches(handle.fileDescriptor),let data=try handle.read(upToCount:count),data.count==count,file.matches(handle.fileDescriptor) else{close(id);return}
+                bytes=data
+            }catch{close(id);return}
+        }else if let data=asset.data{bytes=data.subdata(in:Int(offset)..<(Int(offset)+count))}
+        else{close(id);return}
+        c.send(content:bytes,completion:.contentProcessed{[weak self] error in
+            guard let self else{return}
+            guard error==nil else{self.close(id);return}
+            self.sendAsset(c,id,asset,handle,offset:offset+Int64(count))
+        })
+    }
     private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil) {
         let reason=status==200 ? "OK" : "Error"
         var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
@@ -785,7 +920,7 @@ private final class OCPPhoneSession:ObservableObject {
 </style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
-<section class="panel"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Tệp tối đa 16 MB</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><input class="filepick" id="files" type="file" multiple></div></section>
+<section class="panel"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><input class="filepick" id="files" type="file" multiple></div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
@@ -797,25 +932,25 @@ function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefine
 function btn(txt,fn,cls){const b=node("button",txt,cls);b.type="button";b.onclick=fn;return b}
 function msg(txt,error=false){status.textContent=txt;status.className="status"+(error?" error":"")}
 function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
-$("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Tệp tối đa 16 MB","Files up to 16 MB");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
+$("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
 function setBusy(v){busy=v;for(const id of ["add","upload","refresh","duration","unlimited","stop"])$(id).disabled=v||ended||(!ready&&["duration","unlimited","stop"].includes(id))}
-async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const r=await fetch(path,{...opts,headers,cache:"no-store"});if(r.status===423)throw Error("APPROVAL");if(!r.ok)throw Error(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===409?tr("Không thể lưu: mục đã đổi, trùng lặp hoặc vượt giới hạn.","Cannot save: changed, duplicate or over limit."):tr("Không thể truyền dữ liệu. Thử lại.","Transfer failed. Retry."));return r}
+async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const r=await fetch(path,{...opts,headers,cache:"no-store"});if(r.status===423)throw Error("APPROVAL");if(!r.ok)throw Error(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):r.status===409?tr("Không thể lưu: mục đã đổi, trùng lặp hoặc phiên đang bận.","Cannot save: changed, duplicate or session busy."):tr("Không thể truyền dữ liệu. Thử lại.","Transfer failed. Retry."));return r}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
 function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
 function endSession(){ended=true;ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
 async function run(change){if(busy||ended)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){if(e.message==="APPROVAL"){msg(tr("Chờ xác nhận trên Mac…","Waiting for Mac approval…"));setTimeout(()=>run(),1800)}else msg(e.message,true)}finally{setBusy(false)}}
-async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const r=await request("/asset/"+item.id+"/"+asset.index);const data=await r.arrayBuffer();const blob=new Blob([data],{type:preview?asset.mime:"application/octet-stream"});const u=URL.createObjectURL(blob);if(preview){const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u)}else{const a=node("a");a.href=u;a.download=asset.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000)}msg(tr("Đã tải dữ liệu","Downloaded"))}catch(e){msg(e.message,true)}finally{setBusy(false)}}
+async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const path="/asset/"+item.id+"/"+asset.index;if(preview){const r=await request(path);const u=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:asset.mime}));const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u);msg(tr("Đã tải ảnh","Image loaded"))}else{const ticket=await (await request(path,{method:"POST"})).text();if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid download ticket");const a=node("a");a.href="/download/"+ticket;a.download=asset.name;document.body.append(a);a.click();a.remove();msg(tr("Đã chuyển sang trình tải tệp","Download handed to browser"))}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 function bytes(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
 function editCard(card,item){const area=node("textarea");area.value=item.text;const row=node("div",undefined,"row");row.append(btn(tr("Lưu","Save"),()=>run({action:"edit",id:item.id,text:area.value,revision:item.revision}),"primary"),btn(tr("Hủy","Cancel"),()=>render()));card.replaceChildren(area,row);area.focus()}
 function render(){for(const u of urls)URL.revokeObjectURL(u);urls=[];items.replaceChildren();const query=$("search").value.toLowerCase();const shown=list.filter(x=>(x.title+" "+x.text+" "+x.app+" "+x.kind+" "+x.assets.map(a=>a.name).join(" ")).toLowerCase().includes(query));if(!shown.length){items.append(node("div",tr("Chưa có mục phù hợp","No matching items"),"empty"));return}
 for(const x of shown){const card=node("article"),head=node("div",undefined,"head"),meta=node("div"),icon=node("span",({Text:"Aa","Rich text":"RT",Image:"IMG",Files:"FILE",Other:"•••"})[x.kind]||"•••","glyph");const title=node("div",x.title,"title");meta.append(title,node("small",x.app||"OCP"));head.append(icon,meta,node("span",x.kind,"pill"));card.append(head);
 if(x.text)card.append(node("div",x.text,"snippet"));const preview=x.assets.find(a=>a.preview);if(preview){const target=node("div");target.append(btn(tr("Xem ảnh","View image"),()=>transfer(x,preview,true,target)));card.append(target)}
 if(x.assets.length){const details=node("details"),summary=node("summary",tr("Định dạng và tệp gốc","Original formats and files")+" ("+x.assets.length+")");details.append(summary);for(const a of x.assets){const r=node("div",undefined,"asset"),d=node("div");d.append(node("div",a.name),node("small",a.format+" · "+bytes(a.size)));r.append(d,btn(tr("Tải","Download"),()=>transfer(x,a,false,null)));details.append(r)}card.append(details)}
-if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt giới hạn phiên.","Some files are unavailable, folders or exceed session limits."),"hint"));
+if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt số định dạng hỗ trợ.","Some files are unavailable, folders or exceed the supported format count."),"hint"));
 const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),async()=>{try{if(!navigator.clipboard)throw Error();await navigator.clipboard.writeText(x.text);msg(tr("Đã sao chép","Copied"))}catch{const area=node("textarea");area.value=x.text;card.append(area);area.select();msg(tr("Chọn Sao chép trên điện thoại.","Use your phone's Copy command."))}}));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
 $("duration").onclick=()=>{const v=$("minutes").value.trim();if(!/^[0-9]+$/.test(v)||/^0+$/.test(v)){msg(tr("Nhập số phút lớn hơn 0.","Enter positive minutes."),true);return}run({action:"duration",text:v})};$("minutes").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();$("duration").click()}};$("unlimited").onclick=()=>run({action:"duration",text:"0"});$("stop").onclick=()=>{if(confirm(tr("Dừng chia sẻ trên Mac?","Stop sharing on Mac?")))run({action:"stop"})};
 $("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>$("files").click();
-$("files").onchange=async()=>{if(busy)return;const files=Array.from($("files").files);setBusy(true);try{for(const f of files){if(f.size>16777216)throw Error(tr("Tệp vượt 16 MB: ","File exceeds 16 MB: ")+f.name);msg(tr("Đang tải lên: ","Uploading: ")+f.name);update(await (await request("/upload",{method:"POST",headers:{"Content-Type":"application/octet-stream","X-OCP-Filename":encodeURIComponent(f.name)},body:f})).json())}}catch(e){msg(e.message,true)}finally{$("files").value="";setBusy(false)}};
+$("files").onchange=async()=>{if(busy)return;const files=Array.from($("files").files);setBusy(true);let upload=null;try{for(const f of files){upload=await (await request("/upload/start",{method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}})).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");const path="/upload/"+upload;const chunk=4*1024*1024;for(let offset=0;offset<f.size;){const end=Math.min(offset+chunk,f.size);msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+Math.floor(offset/f.size*100)+"%");const next=Number(await (await request(path+"/"+offset,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:f.slice(offset,end)})).text());if(next!==end)throw Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));offset=next}update(await (await request(path+"/finish",{method:"POST"})).json());upload=null}}catch(e){if(upload&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}msg(e.message,true)}finally{$("files").value="";setBusy(false)}};
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
 setInterval(async()=>{if(!ready||busy||ended)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok&&!busy)sessionStatus(await r.json())}catch{}},5000);setBusy(false);run();
 </script></body></html>
@@ -970,7 +1105,7 @@ struct OCPPhoneManagerView: View {
             Toggle(isOn:Binding(get:{session.consent},set:{session.setConsent($0)})){
                 Text(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ qua Cloudflare HTTPS và thêm, sửa, xóa nội dung. Không chia sẻ thông tin nhạy cảm.","Allow selected items through Cloudflare HTTPS, including add/edit/delete. Never share secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa nội dung. Kết nối nội bộ không được mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
             }.toggleStyle(.checkbox)
-            Text(store.local("Tối đa 100 mục · 96 MB mỗi phiên · tệp tải lên tối đa 16 MB. Chỉ hỗ trợ tệp còn tồn tại, không hỗ trợ thư mục.","Up to 100 items · 96 MB per session · uploads up to 16 MB. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(store.local("Tối đa 100 mục · không giới hạn dung lượng tệp. Chỉ hỗ trợ tệp còn tồn tại, không hỗ trợ thư mục.","Up to 100 items · no file size limit. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Button{
                 if session.suggestedMode == .internet && !OCPQuickTunnel.hasVerifiedArchive(){confirmCloudDownload=true}
                 else{session.start(store)}

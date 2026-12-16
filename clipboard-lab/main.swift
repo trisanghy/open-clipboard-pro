@@ -1371,14 +1371,14 @@ final class Store: ObservableObject {
         return clip.id
     }
     // Imports are inert local files. Never execute, expand archives or overwrite existing files.
-    func addPhoneFile(_ name:String,_ data:Data)->UUID? {
-        guard canManagePhoneClips,data.count<=OCPPhoneTransfer.maxUpload else{return nil}
+    func addPhoneFile(_ name:String,staged:URL)->UUID? {
+        guard canManagePhoneClips,staged.isFileURL else{return nil}
         let fm=FileManager.default
         let folder=dir.appendingPathComponent("Phone Imports",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
         let url=folder.appendingPathComponent(OCPPhoneTransfer.safeName(name),isDirectory:false)
         do{
             try fm.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-            try data.write(to:url,options:.atomic)
+            try fm.moveItem(at:staged,to:url)
             try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
             let clip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(url.absoluteString.utf8)])],app:"Open Clipboard Phone",bundle:"")
             clips.insert(clip,at:0);rebuildIndex();prune();save();flush()
@@ -3995,17 +3995,40 @@ func runStorageSelfTest() throws {
     try verify(ocpPhoneSelectionSelfTest(),"phone selection cap 100, filtered scope and retained selections")
     try verify(ocpPhoneTunnelSelfTest(),"phone HTTPS probe validates session, status and URL")
     try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
-    try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:10).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
-    try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:1).omitted==1,"phone session limit")
+    try verify(OCPPhoneTransfer.snapshot(phoneCustom).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
     try verify(Controller.historyLevel(floating:false) == .normal && Controller.historyLevel(floating:true) == .floating,"history floating level")
     try verify(Controller.historySpaceBehavior(floating:false).contains(.fullScreenAuxiliary) && Controller.historySpaceBehavior(floating:false).contains(.moveToActiveSpace) && Controller.historySpaceBehavior(floating:true).contains(.fullScreenAuxiliary),"history fullscreen support regardless of floating preference")
     let phoneFile=root.appendingPathComponent("fixture.bin")
     try Data([1,2,3]).write(to:phoneFile)
     let phoneFileClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(phoneFile.absoluteString.utf8)])],app:"Test",bundle:"")
-    try verify(OCPPhoneTransfer.snapshot(phoneFileClip,budget:10).assets.first?.data==Data([1,2,3]),"phone original file bytes")
+    let fileAsset=OCPPhoneTransfer.snapshot(phoneFileClip).assets.first
+    let originalHandle=fileAsset?.file?.openHandle()
+    let originalBytes=try originalHandle?.read(upToCount:3)
+    try originalHandle?.close()
+    try verify(originalBytes==Data([1,2,3]),"phone original file bytes via disk")
+    let largeFile=root.appendingPathComponent("large-transfer.bin")
+    _=FileManager.default.createFile(atPath:largeFile.path,contents:nil)
+    let largeHandle=try FileHandle(forWritingTo:largeFile)
+    try largeHandle.truncate(atOffset:128*1024*1024)
+    try largeHandle.close()
+    let largeClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(largeFile.absoluteString.utf8)])],app:"Test",bundle:"")
+    let large=OCPPhoneTransfer.snapshot(largeClip).assets.first
+    try verify(large?.size==128*1024*1024 && large?.data==nil,"phone snapshot exceeds former 50 MB file and 96 MB session caps without loading RAM")
+    let chunk=Data(repeating:0x5a,count:OCPPhoneTransfer.chunkSize)
+    let upload=try OCPPhoneUpload(name:"large.bin",size:Int64(chunk.count*5),root:root)
+    var invalidOffsetRejected=false
+    do{try upload.append(chunk,offset:1)}catch{invalidOffsetRejected=true}
+    try verify(invalidOffsetRejected && upload.received==0,"phone upload rejects out of order chunks")
+    for i in 0..<5{try upload.append(chunk,offset:Int64(i*chunk.count))}
+    try upload.finish()
+    try verify(upload.received==20*1024*1024,"phone upload exceeds former 16 MB limit")
+    let stagedHandle=try FileHandle(forReadingFrom:upload.file)
+    let firstChunk=try stagedHandle.read(upToCount:chunk.count)
+    try stagedHandle.close()
+    try verify(firstChunk==chunk,"phone staged bytes preserved")
     let symlink=root.appendingPathComponent("phone-link")
     try FileManager.default.createSymbolicLink(at:symlink,withDestinationURL:phoneFile)
-    try verify(OCPPhoneTransfer.fileData(symlink,limit:100)==nil && OCPPhoneTransfer.fileData(root,limit:100)==nil,"phone refuses symlinks and directories")
+    try verify(OCPPhoneTransfer.FileAsset.capture(symlink)==nil && OCPPhoneTransfer.FileAsset.capture(root)==nil,"phone refuses symlinks and directories")
     let testKey = Data(repeating: 0, count: 32)
     let testPacket = Data([79,67,80,49,0,0,0,0,0,0,0,0,0,0,0,0,150,167,41,61,35,96,75,110,100,78,173,211,90,243,242,24,182,107,31,91,253,244,158,143,1,177,68,33,137,67,192,71])
     let testPlain = try PortableSync.open(testPacket, key:testKey)
