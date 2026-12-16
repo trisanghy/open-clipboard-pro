@@ -435,7 +435,7 @@ private final class OCPPhoneSession:ObservableObject {
         }
     }
     private func startTunnel(port:UInt16,current:UUID) {
-        notice="Đang chuẩn bị kết nối Internet…"
+        notice="Đang chuẩn bị Cloudflared (lần đầu có thể cần tải xuống)…"
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ocp-tunnel-"+UUID().uuidString,isDirectory:true)
         do {try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
         catch {stop();notice=error.localizedDescription;return}
@@ -468,12 +468,14 @@ private final class OCPPhoneSession:ObservableObject {
                     }
                 }
                 try process.run();self.tunnel=process
-                self.notice="Đang tạo đường dẫn HTTPS…"
-                for _ in 0..<90 {
+                let readyDeadline=Date().addingTimeInterval(25)
+                self.notice="Đang tạo đường dẫn HTTPS… (tối đa 25 giây)"
+                while Date()<readyDeadline {
                     try Task.checkCancellation()
                     guard self.generation==current,self.active,process.isRunning else{return}
                     if let data=try? Data(contentsOf:log,options:.mappedIfSafe),data.count<1_000_000,
                        let text=String(data:data,encoding:.utf8),let publicURL=OCPQuickTunnel.publicURL(text) {
+                        self.notice="Đã có đường dẫn. Đang kiểm tra HTTPS…"
                         var request=URLRequest(url:publicURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:3)
                         request.httpMethod="GET"
                         if let (body,response)=try? await URLSession.shared.data(for:request),
@@ -487,13 +489,13 @@ private final class OCPPhoneSession:ObservableObject {
                     }
                     try await Task.sleep(nanoseconds:500_000_000)
                 }
-                throw OCPQuickTunnel.error(OCPQuickTunnel.failureReason(log))
+                throw OCPQuickTunnel.error("Cloudflare chưa sẵn sàng sau 25 giây. Thử lại Internet hoặc chọn Nội bộ. / HTTPS tunnel not ready. "+OCPQuickTunnel.failureReason(log))
             } catch {
                 if self.generation==current {self.stop();self.notice=error.localizedDescription}
                 else {try? FileManager.default.removeItem(at:directory)}
             }
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+110){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+75){[weak self] in
             guard let self=self,self.generation==current,self.address.isEmpty,self.active else{return}
             self.stop();self.notice="Internet không phản hồi. Thử lại hoặc chọn Nội bộ."
         }
@@ -784,7 +786,7 @@ struct OCPPhoneManagerView: View {
             if let image=qr(session.address),!session.address.isEmpty{
                 Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(13).background(Color.white,in:RoundedRectangle(cornerRadius:15))
                 Text(session.effectiveMode == .internet ? store.local("Quét QR và xác nhận kết nối trên Mac.","Scan QR and approve on Mac.") : store.local("Quét QR khi hai máy cùng Wi-Fi / hotspot.","Scan QR on the same Wi-Fi / hotspot.")).font(.caption).multilineTextAlignment(.center)
-            }else{ProgressView().controlSize(.small);Text(store.local("Đang tạo QR…","Preparing QR…")).font(.caption)}
+            }else{ProgressView().controlSize(.small);Text(session.effectiveMode == .internet ? store.local("Đang kết nối Internet…","Connecting to Internet…") : store.local("Đang tạo QR nội bộ…","Preparing local QR…")).font(.caption)}
             if session.awaitingApproval{Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))}
             if session.connected{Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
             Text(store.local("Phiên chia sẻ tối đa 5 phút.","Session lasts up to five minutes.")).font(.caption).foregroundStyle(.secondary)
