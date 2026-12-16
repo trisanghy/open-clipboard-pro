@@ -106,7 +106,7 @@ struct OCPPrivacySettings: View {
                         }.padding(.vertical,4).help(app.id)
                     }
                 }
-            }.scrollIndicators(.hidden)
+            }.ocpSettingsScroll()
             Text(store.local("Đã tích: \(OCPPrivacyModel.ids(store).count) app. Dữ liệu bí mật có thể không được đánh dấu tự động.","Excluded: \(OCPPrivacyModel.ids(store).count) apps. Sensitive content may not be marked automatically.")).font(.caption).foregroundStyle(.secondary)
         }.padding(12).onAppear{model.reload(store)}
     }

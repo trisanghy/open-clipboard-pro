@@ -68,7 +68,43 @@ struct OCPScrollChromeProbe:NSViewRepresentable {
     func updateNSView(_ view:OCPNativeScrollChrome,context:Context){view.refresh()}
 }
 
+// Settings: native scrollbar suppression without the repeated layout scans,
+// masks or fade effects used elsewhere. Coalesce per window and mount.
+final class OCPSettingsScrollChrome:NSView {
+    private static let pendingWindows=NSHashTable<NSWindow>.weakObjects()
+    private var laidOut=false
+    private func scheduleStrip() {
+        guard let window, !Self.pendingWindows.contains(window) else{return}
+        Self.pendingWindows.add(window)
+        DispatchQueue.main.async { [weak window] in
+            guard let window else{return}
+            defer{Self.pendingWindows.remove(window)}
+            if let root=window.contentView {OCPNativeScrollChrome.strip(in:root)}
+        }
+    }
+    override func viewDidMoveToWindow(){
+        super.viewDidMoveToWindow()
+        laidOut=false
+        scheduleStrip()
+    }
+    override func layout(){
+        super.layout()
+        guard window != nil,!laidOut else{return}
+        laidOut=true
+        scheduleStrip()
+    }
+    override func hitTest(_ point:NSPoint)->NSView?{nil}
+}
+struct OCPSettingsScrollProbe:NSViewRepresentable {
+    func makeNSView(context:Context)->OCPSettingsScrollChrome{OCPSettingsScrollChrome(frame:.zero)}
+    func updateNSView(_ view:OCPSettingsScrollChrome,context:Context){}
+}
+
 extension View {
+    func ocpSettingsScroll()->some View {
+        self.scrollIndicators(.hidden)
+            .background(OCPSettingsScrollProbe().allowsHitTesting(false))
+    }
     func ocpSoftScrollEdges(_ fade:CGFloat=10)->some View {
         self.scrollIndicators(.hidden)
             .background(OCPScrollChromeProbe().allowsHitTesting(false))
@@ -3015,7 +3051,7 @@ struct ShortcutSettings: View {
                     }
 
                 }.padding(.trailing, 6)
-            }.scrollIndicators(.hidden)
+            }.ocpSettingsScroll()
         }.onDisappear { finish() }
     }
 }
@@ -3683,7 +3719,7 @@ struct OCPUpdateView: View {
                         Text(store.local("Chưa có danh sách. Bấm làm mới.","No builds. Refresh to retry.")).font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(.trailing,2)
-            }.frame(minHeight:80,maxHeight:.infinity).scrollIndicators(.hidden)
+            }.frame(minHeight:80,maxHeight:.infinity).ocpSettingsScroll()
             if let c=choice {
                 HStack {
                     Button(store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
@@ -3847,7 +3883,7 @@ struct OCPGeneralSettings: View {
                 Text(store.tr("Favorites do not count against the history limit."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
-        }.frame(maxWidth:.infinity).scrollIndicators(.hidden)
+        }.frame(maxWidth:.infinity).ocpSettingsScroll()
         .task {
             guard login == nil else{return}
             await Task.yield()
@@ -3896,7 +3932,7 @@ struct SettingsView: View {
                         .accessibilityAddTraits(active ? .isSelected:[])
                 }
             }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-        }.frame(width:206)
+        }.ocpSettingsScroll().frame(width:206)
             .frame(maxHeight:.infinity,alignment:.top)
             .background(Color.primary.opacity(0.035))
     }
@@ -3990,7 +4026,7 @@ private struct OCPAppearanceSettings: View {
                 ResponsiveSettingSlider(value:$store.fontSize,in:11...20,step:1){v in (store.language=="vi" ? "Cỡ chữ: ":"Text size: ")+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
-            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.scrollIndicators(.hidden)
+            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.ocpSettingsScroll()
     }
 }
 private struct OCPSoundSettings: View {
@@ -4019,13 +4055,13 @@ private struct OCPSoundSettings: View {
                     Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
                     if !store.pasteMonitorNotice.isEmpty { Text(store.pasteMonitorNotice).font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
-            }.scrollIndicators(.hidden)
+            }.ocpSettingsScroll()
     }
 }
 private struct OCPDataSettings: View {
     @ObservedObject var store: Store
     var body: some View {
-        ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.scrollIndicators(.hidden)
+        ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.ocpSettingsScroll()
     }
 }
 
@@ -4140,6 +4176,16 @@ func runStorageSelfTest() throws {
     func verify(_ condition: @autoclosure () -> Bool, _ message: String) throws {
         if !condition() { throw NSError(domain: "OpenClipboardSelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
+    let scrollFixture=NSScrollView(frame:NSRect(x:0,y:0,width:200,height:100))
+    scrollFixture.scrollerStyle = .legacy
+    scrollFixture.borderType = .bezelBorder
+    scrollFixture.hasVerticalScroller=true
+    scrollFixture.hasHorizontalScroller=true
+    scrollFixture.documentView=NSView(frame:NSRect(x:0,y:0,width:400,height:400))
+    OCPNativeScrollChrome.strip(in:scrollFixture)
+    try verify(scrollFixture.borderType == .noBorder && scrollFixture.scrollerStyle == .overlay && !scrollFixture.hasVerticalScroller && !scrollFixture.hasHorizontalScroller,"settings native scrollbar chrome removed")
+    scrollFixture.contentView.scroll(to:NSPoint(x:0,y:50))
+    try verify(scrollFixture.contentView.bounds.origin.y > 0,"settings borderless scroll remains functional")
     let phonePlain=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("phone".utf8)])],app:"Test",bundle:"")
     let phoneRich=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("rich".utf8),NSPasteboard.PasteboardType.rtf.rawValue:Data("{\\rtf1 rich}".utf8)])],app:"Test",bundle:"")
     let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
