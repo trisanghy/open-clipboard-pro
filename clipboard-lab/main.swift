@@ -3831,7 +3831,6 @@ struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
     @ClipboardViewState private var selectedTab = "General"
-    @ClipboardViewState private var themeExpanded = false
     private let tabs:[(String,String)]=[
         ("General","slider.horizontal.3"),
         ("Appearance","paintpalette"),
@@ -3852,7 +3851,7 @@ struct SettingsView: View {
                     let active=selectedTab==tab.0
                     let title=tabTitle(tab.0)
                     Button {
-                        if selectedTab != tab.0 {selectedTab=tab.0;themeExpanded=false}
+                        if selectedTab != tab.0 {selectedTab=tab.0}
                     } label: {
                         HStack(spacing:10){
                             Image(systemName:tab.1).font(.system(size:15,weight:.medium)).frame(width:20)
@@ -3872,26 +3871,67 @@ struct SettingsView: View {
             .frame(maxHeight:.infinity,alignment:.top)
             .background(Color.primary.opacity(0.035))
     }
-    var body: some View { VStack(alignment: .leading, spacing: 0) {
+    private var header: some View {
         HStack {
             Image(systemName:"gearshape").font(.system(size:18,weight:.medium)).foregroundStyle(store.themeAccent)
             Text(store.tr("Settings")).font(.system(size:18,weight:.semibold))
             Spacer()
             Button(store.tr("Done")) { onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
         }.padding(.horizontal,18).frame(height:58)
-        Divider()
-        HStack(spacing:0){
-            settingsNavigation
+    }
+    private var selectedPage: AnyView {
+        switch selectedTab {
+        case "General": return AnyView(OCPGeneralSettings(store:store))
+        case "Appearance": return AnyView(OCPAppearanceSettings(store:store))
+        case "Sounds": return AnyView(OCPSoundSettings(store:store))
+        case "Shortcuts": return AnyView(ShortcutSettings(store:store).padding(16))
+        case "Privacy": return AnyView(OCPPrivacySettings(store:store))
+        case "Updates": return AnyView(OCPUpdateView(store:store))
+        default: return AnyView(OCPDataSettings(store:store))
+        }
+    }
+    private var detail: some View {
+        VStack(alignment:.leading,spacing:0){
+            Text(tabTitle(selectedTab)).font(.system(size:16,weight:.semibold))
+                .padding(.horizontal,16).padding(.top,16).padding(.bottom,4)
+            selectedPage.id(selectedTab).frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+    }
+    private var footer: some View {
+        Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS")
+            .font(.system(size:11)).foregroundStyle(.secondary)
+            .padding(.horizontal,18).frame(height:28)
+    }
+    private var layout: some View {
+        VStack(alignment:.leading,spacing:0) {
+            header
             Divider()
-            VStack(alignment:.leading,spacing:0){
-                Text(tabTitle(selectedTab)).font(.system(size:16,weight:.semibold))
-                    .padding(.horizontal,16).padding(.top,16).padding(.bottom,4)
-        Group {
-          switch selectedTab {
-          case "General":
-            OCPGeneralSettings(store:store)
-          case "Appearance":
-            ScrollView { VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:0) {
+                settingsNavigation
+                Divider()
+                detail
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            Divider()
+            footer
+        }.frame(width:760,height:500,alignment:.topLeading)
+    }
+    var body: some View {
+        let palette = OCPTheme.palette(store.theme,light:NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
+        return layout.font(.system(size:13)).controlSize(.regular)
+            .background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme))
+            .tint(store.themeAccent)
+            .transaction { transaction in
+                transaction.animation=nil
+                transaction.disablesAnimations=true
+            }
+    }
+}
+
+private struct OCPAppearanceSettings: View {
+    @ObservedObject var store: Store
+    @ClipboardViewState private var themeExpanded=false
+    var body: some View {
+        ScrollView { VStack(alignment:.leading,spacing:12) {
                 Button {
                     themeExpanded.toggle()
                 } label: {
@@ -3922,9 +3962,12 @@ struct SettingsView: View {
                 ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
             }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.scrollIndicators(.hidden)
-          case "Sounds":
-
-            ScrollView {
+    }
+}
+private struct OCPSoundSettings: View {
+    @ObservedObject var store: Store
+    var body: some View {
+        ScrollView {
                 VStack(alignment:.leading,spacing:14) {
                     Toggle(store.tr("Enable sounds"),isOn:$store.soundEnabled)
                     Picker(store.tr("Sound theme"),selection:$store.soundTheme) { ForEach(ClipboardSound.themes,id:\.self) { Text(store.tr($0)).tag($0) } }
@@ -3948,22 +3991,13 @@ struct SettingsView: View {
                     if !store.pasteMonitorNotice.isEmpty { Text(store.pasteMonitorNotice).font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
             }.scrollIndicators(.hidden)
-          case "Shortcuts":
-            ShortcutSettings(store: store).padding(16)
-          case "Privacy":
-            OCPPrivacySettings(store:store)
-          case "Updates":
-            OCPUpdateView(store:store)
-          default:
-            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.scrollIndicators(.hidden)
-          }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        Divider()
-        Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-            .font(.system(size:11)).padding(.horizontal,18).frame(height:28)
-    }.frame(width:760,height:500,alignment:.topLeading).font(.system(size:13)).controlSize(.regular).transaction{ transaction in transaction.animation=nil;transaction.disablesAnimations=true }.environment(\.accessibilityReduceMotion,true).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
+    }
+}
+private struct OCPDataSettings: View {
+    @ObservedObject var store: Store
+    var body: some View {
+        ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.scrollIndicators(.hidden)
+    }
 }
 
 // Platform crypto bridge for shared LAN transport. No private key or code is persisted.

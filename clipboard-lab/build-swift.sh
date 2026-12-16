@@ -53,8 +53,11 @@ PY
         -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices
         -framework ServiceManagement -framework AVFoundation -framework ImageIO)
   echo "BUILD: Swift ($arch, incremental, jobs=$jobs)"
+  had_objects=0
+  if [[ -s "$work/main.o" && -s "$work/PhoneManager.o" ]]; then had_objects=1; fi
   if ! xcrun --sdk macosx swiftc "${args[@]}" -incremental -output-file-map "$work/output-map.json" -emit-executable main.swift PhoneManager.swift "$lan" -Xlinker -lc++ -o "$work/clipboard"; then
-    echo "Incremental compile failed; retrying clean optimized compile ($arch)" >&2
+    if [[ "$had_objects" == 0 ]]; then exit 1; fi
+    echo "Incremental compile failed with restored objects; retrying clean optimized compile ($arch)" >&2
     rm -f "$work/"*.o "$work/"*.swiftdeps "$work/clipboard"
     xcrun --sdk macosx swiftc "${args[@]}" main.swift PhoneManager.swift "$lan" -Xlinker -lc++ -o "$work/clipboard"
   fi

@@ -127,8 +127,8 @@ jobs:
           build_arch() {
             local arch="$1" start
             start="$(date +%s)"
-            bash build-lan.sh "$arch" "../dist/lan-$arch.o"
-            bash build-swift.sh "$arch" "../dist/lan-$arch.o" "../dist/clipboard-$arch"
+            bash build-lan.sh "$arch" "../dist/lan-$arch.o" || return $?
+            bash build-swift.sh "$arch" "../dist/lan-$arch.o" "../dist/clipboard-$arch" || return $?
             echo "Swift+LAN $arch elapsed: $(($(date +%s)-start)) seconds"
           }
           if ((cpu >= 2)); then
@@ -138,7 +138,7 @@ jobs:
             wait "$arm" || status=1
             wait "$intel" || status=1
             cat ../dist/swift-arm64.log ../dist/swift-x86_64.log
-            ((status==0))
+            if ((status!=0)); then exit 1; fi
           else
             build_arch arm64
             build_arch x86_64
