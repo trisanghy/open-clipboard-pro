@@ -11,8 +11,8 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: clipboard-lab-preview
-  cancel-in-progress: false
+  group: clipboard-lab-preview-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   macos:
     if: github.ref == 'refs/heads/main'
@@ -43,6 +43,23 @@ jobs:
           lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
+      - name: Build and verify disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          ln -s /Applications dist/stage/Applications
+          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -ov dist/OpenClipboardPro-universal.dmg
+          hdiutil verify dist/OpenClipboardPro-universal.dmg
+          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipboard-lab-macos
+          path: |
+            dist/OpenClipboardPro-universal.dmg
+            dist/OpenClipboardPro-universal.dmg.sha256
+            dist/launch.log
+            dist/self-test.log
       - name: Launch smoke test
         shell: bash
         run: |
@@ -74,45 +91,7 @@ jobs:
                   time.sleep(.5)
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
-          cat > /tmp/ocp-window.swift <<'SWIFT'
-          import Foundation
-          import CoreGraphics
-          let pid = Int(CommandLine.arguments[1])!
-          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
-          for w in windows {
-            if (w[kCGWindowOwnerPID as String] as? Int) == pid,
-               let b = w[kCGWindowBounds as String] as? [String:Any],
-               (b["Width"] as? Double ?? 0) >= 300,
-               (b["Height"] as? Double ?? 0) >= 300,
-               let number = w[kCGWindowNumber as String] as? Int { print(number); break }
-          }
-          SWIFT
-          wid=$(swift /tmp/ocp-window.swift "$pid" || true)
-          if [[ "$wid" =~ ^[0-9]+$ ]] && screencapture -x -l "$wid" dist/screenshot.png && test -s dist/screenshot.png; then
-            echo 'Real window capture; visual review required.'
-          else
-            rm -f dist/screenshot.png
-            echo '::warning::No actual macOS window screenshot available.'
-          fi
           echo "Native app survived launch for 10 seconds."
-      - name: Build and verify disk image
-        shell: bash
-        run: |
-          set -euo pipefail
-          ln -s /Applications dist/stage/Applications
-          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -ov dist/OpenClipboardPro-universal.dmg
-          hdiutil verify dist/OpenClipboardPro-universal.dmg
-          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: clipboard-lab-macos
-          path: |
-            dist/OpenClipboardPro-universal.dmg
-            dist/OpenClipboardPro-universal.dmg.sha256
-            dist/launch.log
-            dist/self-test.log
-            dist/screenshot.png
       - name: Publish tested DMG to preview branch before release
         shell: bash
         run: |
@@ -132,7 +111,6 @@ jobs:
           mkdir -p "$tmp/macos"
           cp dist/OpenClipboardPro-universal.dmg "$tmp/macos/"
           cp dist/OpenClipboardPro-universal.dmg.sha256 "$tmp/macos/"
-          if [[ -s dist/screenshot.png ]]; then cp dist/screenshot.png "$tmp/macos/screenshot.png"; else rm -f "$tmp/macos/screenshot.png"; fi
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'dist/stage/Open Clipboard Pro.app/Contents/Info.plist')"
           digest="$(awk '{print $1}' dist/OpenClipboardPro-universal.dmg.sha256)"
           python3 - "$tmp/macos/latest.json" "$version" "$digest" <<'PY'
