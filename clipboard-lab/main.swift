@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.36"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.37"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -2427,6 +2427,48 @@ struct MainView: View {
         }.buttonStyle(OCPToolbarButton(accent: accent, surface: panelColor))
             .help(title).accessibilityLabel(title)
     }
+    // Native menus are used by the AppKit click overlay; the rest of the
+    // SwiftUI row uses the same command list so right-click never copies/pastes.
+    private func rowCommands(_ c:Clip)->[OCPRowCommand]{
+        [
+            .init(store.tr("Copy")){_=store.copyBatch(selection.contains(c.id) ? selected:[c])},
+            .init(store.tr("Direct paste")){_=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true)},
+            .init(store.tr("Paste as plain text"),enabled:!c.text.isEmpty){store.paste(c,forcePlain:true)},
+            .init(store.tr("Copy trimmed text"),enabled:!c.text.isEmpty){store.copyTransformed(c.text.trimmingCharacters(in:.whitespacesAndNewlines))},
+            .init(store.tr("Copy uppercase"),enabled:!c.text.isEmpty){store.copyTransformed(c.text.uppercased())},
+            .init(store.tr("Copy lowercase"),enabled:!c.text.isEmpty){store.copyTransformed(c.text.lowercased())},
+            .init(store.tr("Preview")){preview=c},
+            .init(store.tr("Edit content"),enabled:c.canEditText){editingClip=c},
+            .init(store.tr(c.isPinned ? "Unpin":"Pin note")){store.togglePin(c.id)},
+            .init(store.tr("Open floating window")){store.newNote(c)},
+            .separator,
+            .init(store.tr(c.favorite ? "Remove favorite":"Add favorite")){store.favorite([c.id])},
+            .init(store.local("Đổi tên gợi nhớ","Rename clipping")){renameID=c.id;label=c.title;rename=true},
+            .init(store.tr("Add to serial queue")){store.addQueue([c.id])},
+            .separator,
+            .init(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()},
+            .init(store.tr("Delete"),destructive:true){requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)):[c.id])}
+        ]
+    }
+    private func flatFilter(_ selection:Binding<String>,options:[String],title:@escaping(String)->String)->some View{
+        Menu {
+            ForEach(options,id:\.self){value in
+                Button {selection.wrappedValue=value} label:{
+                    if selection.wrappedValue==value{Label(title(value),systemImage:"checkmark")}
+                    else{Text(title(value))}
+                }
+            }
+        } label:{
+            HStack(spacing:5){
+                Text(title(selection.wrappedValue)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength:2)
+                Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
+            }.font(.system(size:12,weight:.medium)).foregroundStyle(Color.primary)
+                .padding(.horizontal,6).frame(maxWidth:.infinity,minHeight:24)
+                .contentShape(Rectangle())
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .accessibilityLabel(title(selection.wrappedValue))
+    }
     var body: some View {
         let visible=results
         let active=selected.first
@@ -2460,18 +2502,25 @@ struct MainView: View {
             }
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
             if tab == "Queue" { PasteQueueView(store:store) } else {
-            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; Picker("", selection: $filter) { ForEach(["All types","Text","Rich text","Image","Files","Other"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu).frame(width: 125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
+            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; flatFilter($filter,options:["All types","Text","Rich text","Image","Files","Other"],title:{store.tr($0)}).frame(width:125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
             HStack(spacing: 8) {
-                Picker("", selection: $sortOrder) { ForEach(["Newest","Oldest","A–Z"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu)
-                Picker("", selection: $sourceFilter) { Text(store.tr("Any application")).tag(""); ForEach(Array(Set(store.clips.map(\.app))).sorted(), id: \.self) { Text($0).tag($0) } }.labelsHidden().pickerStyle(.menu)
-                Picker("", selection: $dateFilter) { ForEach(["Any time","Today","Last 7 days"], id: \.self) { Text(store.tr($0)).tag($0) } }.labelsHidden().pickerStyle(.menu)
+                flatFilter($sortOrder,options:["Newest","Oldest","A–Z"],title:{store.tr($0)})
+                flatFilter($sourceFilter,options:[""]+Array(Set(store.clips.map(\.app))).filter{!$0.isEmpty}.sorted(),title:{$0.isEmpty ? store.tr("Any application"):$0})
+                flatFilter($dateFilter,options:["Any time","Today","Last 7 days"],title:{store.tr($0)})
             }.padding(8).background(panelColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 14).padding(.bottom, 8)
             if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
             else { List { ForEach(visible) { c in
-                ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowSeparator(.hidden).listRowBackground(RoundedRectangle(cornerRadius: 12).fill(selection.contains(c.id) ? accent.opacity(0.22) : panelColor.opacity(0.68)).padding(.vertical, 3)).contextMenu {
-                    Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.local("Đổi tên gợi nhớ","Rename clipping")) { renameID = c.id; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
-                }
+                ClipInteractiveRow(clip:c,store:store,onClick:{flags,clicks in rowClick(c,modifiers:flags,clicks:clicks)},commands:{rowCommands(c)})
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(RoundedRectangle(cornerRadius:12).fill(selection.contains(c.id) ? accent.opacity(0.22):panelColor.opacity(0.68)).padding(.vertical,3))
+                    .contextMenu {
+                        ForEach(Array(rowCommands(c).enumerated()),id:\.offset){_,command in
+                            if let title=command.title{
+                                Button(title,role:command.destructive ? .destructive:nil,action:command.action).disabled(!command.enabled)
+                            }else{Divider()}
+                        }
+                    }
             } }.listStyle(.inset).scrollContentBackground(.hidden).ocpSoftScrollEdges().onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
@@ -2674,11 +2723,40 @@ struct PinnedNoteView: View {
         }
     }
 }
+// Keep the native menu's target alive for the duration of menu tracking.
+struct OCPRowCommand {
+    let title:String?
+    let enabled:Bool
+    let destructive:Bool
+    let action:()->Void
+    init(_ title:String?,enabled:Bool=true,destructive:Bool=false,action:@escaping()->Void){
+        self.title=title;self.enabled=enabled;self.destructive=destructive;self.action=action
+    }
+    static var separator:Self{.init(nil){}}
+}
+private final class OCPRowMenuItem:NSMenuItem{
+    var run:(()->Void)?
+    @objc func invoke(){run?()}
+}
 // Read modifiers from the mouse event itself, not from a delayed SwiftUI tap callback.
 struct ClipRowClickTarget: NSViewRepresentable {
     let action: (NSEvent.ModifierFlags, Int) -> Void
+    let commands:()->[OCPRowCommand]
     final class ClickView: NSView {
         var action: ((NSEvent.ModifierFlags, Int) -> Void)?
+        var commands:(()->[OCPRowCommand])?
+        override func rightMouseDown(with event:NSEvent){
+            guard let commands else{super.rightMouseDown(with:event);return}
+            let menu=NSMenu()
+            menu.autoenablesItems=false
+            for command in commands(){
+                guard let title=command.title else{menu.addItem(.separator());continue}
+                let item=OCPRowMenuItem(title:title,action:#selector(OCPRowMenuItem.invoke),keyEquivalent:"")
+                item.run=command.action;item.target=item;item.isEnabled=command.enabled
+                menu.addItem(item)
+            }
+            NSMenu.popUpContextMenu(menu,with:event,for:self)
+        }
         private var downFlags: NSEvent.ModifierFlags = []
         private var downClicks = 1
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -2688,20 +2766,21 @@ struct ClipRowClickTarget: NSViewRepresentable {
             action?(downFlags,downClicks)
         }
     }
-    func makeNSView(context: Context) -> ClickView { let v=ClickView();v.action=action;return v }
-    func updateNSView(_ nsView: ClickView, context: Context) { nsView.action=action }
+    func makeNSView(context: Context) -> ClickView { let v=ClickView();v.action=action;v.commands=commands;return v }
+    func updateNSView(_ nsView: ClickView, context: Context) { nsView.action=action;nsView.commands=commands }
 }
 struct ClipInteractiveRow: View {
     let clip: Clip
     @ObservedObject var store: Store
     let onClick: (NSEvent.ModifierFlags, Int) -> Void
+    let commands:()->[OCPRowCommand]
     @ClipboardViewState private var hovering = false
     var body: some View {
         HStack(spacing: 5) {
             ClipRow(clip: clip, size: store.rowSize, fontSize: store.fontSize, kindLabel: store.tr(clip.kind), language: store.language)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .overlay { ClipRowClickTarget(action:onClick) }
+                .overlay { ClipRowClickTarget(action:onClick,commands:commands) }
             VStack(alignment:.trailing,spacing:2) {
                 TimelineView(.periodic(from: Date(), by: 60)) { context in
                     Text(ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,kindLabel:store.tr(clip.kind),language:store.language).age(context.date)).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
