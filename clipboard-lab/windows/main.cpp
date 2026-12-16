@@ -1127,25 +1127,30 @@ static void ocpDiscoverMenu(HMENU root) {
  HMENU about=CreatePopupMenu();
  AppendMenuW(about,MF_STRING|MF_GRAYED,0,L"Open Clipboard Pro - Trisanghy - MIT");
  AppendMenuW(about,MF_STRING|MF_GRAYED,0,L"Swift / SwiftUI / AppKit / C++ / Win32");
- AppendMenuW(about,MF_SEPARATOR,0,nullptr);
+ AppendMenuW(about,MF_STRING,1830,L"GitHub");
+ AppendMenuW(about,MF_STRING,1831,local(L"Trang chủ",L"Homepage"));
  for(int i=0;i<5;i++){
   const auto& a=ocpDiscoverApps[i]; HMENU sub=CreatePopupMenu();
-  AppendMenuW(sub,MF_STRING|(a.mac?0:MF_GRAYED),1800+i*3,a.mac?local(L"macOS - Sao chép lệnh Stable",L"macOS - Copy Stable command"):local(L"macOS - Chưa phát hành",L"macOS - Not released on this platform"));
-  AppendMenuW(sub,MF_STRING|(a.win?0:MF_GRAYED),1801+i*3,a.win?local(L"Windows - Sao chép lệnh Stable",L"Windows - Copy Stable command"):local(L"Windows - Chưa phát hành",L"Windows - Not released on this platform"));
-  AppendMenuW(sub,MF_STRING,1802+i*3,L"GitHub Releases");
+  AppendMenuW(sub,MF_STRING|(a.mac?0:MF_GRAYED),1800+i*5,a.mac?local(L"macOS - Sao chép lệnh Stable",L"macOS - Copy Stable command"):local(L"macOS - Chưa phát hành",L"macOS - Not released on this platform"));
+  AppendMenuW(sub,MF_STRING|(a.win?0:MF_GRAYED),1801+i*5,a.win?local(L"Windows - Sao chép lệnh Stable",L"Windows - Copy Stable command"):local(L"Windows - Chưa phát hành",L"Windows - Not released on this platform"));
+  AppendMenuW(sub,MF_STRING,1802+i*5,L"GitHub Releases");
+  AppendMenuW(sub,MF_STRING,1803+i*5,L"GitHub");
+  AppendMenuW(sub,MF_STRING,1804+i*5,local(L"Trang chủ",L"Homepage"));
   AppendMenuW(about,MF_POPUP,(UINT_PTR)sub,a.name);
  }
  AppendMenuW(root,MF_POPUP,(UINT_PTR)about,local(L"Giới thiệu & ứng dụng",L"About & Apps"));
 }
 static bool ocpDiscoverCommand(HWND h,int id) {
- if(id<1800||id>=1815)return false;
- const auto& a=ocpDiscoverApps[(id-1800)/3]; int action=(id-1800)%3;
+ if(id==1830||id==1831){ShellExecuteW(h,L"open",id==1830?L"https://github.com/trisanghy":L"https://trisanghy.github.io/",nullptr,nullptr,SW_SHOWNORMAL);return true;}
+ if(id<1800||id>=1825)return false;
+ const int index=(id-1800)/5;const auto& a=ocpDiscoverApps[index]; int action=(id-1800)%5;
+ if(action==3||action==4){const wchar_t* homes[]={L"https://trisanghy.github.io/#du-an",L"https://trisanghy.github.io/projects/open-iptv-pro/",L"https://trisanghy.github.io/projects/open-awake/",L"https://trisanghy.github.io/ue/",L"https://trisanghy.github.io/projects/open-clipboard-pro/"};wstring url=action==3?wstring(L"https://github.com/trisanghy/")+a.repo:wstring(homes[index]);ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return true;}
  if(action==2){wstring url=wstring(L"https://github.com/trisanghy/")+a.repo+L"/releases";ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return true;}
  const wchar_t* cmd=action==0?a.mac:a.win;if(!cmd)return true;
  size_t bytes=(wcslen(cmd)+1)*sizeof(wchar_t); HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
  bool copied=false;
  if(mem){void* p=GlobalLock(mem);if(p){memcpy(p,cmd,bytes);GlobalUnlock(mem);if(OpenClipboard(h)){if(EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,mem)){mem=nullptr;copied=true;}CloseClipboard();}}if(mem)GlobalFree(mem);}
- MessageBoxW(h,copied?local(L"Đã sao chép lệnh cài đặt.",L"Install command copied."):local(L"Không sao chép được.",L"Copy failed."),L"Open Clipboard Pro",MB_OK|(copied?MB_ICONINFORMATION:MB_ICONWARNING));
+ MessageBoxW(h,copied?(action==0?local(L"Đã sao chép. Trên máy Mac: mở Terminal bằng ⌘ + Space, chuyển lệnh sang Mac, dán bằng ⌘ + V, nhấn Return và làm theo hướng dẫn.",L"Copied. On your Mac: open Terminal with Command + Space, transfer the command, paste with Command + V, press Return and follow the prompts."):local(L"Đã sao chép. Mở Start, tìm Windows PowerShell, dán bằng Ctrl + V, nhấn Enter và làm theo hướng dẫn.",L"Copied. Open Start, search for Windows PowerShell, paste with Ctrl + V, press Enter and follow the prompts.")):local(L"Không sao chép được.",L"Copy failed."),L"Open Clipboard Pro",MB_OK|(copied?MB_ICONINFORMATION:MB_ICONWARNING));
  return true;
 }
 
