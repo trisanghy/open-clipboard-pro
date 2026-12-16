@@ -4009,7 +4009,7 @@ private struct OCPAboutSettings: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Open Clipboard Pro").font(.headline)
-                Text("Trisanghy · MIT · " + BuildInfo.label).foregroundStyle(.secondary)
+                Text("Developed by Trisanghy · MIT · " + BuildInfo.label).foregroundStyle(.secondary)
                 Text("Swift · SwiftUI · AppKit · C++ · Win32").font(.caption).foregroundStyle(.secondary)
                 Link(store.local("Giấy phép", "License"), destination: URL(string:"https://github.com/trisanghy/open-clipboard-pro/blob/main/LICENSE")!)
                 Divider()
