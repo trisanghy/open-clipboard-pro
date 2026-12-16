@@ -286,6 +286,39 @@ private enum OCPQuickTunnel {
         // new hostname. If no edge registration follows, retry the transport.
         return elapsed >= (hasURL && dnsPending ? readyTimeout : transportGrace)
     }
+    // Public DNS is a readiness hint, not a replacement for the system resolver
+    // or the authenticated HTTPS origin check. Only the generated hostname is sent.
+    enum PublicDNS:Equatable {case ready,pending,unavailable}
+    static func parsePublicDNS(_ data:Data)->PublicDNS {
+        guard let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+              let status=object["Status"] as? Int else{return .unavailable}
+        if status==3{return .pending}
+        guard status==0 else{return .unavailable}
+        let answers=object["Answer"] as? [[String:Any]] ?? []
+        return answers.contains{record in
+            guard let type=record["type"] as? Int, type==1 || type==28,
+                  let value=record["data"] as? String,!value.isEmpty else{return false}
+            return true
+        } ? .ready : .pending
+    }
+    static func publicDNS(_ host:String,session:URLSession) async -> PublicDNS {
+        guard var components=URLComponents(string:"https://cloudflare-dns.com/dns-query") else{return .unavailable}
+        components.queryItems=[URLQueryItem(name:"name",value:host),URLQueryItem(name:"type",value:"A")]
+        guard let url=components.url else{return .unavailable}
+        var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:2)
+        request.setValue("application/dns-json",forHTTPHeaderField:"Accept")
+        do {
+            let (data,response)=try await session.data(for:request)
+            guard (response as? HTTPURLResponse)?.statusCode==200,response.url==url else{return .unavailable}
+            return parsePublicDNS(data)
+        } catch {return .unavailable}
+    }
+    static func waitForPublicDNS(_ state:PublicDNS,elapsed:TimeInterval)->Bool {
+        state == .pending && elapsed<6
+    }
+    static func shouldRefreshHostname(publicDNS:PublicDNS,systemDNSFailureFor:TimeInterval,hasAlternative:Bool)->Bool {
+        hasAlternative && publicDNS == .ready && systemDNSFailureFor>=10
+    }
     static func mayFallback(allowed:Bool,localIP:String?)->Bool { allowed && localIP != nil }
     static func probeSession()->URLSession {
         let config=URLSessionConfiguration.ephemeral
@@ -880,17 +913,42 @@ private final class OCPPhoneSession:ObservableObject {
                     var lastProbeStatus:Int?
                     var lastProbeError:Int?
                     var edgeRegistered=false
+                    var hostnameDiscoveredAt:Date?
+                    var publicDNSState:OCPQuickTunnel.PublicDNS = .unavailable
+                    var nextDNSCheck=Date.distantPast
+                    var dnsFailureSince:Date?
+                    var refreshHostname=false
                     while Date()<totalDeadline && process.isRunning {
                         try Task.checkCancellation()
                         guard self.generation==current,self.active else{return}
                         if (discoveredURL==nil || !edgeRegistered),
                            let data=try? Data(contentsOf:log,options:.mappedIfSafe),
                            let text=String(data:data.suffix(1_000_000),encoding:.utf8){
-                            if discoveredURL==nil {discoveredURL=OCPQuickTunnel.publicURL(text)}
+                            if discoveredURL==nil {
+                                discoveredURL=OCPQuickTunnel.publicURL(text)
+                                if discoveredURL != nil {hostnameDiscoveredAt=Date()}
+                            }
                             edgeRegistered=edgeRegistered || OCPQuickTunnel.registered(text)
                         }
                         if OCPQuickTunnel.shouldSwitchTransport(elapsed:Date().timeIntervalSince(attemptStarted),registered:edgeRegistered,hasURL:discoveredURL != nil,dnsPending:OCPQuickTunnel.dnsFailure(lastProbeError),hasAlternative:hasAlternative){break}
-                        if let publicURL=discoveredURL {
+                        if let publicURL=discoveredURL,let host=publicURL.host,let discoveredAt=hostnameDiscoveredAt {
+                            let hostnameAge=Date().timeIntervalSince(discoveredAt)
+                            // Do not ask the system resolver immediately after the hostname is minted.
+                            if !edgeRegistered && hostnameAge<2 {
+                                try await Task.sleep(nanoseconds:200_000_000)
+                                continue
+                            }
+                            if publicDNSState != .ready && Date()>=nextDNSCheck {
+                                publicDNSState=await OCPQuickTunnel.publicDNS(host,session:probeSession)
+                                nextDNSCheck=Date().addingTimeInterval(2)
+                                try Task.checkCancellation()
+                                guard self.generation==current,self.active,process.isRunning,Date()<totalDeadline else{break}
+                            }
+                            if OCPQuickTunnel.waitForPublicDNS(publicDNSState,elapsed:Date().timeIntervalSince(discoveredAt)) {
+                                self.notice=(self.store?.local("Đang chờ DNS công cộng sẵn sàng…","Waiting for public DNS…") ?? "Waiting for public DNS…")+" · "+transportLabel
+                                try await Task.sleep(nanoseconds:500_000_000)
+                                continue
+                            }
                             let probe=publicURL.appendingPathComponent("ocp-health").appendingPathComponent(current.uuidString)
                             var request=URLRequest(url:probe,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:OCPQuickTunnel.probeTimeout)
                             request.httpMethod="GET"
@@ -898,7 +956,7 @@ private final class OCPPhoneSession:ObservableObject {
                             do {
                                 let (body,response)=try await probeSession.data(for:request)
                                 lastProbeStatus=(response as? HTTPURLResponse)?.statusCode
-                                lastProbeError=nil
+                                lastProbeError=nil;dnsFailureSince=nil
                                 if OCPQuickTunnel.isReady(body,response,expected:probe,id:current) {
                                     guard self.generation==current,self.active,process.isRunning,Date()<totalDeadline else{return}
                                     UserDefaults.standard.set(transport,forKey:OCPQuickTunnel.preferredTransportKey)
@@ -910,8 +968,17 @@ private final class OCPPhoneSession:ObservableObject {
                             guard self.generation==current,self.active else{return}
                             let detail=lastProbeStatus.map{"HTTP \($0)"} ?? lastProbeError.map{"URLSession \($0)"} ?? "HTTPS"
                             if OCPQuickTunnel.dnsFailure(lastProbeError) {
-                                self.notice=(self.store?.local("Đã có địa chỉ, đang đợi DNS…","Address assigned, waiting for DNS…") ?? "Waiting for DNS…")+" · "+transportLabel+" · "+detail
+                                if dnsFailureSince==nil {dnsFailureSince=Date()}
+                                if publicDNSState == .ready {
+                                    self.notice=(self.store?.local("DNS công cộng đã sẵn sàng; DNS hệ thống chưa phân giải được…","Public DNS ready; system DNS still cannot resolve…") ?? "System DNS pending…")+" · "+transportLabel+" · "+detail
+                                    if OCPQuickTunnel.shouldRefreshHostname(publicDNS:publicDNSState,systemDNSFailureFor:Date().timeIntervalSince(dnsFailureSince ?? Date()),hasAlternative:hasAlternative) {
+                                        refreshHostname=true;break
+                                    }
+                                } else {
+                                    self.notice=(self.store?.local("Đang chờ DNS; chưa xác nhận được bản ghi công cộng…","Waiting for DNS; public record not confirmed…") ?? "Waiting for DNS…")+" · "+transportLabel+" · "+detail
+                                }
                             } else {
+                                dnsFailureSince=nil
                                 self.notice=(self.store?.local("Đang xác minh kết nối HTTPS…","Verifying HTTPS connection…") ?? "Verifying HTTPS connection…")+" · "+transportLabel+" · "+detail
                             }
                         }
@@ -927,7 +994,10 @@ private final class OCPPhoneSession:ObservableObject {
                     if process.isRunning {process.terminate()}
                     if hasAlternative,Date()<totalDeadline {
                         let next=attempts[index+1]=="http2" ? "HTTP/2" : "QUIC"
-                        self.notice=(self.store?.local("Đường hầm chưa kết nối. Đang thử giao thức khác…","Tunnel not connected. Trying another transport…") ?? "Trying another transport…")+" · "+next+" · "+detail
+                        let transition=refreshHostname
+                            ? (self.store?.local("DNS hệ thống vẫn lỗi. Đang tạo địa chỉ mới…","System DNS still failing. Creating a new address…") ?? "Creating a new address…")
+                            : (self.store?.local("Đường hầm chưa kết nối. Đang thử giao thức khác…","Tunnel not connected. Trying another transport…") ?? "Trying another transport…")
+                        self.notice=transition+" · "+next+" · "+detail
                         // Do not leave two processes exposing the same origin.
                         let retireDeadline=Date().addingTimeInterval(2)
                         while process.isRunning && Date()<retireDeadline {
@@ -1376,6 +1446,18 @@ func ocpPhoneTunnelSelfTest()->Bool{
         && OCPQuickTunnel.transports(preferred:"invalid")==["http2","quic"]
         && OCPQuickTunnel.registered("INF Registered tunnel connection connIndex=0")
         && !OCPQuickTunnel.registered("INF Requesting new quick Tunnel")
+        && OCPQuickTunnel.parsePublicDNS(Data(#"{"Status":0,"Answer":[{"type":1,"data":"192.0.2.1"}]}"#.utf8)) == .ready
+        && OCPQuickTunnel.parsePublicDNS(Data(#"{"Status":3}"#.utf8)) == .pending
+        && OCPQuickTunnel.parsePublicDNS(Data(#"{"Status":0,"Answer":[]}"#.utf8)) == .pending
+        && OCPQuickTunnel.parsePublicDNS(Data(#"{"Status":2}"#.utf8)) == .unavailable
+        && OCPQuickTunnel.parsePublicDNS(Data("invalid".utf8)) == .unavailable
+        && OCPQuickTunnel.waitForPublicDNS(.pending,elapsed:5)
+        && !OCPQuickTunnel.waitForPublicDNS(.pending,elapsed:6)
+        && !OCPQuickTunnel.waitForPublicDNS(.unavailable,elapsed:1)
+        && OCPQuickTunnel.shouldRefreshHostname(publicDNS:.ready,systemDNSFailureFor:10,hasAlternative:true)
+        && !OCPQuickTunnel.shouldRefreshHostname(publicDNS:.ready,systemDNSFailureFor:9,hasAlternative:true)
+        && !OCPQuickTunnel.shouldRefreshHostname(publicDNS:.pending,systemDNSFailureFor:20,hasAlternative:true)
+        && !OCPQuickTunnel.shouldRefreshHostname(publicDNS:.ready,systemDNSFailureFor:20,hasAlternative:false)
         && OCPQuickTunnel.dnsFailure(NSURLErrorCannotFindHost)
         && OCPQuickTunnel.dnsFailure(NSURLErrorDNSLookupFailed)
         && !OCPQuickTunnel.dnsFailure(NSURLErrorTimedOut)
