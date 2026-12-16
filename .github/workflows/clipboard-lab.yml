@@ -28,6 +28,7 @@ jobs:
           bash -n clipboard-lab/build.sh
           bash -n clipboard-lab/build-lan.sh
           bash -n clipboard-lab/build-swift.sh
+          bash -n tools/ci/publish-arm64.sh
           bash -n install/macos.sh
           python3 - <<'PY'
           from pathlib import Path
@@ -83,7 +84,7 @@ jobs:
       - name: Prepare pinned Cloudflared archives (source first)
         id: cloud_vendor
         working-directory: clipboard-lab
-        run: bash prepare-cloudflared.sh
+        run: bash prepare-cloudflared.sh arm64
       - name: Identify Swift toolchain for incremental cache
         id: swift_toolchain
         shell: bash
@@ -98,7 +99,7 @@ jobs:
           key: ocp-swift-${{ runner.arch }}-${{ steps.swift_toolchain.outputs.key }}-${{ hashFiles('clipboard-lab/main.swift','clipboard-lab/PhoneManager.swift','clipboard-lab/lan/lan.cpp') }}
           restore-keys: |
             ocp-swift-${{ runner.arch }}-${{ steps.swift_toolchain.outputs.key }}-
-      - name: Compile Universal app and sign ad hoc
+      - name: Priority ARM64 compile — no Intel work yet
         working-directory: clipboard-lab
         shell: bash
         run: |
@@ -121,51 +122,34 @@ jobs:
           printf '%s\n' "$icon_key" > AppIcon.icns.source-sha256
           fi
           export OCP_STAGE_REUSE=1 OCP_SWIFT_WORK="$PWD/.swift-build-cache"
-          cpu="$(sysctl -n hw.logicalcpu)"
-          export OCP_SWIFT_JOBS=2
-          echo "Runner logical CPUs: $cpu; concurrent ARM64 and Intel compile"
-          build_arch() {
-            local arch="$1" start
-            start="$(date +%s)"
-            bash build-lan.sh "$arch" "../dist/lan-$arch.o" || return $?
-            bash build-swift.sh "$arch" "../dist/lan-$arch.o" "../dist/clipboard-$arch" || return $?
-            echo "Swift+LAN $arch elapsed: $(($(date +%s)-start)) seconds"
-          }
-          if ((cpu >= 2)); then
-            (set -e; build_arch arm64) >../dist/swift-arm64.log 2>&1 & arm=$!
-            (set -e; build_arch x86_64) >../dist/swift-x86_64.log 2>&1 & intel=$!
-            status=0
-            wait "$arm" || status=1
-            wait "$intel" || status=1
-            cat ../dist/swift-arm64.log ../dist/swift-x86_64.log
-            if ((status!=0)); then exit 1; fi
-          else
-            build_arch arm64
-            build_arch x86_64
-          fi
-          lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
-          lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64
+          export OCP_SWIFT_JOBS="$(sysctl -n hw.logicalcpu)"
+          test "$(uname -m)" = arm64
+          start="$(date +%s)"
+          bash build-lan.sh arm64 ../dist/lan-arm64.o
+          bash build-swift.sh arm64 ../dist/lan-arm64.o ../dist/clipboard-arm64
+          echo "ARM64 compile seconds: $(($(date +%s)-start))"
+          cp ../dist/clipboard-arm64 "$app/Contents/MacOS/OpenClipboardPro"
+          lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64
+          test "$(lipo -archs "$app/Contents/MacOS/OpenClipboardPro")" = arm64
           mkdir -p "$app/Contents/Resources/cloudflared"
-          cp -R vendor/cloudflared/2026.12.0 "$app/Contents/Resources/cloudflared/"
+          resource="$app/Contents/Resources/cloudflared/2026.12.0"
+          mkdir -p "$resource"
+          cp vendor/cloudflared/2026.12.0/{cloudflared-darwin-arm64.tgz,LICENSE,SOURCE.txt} "$resource/"
+          grep 'cloudflared-darwin-arm64.tgz
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
-      - name: Build and verify disk image
+ vendor/cloudflared/2026.12.0/SHA256SUMS.txt > "$resource/SHA256SUMS.txt"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+      - name: Create and verify lightweight ARM64 DMG
         shell: bash
         run: |
           set -euo pipefail
           ln -s /Applications dist/stage/Applications
-          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -ov dist/OpenClipboardPro-universal.dmg
-          hdiutil verify dist/OpenClipboardPro-universal.dmg
-          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: clipboard-lab-macos
-          compression-level: 0
-          path: |
-            dist/OpenClipboardPro-universal.dmg
-            dist/OpenClipboardPro-universal.dmg.sha256
-      - name: Launch smoke test
+          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -imagekey zlib-level=1 -ov dist/OpenClipboardPro-arm64.dmg
+          hdiutil verify dist/OpenClipboardPro-arm64.dmg
+          (cd dist && shasum -a 256 OpenClipboardPro-arm64.dmg > OpenClipboardPro-arm64.dmg.sha256)
+      - name: Fast native ARM64 launch and clipboard smoke
         shell: bash
         run: |
           set -euo pipefail
@@ -197,6 +181,48 @@ jobs:
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
           echo "Native app survived launch and real clipboard smoke."
+      - name: Publish ARM64 update immediately — before Intel, cache upload or Windows
+        shell: bash
+        run: bash tools/ci/publish-arm64.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipboard-lab-macos-arm64
+          compression-level: 0
+          path: |
+            dist/OpenClipboardPro-arm64.dmg
+            dist/OpenClipboardPro-arm64.dmg.sha256
+      - name: Build Intel and assemble Universal only after ARM64 is published
+        working-directory: clipboard-lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash prepare-cloudflared.sh all
+          export OCP_STAGE_REUSE=1 OCP_SWIFT_WORK="$PWD/.swift-build-cache"
+          export OCP_SWIFT_JOBS="$(sysctl -n hw.logicalcpu)"
+          bash build-lan.sh x86_64 ../dist/lan-x86_64.o
+          bash build-swift.sh x86_64 ../dist/lan-x86_64.o ../dist/clipboard-x86_64
+          app='../dist/stage/Open Clipboard Pro.app'
+          lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
+          lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64
+          cp -R vendor/cloudflared/2026.12.0 "$app/Contents/Resources/cloudflared/"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+      - name: Build and verify disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -L dist/stage/Applications
+          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -imagekey zlib-level=1 -ov dist/OpenClipboardPro-universal.dmg
+          hdiutil verify dist/OpenClipboardPro-universal.dmg
+          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: clipboard-lab-macos
+          compression-level: 0
+          path: |
+            dist/OpenClipboardPro-universal.dmg
+            dist/OpenClipboardPro-universal.dmg.sha256
       - name: Publish tested DMG to preview branch before release
         shell: bash
         run: |

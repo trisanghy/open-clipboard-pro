@@ -28,18 +28,26 @@ if [[ $(sw_vers -productVersion | cut -d. -f1) -lt 13 ]]; then echo 'macOS 13 or
 if [[ "$mode" == --ci ]]; then
   # The public pointer is published only after the corresponding macOS CI succeeds.
   # Pin its immutable preview commit and compare both copies of the metadata.
-  curl -fsSL --connect-timeout 10 --max-time 30 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/ocp-verified/verified-update.json" -o "$work/pointer.json"
+  channel=universal
+  if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]] &&
+     curl -fsSL --connect-timeout 5 --max-time 10 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/ocp-arm64/verified-update.json" -o "$work/pointer.json"; then
+    channel=arm64
+  else
+    curl -fsSL --connect-timeout 10 --max-time 30 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/ocp-verified/verified-update.json" -o "$work/pointer.json"
+  fi
   revision=$(osascript -l JavaScript - "$work/pointer.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(p.schema!==1||!/^[a-f0-9]{40}$/.test(p.revision)||!p.preview)throw Error('Invalid verified pointer');return p.revision;}
 JXA
 )
   [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-  raw="https://raw.githubusercontent.com/$repo/$revision/macos"
+  folder=macos
+  if [[ "$channel" == arm64 ]]; then folder=macos-arm64; fi
+  raw="https://raw.githubusercontent.com/$repo/$revision/$folder"
   curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$raw/latest.json" -o "$work/preview.json"
-  result=$(osascript -l JavaScript - "$work/preview.json" "$work/pointer.json" <<'JXA'
+  result=$(osascript -l JavaScript - "$work/preview.json" "$work/pointer.json" "$channel" <<'JXA'
 ObjC.import('Foundation');
-function run(a){const read=f=>JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f,$.NSUTF8StringEncoding,null)));const p=read(a[0]),q=read(a[1]).preview;if(!/^\d+\.\d+\.\d+$/.test(p.version)||!/^[a-f0-9]{64}$/.test(p.sha256)||!/^[a-f0-9]{40}$/.test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0)||!['version','sha256','source_sha','build','run_id','run_attempt'].every(k=>p[k]===q[k]))throw Error('Invalid or mismatched verified CI metadata');return [p.version,p.sha256,p.source_sha,p.build].join('\n');}
+function run(a){const read=f=>JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f,$.NSUTF8StringEncoding,null)));const p=read(a[0]),q=read(a[1]).preview;if(a[2]==='arm64'&&(p.architecture!=='arm64'||q.architecture!=='arm64'))throw Error('ARM64 architecture mismatch');if(!/^\d+\.\d+\.\d+$/.test(p.version)||!/^[a-f0-9]{64}$/.test(p.sha256)||!/^[a-f0-9]{40}$/.test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0)||!['version','sha256','source_sha','build','run_id','run_attempt'].every(k=>p[k]===q[k]))throw Error('Invalid or mismatched verified CI metadata');return [p.version,p.sha256,p.source_sha,p.build].join('\n');}
 JXA
 )
   tag="v$(printf '%s\n' "$result" | sed -n '1p')"
@@ -47,7 +55,7 @@ JXA
   source=$(printf '%s\n' "$result" | sed -n '3p')
   build=$(printf '%s\n' "$result" | sed -n '4p')
   echo "Verified published CI: $tag build $build"
-  url="$raw/OpenClipboardPro-universal.dmg"
+  url="$raw/OpenClipboardPro-$channel.dmg"
 else
 # Use the public API by default. CI may supply an optional GitHub token.
 api="https://api.github.com/repos/$repo/releases/latest?fresh=$(date +%s)"
@@ -90,6 +98,9 @@ hdiutil attach "$work/app.dmg" -readonly -nobrowse -mountpoint "$work/mount" >/d
 mounted=1
 app="$work/mount/Open Clipboard Pro.app"
 codesign --verify --deep --strict "$app"
+native=x86_64
+if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then native=arm64; fi
+/usr/bin/lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch "$native"
 name="Open Clipboard Pro.app"
 id=com.openclipboardpro.mac
 plist="$app/Contents/Info.plist"

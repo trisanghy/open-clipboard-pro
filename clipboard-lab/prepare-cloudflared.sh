@@ -18,14 +18,24 @@ fetch() {
   fi
   mv "$tmp" "$dst"
 }
-fetch arm64 898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60 & a=$!
-fetch amd64 09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7 & b=$!
-status=0; wait "$a" || status=1; wait "$b" || status=1
-[[ "$status" == 0 ]] || exit 1
+mode="${1:-all}"
+case "$mode" in
+  arm64) fetch arm64 898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60 ;;
+  all)
+    fetch arm64 898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60 & a=$!
+    fetch amd64 09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7 & b=$!
+    status=0; wait "$a" || status=1; wait "$b" || status=1
+    [[ "$status" == 0 ]] || exit 1 ;;
+  *) exit 2 ;;
+esac
 printf '%s\n' '898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60  cloudflared-darwin-arm64.tgz' '09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7  cloudflared-darwin-amd64.tgz' > "$vendor/SHA256SUMS.txt"
 if [[ ! -s "$vendor/LICENSE" ]]; then
   curl --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 60 "https://raw.githubusercontent.com/cloudflare/cloudflared/$version/LICENSE" -o "$vendor/LICENSE.tmp"
   mv "$vendor/LICENSE.tmp" "$vendor/LICENSE"
 fi
 printf 'Cloudflared %s\nSource: https://github.com/cloudflare/cloudflared/tree/%s\n' "$version" "$version" > "$vendor/SOURCE.txt"
-(cd "$vendor" && shasum -a 256 -c SHA256SUMS.txt)
+if [[ "$mode" == arm64 ]]; then
+  (cd "$vendor" && grep 'cloudflared-darwin-arm64.tgz$' SHA256SUMS.txt | shasum -a 256 -c -)
+else
+  (cd "$vendor" && shasum -a 256 -c SHA256SUMS.txt)
+fi

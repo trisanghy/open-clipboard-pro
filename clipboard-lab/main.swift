@@ -3125,7 +3125,7 @@ enum OCPUpdater {
         let tag_name:String;let draft:Bool;let prerelease:Bool;let assets:[Asset]
     }
     struct Revision:Decodable {let sha:String}
-    struct Preview:Decodable {let version:String;let sha256:String;let source_sha:String;let build:Int;var run_id:Int64? = nil;var run_attempt:Int? = nil}
+    struct Preview:Decodable {let version:String;let sha256:String;let source_sha:String;let build:Int;var run_id:Int64? = nil;var run_attempt:Int? = nil;var architecture:String? = nil}
     struct Branch:Decodable {let commit:Revision}
     struct CIRun:Decodable {let path:String;let head_sha:String;let head_branch:String;let status:String;let conclusion:String?;let run_number:Int;let run_attempt:Int}
     static func releaseChoice(_ r:Release)->OCPUpdateChoice? {
@@ -3181,7 +3181,30 @@ enum OCPUpdater {
               p.source_sha==pointer.preview.source_sha,p.run_id==run,p.run_attempt==attempt else {throw fail("Verified pointer does not match immutable manifest")}
         return choice
     }
+    static func arm64Choice(_ p:Preview,revision:String)->OCPUpdateChoice? {
+        #if arch(arm64)
+        guard p.architecture=="arm64",validHash(revision,40),validHash(p.source_sha,40),validHash(p.sha256),
+              p.build>0,p.version.range(of:"^[0-9]+\\\\.[0-9]+\\\\.[0-9]+$",options:.regularExpression) != nil,
+              let url=URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos-arm64/OpenClipboardPro-arm64.dmg") else{return nil}
+        return OCPUpdateChoice(id:revision,label:"v\(p.version) • ARM64 • build \(p.build)",version:p.version,build:String(p.build),commit:String(p.source_sha.prefix(7)),digest:p.sha256,url:url)
+        #else
+        return nil
+        #endif
+    }
+    // Published only after the native ARM64 DMG passes signing, checksum and real
+    // clipboard smoke. Intel/Windows are intentionally not part of this gate.
+    static func staticVerifiedARM64() async throws -> OCPUpdateChoice {
+        let pointer=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/updates/ocp-arm64/verified-update.json")!,as:VerifiedPointer.self)
+        guard pointer.schema==1,let choice=arm64Choice(pointer.preview,revision:pointer.revision),
+              let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else{throw fail("Invalid ARM64 update pointer")}
+        let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(pointer.revision)/macos-arm64/latest.json")!,as:Preview.self)
+        guard p.architecture=="arm64",p.version==pointer.preview.version,p.build==pointer.preview.build,p.sha256==pointer.preview.sha256,p.source_sha==pointer.preview.source_sha,p.run_id==run,p.run_attempt==attempt else{throw fail("ARM64 manifest mismatch")}
+        return choice
+    }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
+        #if arch(arm64)
+        if let arm=try? await staticVerifiedARM64(), !isDowngrade(arm) {return arm}
+        #endif
         do {
             let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
             return try await verifiedPreview(branch.commit.sha)
@@ -3208,6 +3231,9 @@ enum OCPUpdater {
     }
     static func catalog(limit:Int = 10) async -> ([OCPUpdateChoice],[String]) {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
+        #if arch(arm64)
+        if let arm=try? await staticVerifiedARM64(){result.append(arm)}
+        #endif
         do {
             let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=preview-builds&path=macos%2Flatest.json&per_page=\(max(1,min(limit,20)))")!,as:[Revision].self)
             let verified = await withTaskGroup(of: OCPUpdateChoice?.self, returning: [OCPUpdateChoice].self) { group in
@@ -3256,6 +3282,9 @@ check_app() {
   [[ -d "$app" && ! -L "$app" && -f "$info" ]]
   [[ "$("$plist" -c 'Print :CFBundleIdentifier' "$info")" == "$id" ]]
   /usr/bin/codesign --verify --deep --strict "$app"
+  local native=x86_64
+  if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then native=arm64; fi
+  /usr/bin/lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch "$native"
 }
 # Keep macOS privacy identity across updates without modifying TCC or Keychain.
 # All incoming artifacts must be independently verified before calling this.
