@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: clipboard-windows-preview
-  cancel-in-progress: false
+  group: clipboard-windows-preview-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
