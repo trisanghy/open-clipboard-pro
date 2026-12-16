@@ -1117,27 +1117,28 @@ static void traySettings(){
 
 struct OCPDiscoverApp { const wchar_t *name,*repo,*mac,*win; };
 static const OCPDiscoverApp ocpDiscoverApps[] = {
- {L"Open Media Player",L"open-media-player",nullptr,nullptr},
+ {L"Open Media Player",L"open-media-player",L"/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-mac-stable.sh -o \"$p\"; /bin/bash \"$p\"'",L"powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-windows-stable.ps1').Content))\""},
  {L"Open IPTV Pro",L"open-iptv-pro",L"/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-iptv-pro/main/scripts/install-mac-stable.sh -o \"$p\"; /bin/bash \"$p\" electron'",L"powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-iptv-pro/main/scripts/install-windows-stable.ps1').Content)) -Edition electron\""},
  {L"Keep Screen On",L"keep-screen-on-apps-schedule",L"/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/keep-screen-on-apps-schedule/main/scripts/INSTALL_MAC_STABLE.sh -o \"$p\"; /bin/bash \"$p\"'",L"powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/keep-screen-on-apps-schedule/main/scripts/INSTALL_WINDOWS_STABLE.ps1').Content))\""},
- {L"UE BOOM Control",L"ue-boom-control",nullptr,nullptr}
+ {L"UE BOOM Control",L"ue-boom-control",L"/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/ue-boom-control/main/ue-boom-control/scripts/install-mac-stable.sh -o \"$p\"; /bin/bash \"$p\"'",nullptr},
+ {L"Open Clipboard Pro",L"open-clipboard-pro",L"/bin/bash -c 'set -e; p=$(mktemp); trap \"rm -f \\\"$p\\\"\" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o \"$p\"; /bin/bash \"$p\" --stable'",L"powershell.exe -NoProfile -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))\""}
 };
 static void ocpDiscoverMenu(HMENU root) {
  HMENU about=CreatePopupMenu();
  AppendMenuW(about,MF_STRING|MF_GRAYED,0,L"Open Clipboard Pro - Trisanghy - MIT");
  AppendMenuW(about,MF_STRING|MF_GRAYED,0,L"Swift / SwiftUI / AppKit / C++ / Win32");
  AppendMenuW(about,MF_SEPARATOR,0,nullptr);
- for(int i=0;i<4;i++){
+ for(int i=0;i<5;i++){
   const auto& a=ocpDiscoverApps[i]; HMENU sub=CreatePopupMenu();
-  AppendMenuW(sub,MF_STRING|(a.mac?0:MF_GRAYED),1800+i*3,a.mac?local(L"macOS - Sao chép lệnh Stable",L"macOS - Copy Stable command"):local(L"macOS - Chưa xác minh Stable",L"macOS - Stable command not verified"));
-  AppendMenuW(sub,MF_STRING|(a.win?0:MF_GRAYED),1801+i*3,a.win?local(L"Windows - Sao chép lệnh Stable",L"Windows - Copy Stable command"):local(L"Windows - Chưa xác minh Stable",L"Windows - Stable command not verified"));
+  AppendMenuW(sub,MF_STRING|(a.mac?0:MF_GRAYED),1800+i*3,a.mac?local(L"macOS - Sao chép lệnh Stable",L"macOS - Copy Stable command"):local(L"macOS - Chưa phát hành",L"macOS - Not released on this platform"));
+  AppendMenuW(sub,MF_STRING|(a.win?0:MF_GRAYED),1801+i*3,a.win?local(L"Windows - Sao chép lệnh Stable",L"Windows - Copy Stable command"):local(L"Windows - Chưa phát hành",L"Windows - Not released on this platform"));
   AppendMenuW(sub,MF_STRING,1802+i*3,L"GitHub Releases");
   AppendMenuW(about,MF_POPUP,(UINT_PTR)sub,a.name);
  }
  AppendMenuW(root,MF_POPUP,(UINT_PTR)about,local(L"Giới thiệu & ứng dụng",L"About & Apps"));
 }
 static bool ocpDiscoverCommand(HWND h,int id) {
- if(id<1800||id>=1812)return false;
+ if(id<1800||id>=1815)return false;
  const auto& a=ocpDiscoverApps[(id-1800)/3]; int action=(id-1800)%3;
  if(action==2){wstring url=wstring(L"https://github.com/trisanghy/")+a.repo+L"/releases";ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return true;}
  const wchar_t* cmd=action==0?a.mac:a.win;if(!cmd)return true;
