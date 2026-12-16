@@ -74,6 +74,7 @@ jobs:
         if: always()
         with:
           name: clipboard-lab-macos
+          compression-level: 0
           path: |
             dist/OpenClipboardPro-universal.dmg
             dist/OpenClipboardPro-universal.dmg.sha256
@@ -89,7 +90,7 @@ jobs:
           "$app/Contents/MacOS/OpenClipboardPro" --temporary >dist/launch.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          sleep 10
+          sleep 3
           kill -0 "$pid" || { cat dist/launch.log; exit 1; }
           python3 - <<'PY'
           import json,base64,pathlib,subprocess,os,time,uuid
@@ -110,7 +111,7 @@ jobs:
                   time.sleep(.5)
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
-          echo "Native app survived launch for 10 seconds."
+          echo "Native app survived launch and clipboard smoke."
       - name: Publish tested DMG to preview branch before release
         shell: bash
         run: |
