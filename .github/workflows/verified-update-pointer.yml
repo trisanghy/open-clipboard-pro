@@ -1,0 +1,54 @@
+name: Publish verified macOS update pointer
+on:
+  workflow_run:
+    workflows: ["Open Clipboard Pro - macOS DMG Preview"]
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: ocp-verified-update-pointer
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Match completed successful run to immutable preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          branch=updates/ocp-verified
+          path=verified-update.json
+          gh api "repos/$repo/actions/runs/$RUN_ID" > run.json
+          revision="$(gh api "repos/$repo/git/ref/heads/preview-builds" --jq .object.sha)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$repo/contents/macos/latest.json?ref=$revision" > preview.json
+          gh api "repos/$repo/contents/$path?ref=$branch" > current.json
+          python3 - "$revision" <<'PY'
+          import base64,json,re,sys
+          rev=sys.argv[1]
+          run=json.load(open("run.json"))
+          p=json.loads(base64.b64decode(json.load(open("preview.json"))["content"]))
+          old=json.loads(base64.b64decode(json.load(open("current.json"))["content"]))
+          assert run["path"]==".github/workflows/clipboard-lab.yml" and run["head_branch"]=="main" and run["status"]=="completed" and run["conclusion"]=="success"
+          if p["run_id"]!=run["id"] or p["run_attempt"]!=run["run_attempt"]:
+              print("Preview branch now points to another run; its completion event publishes it.")
+              sys.exit(0)
+          assert p["source_sha"]==run["head_sha"] and p["build"]==run["run_number"]
+          assert re.fullmatch(r"[0-9a-f]{40}",p["source_sha"]) and re.fullmatch(r"[0-9a-f]{64}",p["sha256"]) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",p["version"])
+          previous=old["preview"]
+          if (p["build"],p["run_attempt"]) <= (previous["build"],previous["run_attempt"]):
+              print("Existing verified pointer is equal or newer.")
+              sys.exit(0)
+          with open("pointer.json","w") as f: json.dump(dict(schema=1,revision=rev,preview=p),f)
+          PY
+          if [[ ! -f pointer.json ]]; then exit 0; fi
+          blob="$(jq -r .sha current.json)"
+          payload="$(base64 -w0 pointer.json)"
+          gh api --method PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" -f message="Publish verified OCP update from CI $RUN_ID" -f content="$payload" >/dev/null

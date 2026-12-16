@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.33"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.34"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -3062,15 +3062,29 @@ enum OCPUpdater {
               run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
         return choice
     }
+    // This pointer is written by a separate workflow only after the producing
+    // macOS workflow has completed successfully; it pins the immutable DMG.
+    struct VerifiedPointer:Decodable {let schema:Int;let revision:String;let preview:Preview}
+    static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
+        let pointer = try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/updates/ocp-verified/verified-update.json")!,as:VerifiedPointer.self)
+        guard pointer.schema==1, validHash(pointer.revision,40),
+              let choice=previewChoice(pointer.preview,revision:pointer.revision),
+              let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else {throw fail("Invalid verified update pointer")}
+        let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(pointer.revision)/macos/latest.json")!,as:Preview.self)
+        guard p.version==pointer.preview.version,p.build==pointer.preview.build,p.sha256==pointer.preview.sha256,
+              p.source_sha==pointer.preview.source_sha,p.run_id==run,p.run_attempt==attempt else {throw fail("Verified pointer does not match immutable manifest")}
+        return choice
+    }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
-        let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
-        do { return try await verifiedPreview(branch.commit.sha) }
-        catch {
-            // The preview branch may be published just before its workflow ends.
-            // Fall back to the most recent already-successful immutable DMG.
+        do {
+            let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
+            return try await verifiedPreview(branch.commit.sha)
+        } catch {
+            let apiError=error
+            if let verified=try? await staticVerifiedPreview(){return verified}
             let (items,_) = await catalog(limit:5)
-            if let first = items.first { return first }
-            throw error
+            if let first=items.first{return first}
+            throw apiError
         }
     }
     static func latestCI() async throws -> OCPUpdateChoice? {
@@ -3101,6 +3115,10 @@ enum OCPUpdater {
             for choice in verified where !result.contains(where:{$0.digest==choice.digest}) { result.append(choice) }
             if result.isEmpty { errors.append("No completed verified DMG found. Check GitHub connection or rate limit.") }
         } catch {errors.append("DMG: "+error.localizedDescription)}
+        if result.isEmpty {
+            do {result.append(try await staticVerifiedPreview());errors=[]}
+            catch {errors.append("Verified update pointer: "+error.localizedDescription)}
+        }
         result.sort {
             if $0.version != $1.version { return isNewer($0.version,than:$1.version) }
             return (Int($0.build) ?? 0) > (Int($1.build) ?? 0)
