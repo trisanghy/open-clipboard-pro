@@ -3992,7 +3992,7 @@ func runStorageSelfTest() throws {
     let phonePlain=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("phone".utf8)])],app:"Test",bundle:"")
     let phoneRich=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("rich".utf8),NSPasteboard.PasteboardType.rtf.rawValue:Data("{\\rtf1 rich}".utf8)])],app:"Test",bundle:"")
     let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
-    try verify(ocpPhoneSelectionSelfTest(),"phone selection cap 100, filtered scope and retained selections")
+    try verify(ocpPhoneSelectionSelfTest(),"phone selection of 5000 items, filtered scope and retained selections")
     try verify(ocpPhoneTunnelSelfTest(),"phone HTTPS probe validates session, status and URL")
     try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
     let previewImage=NSImage(size:NSSize(width:1000,height:800),flipped:false){ rect in NSColor.systemBlue.setFill();NSBezierPath(rect:rect).fill();return true }

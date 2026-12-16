@@ -494,8 +494,6 @@ private final class OCPPhoneSession:ObservableObject {
     private let thumbnailCache=NSCache<NSString,NSData>()
     private var thumbnailGenerationCount=0
     private var snapshots:[UUID:OCPPhoneTransfer.Snapshot]=[:]
-    static let maxItems=100
-    private var maxItems:Int{Self.maxItems}
     private let maxText=65536
 
     struct AssetInfo:Codable {
@@ -590,18 +588,16 @@ private final class OCPPhoneSession:ObservableObject {
         guard active,effectiveMode == .internet,awaitingApproval,isUnexpired else{return}
         approved=true;awaitingApproval=false
     }
-    // Select only eligible visible items, retaining earlier selections up to the cap.
+    // Select all eligible visible items, retaining earlier eligible selections.
     static func addingSelection(_ existing:Set<UUID>,visible:[UUID],eligible:Set<UUID>)->Set<UUID>{
-        var result=existing.intersection(eligible)
-        for id in visible where result.count<maxItems && eligible.contains(id){result.insert(id)}
-        return result
+        return existing.union(visible).intersection(eligible)
     }
     func chooseAll(_ visible:[Clip],from clips:[Clip]){
         guard !active else{return}
         selected=Self.addingSelection(selected,visible:visible.map(\.id),eligible:Set(clips.filter{Self.eligible($0)}.map(\.id)))
     }
     func choose(_ id:UUID,_ value:Bool) {
-        if value && selected.count<maxItems { selected.insert(id) }
+        if value { selected.insert(id) }
         if !value { selected.remove(id) }
     }
     func start(_ store:Store,allowDownload:Bool=false) {
@@ -617,7 +613,7 @@ private final class OCPPhoneSession:ObservableObject {
         var bytes=[UInt8](repeating:0,count:32)
         guard bytes.withUnsafeMutableBytes({SecRandomCopyBytes(kSecRandomDefault,32,$0.baseAddress!)})==errSecSuccess else { notice="Cannot generate session key.";return }
         token=bytes.map{String(format:"%02x",$0)}.joined()
-        let chosen=Array(store.clips.filter{selected.contains($0.id) && Self.eligible($0)}.prefix(maxItems))
+        let chosen=store.clips.filter{selected.contains($0.id) && Self.eligible($0)}
         scope=Set(chosen.map(\.id));snapshots.removeAll()
         for clip in chosen {capture(clip)}
         self.store=store
@@ -882,7 +878,7 @@ private final class OCPPhoneSession:ObservableObject {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="start" {
                 if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300{upload=nil}
-                guard upload==nil,store.canManagePhoneClips,scope.count<maxItems,
+                guard upload==nil,store.canManagePhoneClips,
                       let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
                       let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{reply(c,id,409,"text/plain",Data());return}
                 do{
@@ -893,7 +889,7 @@ private final class OCPPhoneSession:ObservableObject {
             guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
             if parts[2]=="finish" {
-                guard body.isEmpty,store.canManagePhoneClips,scope.count<maxItems else{upload=nil;reply(c,id,409,"text/plain",Data());return}
+                guard body.isEmpty,store.canManagePhoneClips else{upload=nil;reply(c,id,409,"text/plain",Data());return}
                 do{
                     try pending.finish()
                     guard let key=store.addPhoneFile(pending.name,staged:pending.file),let clip=store.clips.first(where:{$0.id==key}) else{upload=nil;reply(c,id,507,"text/plain",Data());return}
@@ -917,7 +913,7 @@ private final class OCPPhoneSession:ObservableObject {
                         guard let self,self.generation==current else{return};self.stop()
                     };return
                 case "add":
-                    guard scope.count<maxItems,let text=change.text,text.utf8.count<=maxText,let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else {reply(c,id,409,"text/plain",Data());return}
+                    guard let text=change.text,text.utf8.count<=maxText,let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else {reply(c,id,409,"text/plain",Data());return}
                     scope.insert(key);capture(clip)
                 case "edit","delete","rename":
                     guard let key=change.id,scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),
@@ -1062,13 +1058,13 @@ func ocpPhoneTunnelSelfTest()->Bool{
         && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),wrong,expected:probe,id:id)
 }
 func ocpPhoneSelectionSelfTest()->Bool{
-    let ids=(0..<120).map{_ in UUID()}
+    let ids=(0..<5000).map{_ in UUID()}
     let eligible=Set(ids)
     let all=OCPPhoneSession.addingSelection([],visible:ids,eligible:eligible)
-    let kept=OCPPhoneSession.addingSelection(Set(ids.suffix(2)),visible:ids,eligible:eligible)
+    let kept=OCPPhoneSession.addingSelection(Set(ids.suffix(2)),visible:Array(ids.prefix(3000)),eligible:eligible)
     let subset=Set(ids.prefix(7))
     let pruned=OCPPhoneSession.addingSelection(Set(ids.suffix(1)),visible:ids,eligible:subset)
-    return all==Set(ids.prefix(100)) && kept.count==100 && Set(ids.suffix(2)).isSubset(of:kept) && pruned==subset
+    return all==eligible && all.count==5000 && kept==Set(ids.prefix(3000)).union(ids.suffix(2)) && pruned==subset
 }
 struct OCPPhoneManagerView: View {
     @ObservedObject var store:Store
@@ -1152,7 +1148,7 @@ struct OCPPhoneManagerView: View {
             HStack{
                 Text(store.local("Chọn nội dung chia sẻ","Shared content")).font(.headline)
                 Spacer()
-                Text("\(session.selected.count)/\(OCPPhoneSession.maxItems)").font(.system(.caption,design:.monospaced)).foregroundStyle(accent)
+                Text(store.local("Đã chọn \(session.selected.count)","\(session.selected.count) selected")).font(.system(.caption,design:.monospaced)).foregroundStyle(accent)
             }
             HStack(spacing:8){
                 HStack(spacing:8){
@@ -1174,7 +1170,7 @@ struct OCPPhoneManagerView: View {
                 Spacer(minLength:6)
                 Button(session.search.isEmpty && typeFilter=="All types" ? store.local("Chọn tất cả","Select all") : store.local("Chọn kết quả","Select results")){
                     session.chooseAll(filtered,from:store.clips)
-                }.buttonStyle(.plain).foregroundStyle(accent).disabled(session.selected.count>=OCPPhoneSession.maxItems || !filtered.contains{!session.selected.contains($0.id)})
+                }.buttonStyle(.plain).foregroundStyle(accent).disabled(!filtered.contains{!session.selected.contains($0.id)})
                 Button(store.local("Bỏ chọn hết","Clear all")){session.selected.removeAll()}.buttonStyle(.plain).foregroundStyle(accent).disabled(session.selected.isEmpty)
             }
         }.padding(12).background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
@@ -1184,7 +1180,7 @@ struct OCPPhoneManagerView: View {
             Toggle(isOn:Binding(get:{session.consent},set:{session.setConsent($0)})){
                 Text(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ qua Cloudflare HTTPS và thêm, sửa, xóa nội dung. Không chia sẻ thông tin nhạy cảm.","Allow selected items through Cloudflare HTTPS, including add/edit/delete. Never share secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa nội dung. Kết nối nội bộ không được mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
             }.toggleStyle(.checkbox)
-            Text(store.local("Tối đa 100 mục · không giới hạn dung lượng tệp. Chỉ hỗ trợ tệp còn tồn tại, không hỗ trợ thư mục.","Up to 100 items · no file size limit. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(store.local("Không giới hạn số mục và dung lượng tệp. Chỉ hỗ trợ tệp còn tồn tại, không hỗ trợ thư mục.","No item count or file size limit. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Button{
                 if session.suggestedMode == .internet && !OCPQuickTunnel.hasVerifiedArchive(){confirmCloudDownload=true}
                 else{session.start(store)}
