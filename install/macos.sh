@@ -26,32 +26,27 @@ trap 'exit 143' TERM
 [[ "$(uname -s)" == Darwin ]] || { echo "macOS required." >&2; exit 1; }
 if [[ $(sw_vers -productVersion | cut -d. -f1) -lt 13 ]]; then echo 'macOS 13 or newer required.' >&2; exit 1; fi
 if [[ "$mode" == --ci ]]; then
-  api="https://api.github.com/repos/$repo"
-  curl -fsSL --retry 2 -H 'Cache-Control: no-cache' "$api/branches/preview-builds" -o "$work/branch.json"
-  revision=$(osascript -l JavaScript - "$work/branch.json" <<'JXA'
+  # The public pointer is published only after the corresponding macOS CI succeeds.
+  # Pin its immutable preview commit and compare both copies of the metadata.
+  curl -fsSL --connect-timeout 10 --max-time 30 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/ocp-verified/verified-update.json" -o "$work/pointer.json"
+  revision=$(osascript -l JavaScript - "$work/pointer.json" <<'JXA'
 ObjC.import('Foundation');
-function run(a){const r=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(!/^[a-f0-9]{40}$/.test(r.commit.sha))throw Error('Invalid CI revision');return r.commit.sha;}
+function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(p.schema!==1||!/^[a-f0-9]{40}$/.test(p.revision)||!p.preview)throw Error('Invalid verified pointer');return p.revision;}
 JXA
 )
   [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
   raw="https://raw.githubusercontent.com/$repo/$revision/macos"
-  curl -fsSL --retry 2 "$raw/latest.json" -o "$work/preview.json"
-  result=$(osascript -l JavaScript - "$work/preview.json" <<'JXA'
+  curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$raw/latest.json" -o "$work/preview.json"
+  result=$(osascript -l JavaScript - "$work/preview.json" "$work/pointer.json" <<'JXA'
 ObjC.import('Foundation');
-function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(!/^\d+\.\d+\.\d+$/.test(p.version)||!(/^[a-f0-9]{64}$/).test(p.sha256)||!(/^[a-f0-9]{40}$/).test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('Invalid CI metadata');return [p.version,p.sha256,p.source_sha,p.build,p.run_id,p.run_attempt].join('\n');}
+function run(a){const read=f=>JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f,$.NSUTF8StringEncoding,null)));const p=read(a[0]),q=read(a[1]).preview;if(!/^\d+\.\d+\.\d+$/.test(p.version)||!/^[a-f0-9]{64}$/.test(p.sha256)||!/^[a-f0-9]{40}$/.test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0)||!['version','sha256','source_sha','build','run_id','run_attempt'].every(k=>p[k]===q[k]))throw Error('Invalid or mismatched verified CI metadata');return [p.version,p.sha256,p.source_sha,p.build].join('\n');}
 JXA
 )
   tag="v$(printf '%s\n' "$result" | sed -n '1p')"
   sha=$(printf '%s\n' "$result" | sed -n '2p')
   source=$(printf '%s\n' "$result" | sed -n '3p')
   build=$(printf '%s\n' "$result" | sed -n '4p')
-  runid=$(printf '%s\n' "$result" | sed -n '5p')
-  attempt=$(printf '%s\n' "$result" | sed -n '6p')
-  curl -fsSL --retry 2 "$api/actions/runs/$runid" -o "$work/run.json"
-  osascript -l JavaScript - "$work/run.json" "$source" "$build" "$attempt" <<'JXA'
-ObjC.import('Foundation');
-function run(a){const r=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(r.path!=='.github/workflows/clipboard-lab.yml'||r.head_sha!==a[1]||r.head_branch!=='main'||r.status!=='completed'||r.conclusion!=='success'||String(r.run_number)!==a[2]||String(r.run_attempt)!==a[3])throw Error('CI has not passed verification');return 'CI verified';}
-JXA
+  echo "Verified published CI: $tag build $build"
   url="$raw/OpenClipboardPro-universal.dmg"
 else
 # Use the public API by default. CI may supply an optional GitHub token.
