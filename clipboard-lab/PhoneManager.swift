@@ -168,7 +168,7 @@ private enum OCPQuickTunnel {
               let host=url.host,host.hasSuffix(".trycloudflare.com"),url.user==nil,url.password==nil,url.port==nil else{return nil}
         return url
     }
-    // A bounded child, never a background service. If the app is force-quit,
+    // A session child, never a persistent background service. If the app is force-quit,
     // the watchdog closes this child when its parent disappears.
     static let watchdog = #"""
 set -eu
@@ -178,7 +178,7 @@ child=$!
 cleanup() { kill -TERM "$child" 2>/dev/null || true; for i in 1 2 3 4 5; do kill -0 "$child" 2>/dev/null || break; sleep .2; done; kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; }
 trap cleanup EXIT
 trap 'exit 0' TERM INT HUP
-while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null && (( SECONDS < 420 )); do sleep 1; done
+while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 1; done
 """#
 }
 
@@ -256,6 +256,23 @@ enum OCPPhoneTransfer {
 }
 
 private final class OCPPhoneSession:ObservableObject {
+    static let shared=OCPPhoneSession()
+    @Published private(set) var durationMinutes=5
+    @Published private(set) var expires:Date?=Date.distantPast
+    private var expiryTimer:Timer?
+    private var isUnexpired:Bool {expires.map{Date()<$0} ?? true}
+    private var remainingSeconds:Double? {expires.map{max(0,ceil($0.timeIntervalSinceNow))}}
+    func remainingLabel()->String {
+        guard let seconds=remainingSeconds else{return "∞"}
+        let minutes=floor(seconds/60), rest=seconds.truncatingRemainder(dividingBy:60)
+        return String(format:"%.0f:%02.0f",minutes,rest)
+    }
+    @discardableResult func setDuration(_ text:String)->Bool {
+        guard let minutes=Int(text.trimmingCharacters(in:.whitespacesAndNewlines)),minutes>=0 else{return false}
+        durationMinutes=minutes
+        if active && !address.isEmpty {scheduleExpiry(generation)}
+        return true
+    }
     @Published var selected=Set<UUID>()
     @Published var search=""
     @Published var consent=false
@@ -279,7 +296,6 @@ private final class OCPPhoneSession:ObservableObject {
     private var connections:[UUID:NWConnection]=[:]
     private var scope=Set<UUID>()
     private var token=""
-    private var expires=Date.distantPast
     private var generation=UUID()
     private weak var store:Store?
     private let maxBody=OCPPhoneTransfer.maxUpload
@@ -316,7 +332,12 @@ private final class OCPPhoneSession:ObservableObject {
     struct WebResponse:Codable {
         let items:[Item]
         let theme:WebTheme
-        let seconds:Int
+        let seconds:Double?
+        let minutes:String
+    }
+    struct SessionStatus:Codable {
+        let seconds:Double?
+        let minutes:String
     }
     struct Change:Decodable {
         let action:String
@@ -371,7 +392,7 @@ private final class OCPPhoneSession:ObservableObject {
         mode=value;setConsent(false);notice=""
     }
     func approvePhone() {
-        guard active,effectiveMode == .internet,awaitingApproval,Date()<expires else{return}
+        guard active,effectiveMode == .internet,awaitingApproval,isUnexpired else{return}
         approved=true;awaitingApproval=false
     }
     func choose(_ id:UUID,_ value:Bool) {
@@ -395,7 +416,7 @@ private final class OCPPhoneSession:ObservableObject {
         scope=Set(chosen.map(\.id));snapshots.removeAll()
         for clip in chosen {capture(clip)}
         self.store=store
-        expires=Date().addingTimeInterval(resolved == .internet ? 420 : 300)
+        expires=Date().addingTimeInterval(120)
         generation=UUID()
         let current=generation
         do {
@@ -409,7 +430,7 @@ private final class OCPPhoneSession:ObservableObject {
                 case .ready:
                     if let port=server?.port {
                         if self.effectiveMode == .internet { self.startTunnel(port:port.rawValue,current:current) }
-                        else {self.address="http://\(ip):\(port.rawValue)/#\(self.token)"}
+                        else {self.address="http://\(ip):\(port.rawValue)/#\(self.token)";self.scheduleExpiry(current)}
                     }
                 case .failed(let error):self.stop();self.notice=error.localizedDescription
                 default:break
@@ -423,16 +444,22 @@ private final class OCPPhoneSession:ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline:.now()+60){[weak self] in self?.close(id)}
             }
             server.start(queue:.main)
-            if resolved == .local {scheduleExpiry(current)}
+            startExpiryTimer(current)
 
         } catch {stop();notice=error.localizedDescription}
     }
-    private func scheduleExpiry(_ current:UUID){
-        expires=Date().addingTimeInterval(300)
-        DispatchQueue.main.asyncAfter(deadline:.now()+300){[weak self] in
-            guard let self,self.generation==current else{return}
-            self.stop();self.notice="Phiên đã hết hạn. / Session expired."
+    private func startExpiryTimer(_ current:UUID){
+        expiryTimer?.invalidate()
+        let timer=Timer(timeInterval:1,repeats:true){[weak self] _ in
+            guard let self,self.active,self.generation==current else{return}
+            if !self.isUnexpired {self.stop();self.notice="Phiên đã hết hạn. / Session expired."}
         }
+        expiryTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    private func scheduleExpiry(_ current:UUID){
+        guard active,generation==current else{return}
+        expires=durationMinutes==0 ? nil : Date().addingTimeInterval(Double(durationMinutes)*60)
+        startExpiryTimer(current)
     }
     private func startTunnel(port:UInt16,current:UUID) {
         notice="Đang chuẩn bị Cloudflared (lần đầu có thể cần tải xuống)…"
@@ -502,6 +529,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     func stop() {
         generation=UUID()
+        expiryTimer?.invalidate();expiryTimer=nil;expires=Date.distantPast
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
         connections.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
@@ -519,7 +547,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func close(_ id:UUID) { connections.removeValue(forKey:id)?.cancel() }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
-        guard active,Date()<expires,connections[id] != nil else {close(id);return}
+        guard active,isUnexpired,connections[id] != nil else {close(id);return}
         c.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
             var all=data
@@ -557,7 +585,7 @@ private final class OCPPhoneSession:ObservableObject {
         }
     }
     private func route(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ body:Data) {
-        guard active,Date()<expires,let store=store else {reply(c,id,403,"text/plain",Data());return}
+        guard active,isUnexpired,let store=store else {reply(c,id,403,"text/plain",Data());return}
         if method=="GET" && path=="/" {reply(c,id,200,"text/html; charset=utf-8",Data(Self.page.utf8));return}
         guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
         if effectiveMode == .internet && !approved {
@@ -565,6 +593,10 @@ private final class OCPPhoneSession:ObservableObject {
             reply(c,id,423,"text/plain",Data());return
         }
         connected=true
+        if method=="GET",path=="/session" {
+            guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
+            reply(c,id,200,"application/json",data);return
+        }
         if method=="GET",path.hasPrefix("/asset/"){
             let parts=path.split(separator:"/")
             guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),scope.contains(key),
@@ -582,6 +614,13 @@ private final class OCPPhoneSession:ObservableObject {
             if method=="POST" {
                 guard body.count<=262144,store.canManagePhoneClips,let change=try? JSONDecoder().decode(Change.self,from:body) else {reply(c,id,400,"text/plain",Data());return}
                 switch change.action {
+                case "duration":
+                    guard let value=change.text,setDuration(value) else {reply(c,id,400,"text/plain",Data());return}
+                case "stop":
+                    let current=generation
+                    reply(c,id,200,"application/json",Data("{}".utf8)){[weak self] in
+                        guard let self,self.generation==current else{return};self.stop()
+                    };return
                 case "add":
                     guard scope.count<maxItems,let text=change.text,text.utf8.count<=maxText,let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else {reply(c,id,409,"text/plain",Data());return}
                     scope.insert(key);capture(clip)
@@ -607,39 +646,42 @@ private final class OCPPhoneSession:ObservableObject {
         let light=OCPTheme.scheme(store.theme).map{$0 == .light} ?? (NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
         let palette=OCPTheme.palette(store.theme,light:light)
         let theme=WebTheme(canvas:OCPPhoneTransfer.hex(palette.canvas),surface:OCPPhoneTransfer.hex(palette.surface),accent:OCPPhoneTransfer.hex(store.themeAccent),light:light,language:store.language)
-        guard let encoded=try? JSONEncoder().encode(WebResponse(items:list(store),theme:theme,seconds:max(0,Int(expires.timeIntervalSinceNow)))) else{reply(c,id,500,"text/plain",Data());return}
+        guard let encoded=try? JSONEncoder().encode(WebResponse(items:list(store),theme:theme,seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
         reply(c,id,200,"application/json",encoded)
     }
-    private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data) {
+    private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil) {
         let reason=status==200 ? "OK" : "Error"
         var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
         response.append(body)
-        c.send(content:response,completion:.contentProcessed{[weak self] _ in self?.close(id)})
+        c.send(content:response,completion:.contentProcessed{[weak self] _ in self?.close(id);after?()})
     }
     static let page = #"""
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>Open Clipboard Pro</title>
 <style>
-:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick{display:none}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
+:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search],input[inputmode=numeric]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick{display:none}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
 </style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
+<section class="panel"><div class="row between"><h2 id="sessiontitle">Thời lượng chia sẻ</h2></div><div class="row" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng phút</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
 <section class="panel"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Tệp tối đa 16 MB</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><input class="filepick" id="files" type="file" multiple></div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
 const key=location.hash.slice(1);history.replaceState(null,"","/");
 const $=id=>document.getElementById(id),items=$("items"),status=$("status"),input=$("new");
-let busy=false,list=[],vi=true,deadline=Date.now()+300000,urls=[];
+let busy=false,list=[],vi=true,deadline=null,urls=[],ready=false,ended=false;
 const tr=(v,e)=>vi?v:e;
 function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n}
 function btn(txt,fn,cls){const b=node("button",txt,cls);b.type="button";b.onclick=fn;return b}
 function msg(txt,error=false){status.textContent=txt;status.className="status"+(error?" error":"")}
 function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
-$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Tệp tối đa 16 MB","Files up to 16 MB");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
-function setBusy(v){busy=v;for(const id of ["add","upload","refresh"])$(id).disabled=v}
+$("sessiontitle").textContent=tr("Thời lượng chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng phút","Set minutes");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Tệp tối đa 16 MB","Files up to 16 MB");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
+function setBusy(v){busy=v;for(const id of ["add","upload","refresh","duration","unlimited","stop"])$(id).disabled=v||ended||(!ready&&["duration","unlimited","stop"].includes(id))}
 async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const r=await fetch(path,{...opts,headers,cache:"no-store"});if(r.status===423)throw Error("APPROVAL");if(!r.ok)throw Error(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===409?tr("Không thể lưu: mục đã đổi, trùng lặp hoặc vượt giới hạn.","Cannot save: changed, duplicate or over limit."):tr("Không thể truyền dữ liệu. Thử lại.","Transfer failed. Retry."));return r}
-function update(data){theme(data.theme);list=data.items;deadline=Date.now()+data.seconds*1000;render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
-async function run(change){if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};update(await (await request("/api",opts)).json());if(change&&change.action==="add")input.value=""}catch(e){if(e.message==="APPROVAL"){msg(tr("Chờ xác nhận trên Mac…","Waiting for Mac approval…"));setTimeout(()=>run(),1800)}else msg(e.message,true)}finally{setBusy(false)}}
+function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
+function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
+function endSession(){ended=true;ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
+async function run(change){if(busy||ended)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value=""}catch(e){if(e.message==="APPROVAL"){msg(tr("Chờ xác nhận trên Mac…","Waiting for Mac approval…"));setTimeout(()=>run(),1800)}else msg(e.message,true)}finally{setBusy(false)}}
 async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const r=await request("/asset/"+item.id+"/"+asset.index);const data=await r.arrayBuffer();const blob=new Blob([data],{type:preview?asset.mime:"application/octet-stream"});const u=URL.createObjectURL(blob);if(preview){const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u)}else{const a=node("a");a.href=u;a.download=asset.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000)}msg(tr("Đã tải dữ liệu","Downloaded"))}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 function bytes(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
 function editCard(card,item){const area=node("textarea");area.value=item.text;const row=node("div",undefined,"row");row.append(btn(tr("Lưu","Save"),()=>run({action:"edit",id:item.id,text:area.value,revision:item.revision}),"primary"),btn(tr("Hủy","Cancel"),()=>render()));card.replaceChildren(area,row);area.focus()}
@@ -649,9 +691,11 @@ if(x.text)card.append(node("div",x.text,"snippet"));const preview=x.assets.find(
 if(x.assets.length){const details=node("details"),summary=node("summary",tr("Định dạng và tệp gốc","Original formats and files")+" ("+x.assets.length+")");details.append(summary);for(const a of x.assets){const r=node("div",undefined,"asset"),d=node("div");d.append(node("div",a.name),node("small",a.format+" · "+bytes(a.size)));r.append(d,btn(tr("Tải","Download"),()=>transfer(x,a,false,null)));details.append(r)}card.append(details)}
 if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt giới hạn phiên.","Some files are unavailable, folders or exceed session limits."),"hint"));
 const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),async()=>{try{if(!navigator.clipboard)throw Error();await navigator.clipboard.writeText(x.text);msg(tr("Đã sao chép","Copied"))}catch{const area=node("textarea");area.value=x.text;card.append(area);area.select();msg(tr("Chọn Sao chép trên điện thoại.","Use your phone's Copy command."))}}));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
+$("duration").onclick=()=>{const v=$("minutes").value.trim();if(!/^[0-9]+$/.test(v)||/^0+$/.test(v)){msg(tr("Nhập số phút lớn hơn 0.","Enter positive minutes."),true);return}run({action:"duration",text:v})};$("unlimited").onclick=()=>run({action:"duration",text:"0"});$("stop").onclick=()=>{if(confirm(tr("Dừng chia sẻ trên Mac?","Stop sharing on Mac?")))run({action:"stop"})};
 $("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>$("files").click();
 $("files").onchange=async()=>{if(busy)return;const files=Array.from($("files").files);setBusy(true);try{for(const f of files){if(f.size>16777216)throw Error(tr("Tệp vượt 16 MB: ","File exceeds 16 MB: ")+f.name);msg(tr("Đang tải lên: ","Uploading: ")+f.name);update(await (await request("/upload",{method:"POST",headers:{"Content-Type":"application/octet-stream","X-OCP-Filename":encodeURIComponent(f.name)},body:f})).json())}}catch(e){msg(e.message,true)}finally{$("files").value="";setBusy(false)}};
-setInterval(()=>{const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);run();
+setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
+setInterval(async()=>{if(!ready||busy||ended)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok&&!busy)sessionStatus(await r.json())}catch{}},5000);setBusy(false);run();
 </script></body></html>
 """#
 }
@@ -670,7 +714,8 @@ private struct OCPPhoneButton:ButtonStyle {
 }
 struct OCPPhoneManagerView: View {
     @ObservedObject var store:Store
-    @StateObject private var session=OCPPhoneSession()
+    @ObservedObject private var session=OCPPhoneSession.shared
+    @State private var minutesDraft="5"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var typeFilter="All types"
@@ -789,7 +834,14 @@ struct OCPPhoneManagerView: View {
             }else{ProgressView().controlSize(.small);Text(session.effectiveMode == .internet ? store.local("Đang kết nối Internet…","Connecting to Internet…") : store.local("Đang tạo QR nội bộ…","Preparing local QR…")).font(.caption)}
             if session.awaitingApproval{Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))}
             if session.connected{Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
-            Text(store.local("Phiên chia sẻ tối đa 5 phút.","Session lasts up to five minutes.")).font(.caption).foregroundStyle(.secondary)
+            TimelineView(.periodic(from:Date(),by:1)){_ in
+                Text(session.address.isEmpty ? store.local("Đang chuẩn bị phiên","Preparing session") : (session.durationMinutes==0 ? store.local("Không giới hạn thời gian","Unlimited duration") : store.local("Còn lại ","Remaining ")+session.remainingLabel())).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack(spacing:8){
+                TextField(store.local("Số phút","Minutes"),text:$minutesDraft).textFieldStyle(.roundedBorder).frame(width:78).onSubmit{_ = session.setDuration(minutesDraft)}
+                Button(store.local("Áp dụng phút","Set minutes")){_ = session.setDuration(minutesDraft)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface)).disabled((Int(minutesDraft) ?? 0)<=0)
+                Button(store.local("Không giới hạn","Unlimited")){_ = session.setDuration("0")}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:session.durationMinutes==0))
+            }
             HStack{
                 Button(store.local("Dừng chia sẻ","Stop sharing")){session.stop()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
                 Button(session.effectiveMode == .local ? "Internet" : store.local("Nội bộ","Local")){session.chooseMode(session.effectiveMode == .local ? .internet : .local)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
@@ -800,14 +852,15 @@ struct OCPPhoneManagerView: View {
         VStack(alignment:.leading,spacing:12){
             HStack(spacing:10){
                 Image(systemName:"qrcode").font(.system(size:23,weight:.medium)).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:12))
-                VStack(alignment:.leading,spacing:3){Text(store.local("Quản lý điện thoại","Phone manager")).font(.title2.bold());Text("Open Clipboard Pro").font(.caption).foregroundStyle(.secondary)}
+                VStack(alignment:.leading,spacing:3){Text(store.local("Quản lý trên điện thoại","Manage on phone")).font(.title2.bold());Text("Open Clipboard Pro").font(.caption).foregroundStyle(.secondary)}
                 Spacer()
-                Button{session.stop();dismiss()}label:{Image(systemName:"xmark").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
+                Button{dismiss()}label:{Label(store.local("Ẩn","Hide"),systemImage:"minus").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
             if session.active{activePanel}else{modePicker;selectionPanel;consentPanel}
             if !session.notice.isEmpty{Text(session.notice).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)}
         }.padding(16).frame(width:480).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
-            .onAppear{session.observeNetwork()}.onDisappear{session.finish()}
+            .onAppear{session.observeNetwork();minutesDraft=String(session.durationMinutes)}
+            .onChange(of:session.durationMinutes){minutesDraft=String($0)}
             .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
     }
 }
