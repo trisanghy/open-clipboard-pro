@@ -261,11 +261,30 @@ private enum OCPQuickTunnel {
         try Task.checkCancellation()
         return executable
     }
+    // The opt-in LAN fallback retains its 15-second contract. Internet-only
+    // sessions have a longer DNS budget, not a minimum wait.
     static let readyTimeout:TimeInterval=15
-    static let retryTimeout:TimeInterval=30
-    static let probeTimeout:TimeInterval=5
+    static let internetTimeout:TimeInterval=75
+    static let transportGrace:TimeInterval=8
+    static let probeTimeout:TimeInterval=3
+    static let preferredTransportKey="ocp.phone.lastSuccessfulTransport.v1"
     static func connectionBudget(allowed:Bool,localIP:String?)->TimeInterval {
-        mayFallback(allowed:allowed,localIP:localIP) ? readyTimeout : readyTimeout+retryTimeout
+        mayFallback(allowed:allowed,localIP:localIP) ? readyTimeout : internetTimeout
+    }
+    static func transports(preferred:String?)->[String] {
+        preferred=="quic" ? ["quic","http2"] : ["http2","quic"]
+    }
+    static func registered(_ log:String)->Bool {
+        log.components(separatedBy:.newlines).contains{$0.lowercased().contains("registered tunnel connection")}
+    }
+    static func dnsFailure(_ code:Int?)->Bool {
+        code == NSURLErrorCannotFindHost || code == NSURLErrorDNSLookupFailed
+    }
+    static func shouldSwitchTransport(elapsed:TimeInterval,registered:Bool,hasURL:Bool,dnsPending:Bool,hasAlternative:Bool)->Bool {
+        guard hasAlternative,!registered else{return false}
+        // A minted hostname with a DNS error needs propagation time, not a
+        // new hostname. If no edge registration follows, retry the transport.
+        return elapsed >= (hasURL && dnsPending ? readyTimeout : transportGrace)
     }
     static func mayFallback(allowed:Bool,localIP:String?)->Bool { allowed && localIP != nil }
     static func probeSession()->URLSession {
@@ -778,7 +797,8 @@ private final class OCPPhoneSession:ObservableObject {
         }
     }
     func retryConnection(_ owner:Store) {
-        guard address.isEmpty,(active || connectionFailed),consent else{return}
+        // Repeated clicks must not discard a healthy tunnel awaiting DNS.
+        guard address.isEmpty,!active,connectionFailed,consent else{return}
         let previous=effectiveMode,download=downloadAuthorized
         stop();mode=previous;setConsent(true);start(owner,allowDownload:download)
     }
@@ -819,14 +839,14 @@ private final class OCPPhoneSession:ObservableObject {
                 self.connectionBudget=budget
                 let totalDeadline=Date().addingTimeInterval(budget)
                 var diagnostic=""
-                let attempts=budget==OCPQuickTunnel.readyTimeout ? ["http2"] : ["http2","quic"]
+                let attempts=OCPQuickTunnel.transports(preferred:UserDefaults.standard.string(forKey:OCPQuickTunnel.preferredTransportKey))
                 // This independent bound cancels the in-flight probe and process.
                 DispatchQueue.main.asyncAfter(deadline:.now()+budget){[weak self] in
                     guard let self,self.generation==current,self.active,self.address.isEmpty else{return}
                     let message=self.store?.local("HTTPS chưa sẵn sàng sau \(Int(budget)) giây.","HTTPS not ready after \(Int(budget)) seconds.") ?? "HTTPS connection timed out."
                     self.internetFailed(message+" · "+self.notice,current:current)
                 }
-                for transport in attempts {
+                for (index,transport) in attempts.enumerated() {
                     try Task.checkCancellation()
                     guard self.active,self.generation==current,Date()<totalDeadline else{break}
                     let log=directory.appendingPathComponent("tunnel-\(transport).log")
@@ -853,19 +873,23 @@ private final class OCPPhoneSession:ObservableObject {
                     do{try process.run()}catch{try? handle.close();throw error}
                     self.tunnel=process
                     let transportLabel=transport=="http2" ? "HTTP/2" : "QUIC"
-                    let phase=transport=="http2" ? OCPQuickTunnel.readyTimeout : OCPQuickTunnel.retryTimeout
-                    let readyDeadline=min(totalDeadline,Date().addingTimeInterval(phase))
+                    let attemptStarted=Date()
+                    let hasAlternative=index+1<attempts.count
                     self.notice=(self.store?.local("Đang tạo đường dẫn HTTPS…","Creating HTTPS link…") ?? "Creating HTTPS link…")+" · "+transportLabel
                     var discoveredURL:URL?
                     var lastProbeStatus:Int?
                     var lastProbeError:Int?
-                    while Date()<readyDeadline && process.isRunning {
+                    var edgeRegistered=false
+                    while Date()<totalDeadline && process.isRunning {
                         try Task.checkCancellation()
                         guard self.generation==current,self.active else{return}
-                        if discoveredURL==nil,let data=try? Data(contentsOf:log,options:.mappedIfSafe),
+                        if (discoveredURL==nil || !edgeRegistered),
+                           let data=try? Data(contentsOf:log,options:.mappedIfSafe),
                            let text=String(data:data.suffix(1_000_000),encoding:.utf8){
-                            discoveredURL=OCPQuickTunnel.publicURL(text)
+                            if discoveredURL==nil {discoveredURL=OCPQuickTunnel.publicURL(text)}
+                            edgeRegistered=edgeRegistered || OCPQuickTunnel.registered(text)
                         }
+                        if OCPQuickTunnel.shouldSwitchTransport(elapsed:Date().timeIntervalSince(attemptStarted),registered:edgeRegistered,hasURL:discoveredURL != nil,dnsPending:OCPQuickTunnel.dnsFailure(lastProbeError),hasAlternative:hasAlternative){break}
                         if let publicURL=discoveredURL {
                             let probe=publicURL.appendingPathComponent("ocp-health").appendingPathComponent(current.uuidString)
                             var request=URLRequest(url:probe,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:OCPQuickTunnel.probeTimeout)
@@ -877,6 +901,7 @@ private final class OCPPhoneSession:ObservableObject {
                                 lastProbeError=nil
                                 if OCPQuickTunnel.isReady(body,response,expected:probe,id:current) {
                                     guard self.generation==current,self.active,process.isRunning,Date()<totalDeadline else{return}
+                                    UserDefaults.standard.set(transport,forKey:OCPQuickTunnel.preferredTransportKey)
                                     self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
                                     self.scheduleExpiry(current)
                                     self.cloudStage=nil;self.connectingSince=nil;self.notice="";return
@@ -884,9 +909,13 @@ private final class OCPPhoneSession:ObservableObject {
                             } catch {lastProbeError=(error as NSError).code;lastProbeStatus=nil}
                             guard self.generation==current,self.active else{return}
                             let detail=lastProbeStatus.map{"HTTP \($0)"} ?? lastProbeError.map{"URLSession \($0)"} ?? "HTTPS"
-                            self.notice=(self.store?.local("Đang xác minh kết nối HTTPS…","Verifying HTTPS connection…") ?? "Verifying HTTPS connection…")+" · "+transportLabel+" · "+detail
+                            if OCPQuickTunnel.dnsFailure(lastProbeError) {
+                                self.notice=(self.store?.local("Đã có địa chỉ, đang đợi DNS…","Address assigned, waiting for DNS…") ?? "Waiting for DNS…")+" · "+transportLabel+" · "+detail
+                            } else {
+                                self.notice=(self.store?.local("Đang xác minh kết nối HTTPS…","Verifying HTTPS connection…") ?? "Verifying HTTPS connection…")+" · "+transportLabel+" · "+detail
+                            }
                         }
-                        try await Task.sleep(nanoseconds:500_000_000)
+                        try await Task.sleep(nanoseconds:OCPQuickTunnel.dnsFailure(lastProbeError) ? 750_000_000 : 200_000_000)
                     }
                     guard self.generation==current,self.active else{return}
                     let reason=OCPQuickTunnel.failureReason(log,vietnamese:self.store?.language=="vi",timedOut:true)
@@ -896,8 +925,15 @@ private final class OCPPhoneSession:ObservableObject {
                     // stop a replacement session. Keep the same local origin.
                     if self.tunnel === process {self.tunnel=nil}
                     if process.isRunning {process.terminate()}
-                    if transport=="http2",attempts.count>1 {
-                        self.notice=(self.store?.local("HTTP/2 chưa sẵn sàng. Đang thử QUIC…","HTTP/2 not ready. Trying QUIC…") ?? "Trying QUIC…")+" · "+detail
+                    if hasAlternative,Date()<totalDeadline {
+                        let next=attempts[index+1]=="http2" ? "HTTP/2" : "QUIC"
+                        self.notice=(self.store?.local("Đường hầm chưa kết nối. Đang thử giao thức khác…","Tunnel not connected. Trying another transport…") ?? "Trying another transport…")+" · "+next+" · "+detail
+                        // Do not leave two processes exposing the same origin.
+                        let retireDeadline=Date().addingTimeInterval(2)
+                        while process.isRunning && Date()<retireDeadline {
+                            try await Task.sleep(nanoseconds:100_000_000)
+                        }
+                        if process.isRunning {self.tunnel=process;throw OCPQuickTunnel.error(diagnostic)}
                     }
                 }
                 throw OCPQuickTunnel.error(diagnostic.isEmpty ? "HTTPS connection timed out." : diagnostic)
@@ -1333,8 +1369,22 @@ func ocpPhoneTunnelSelfTest()->Bool{
         && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),wrong,expected:probe,id:id)
         && OCPQuickTunnel.readyTimeout==15 && OCPQuickTunnel.probeTimeout<OCPQuickTunnel.readyTimeout
         && OCPQuickTunnel.connectionBudget(allowed:true,localIP:"192.168.1.2")==15
-        && OCPQuickTunnel.connectionBudget(allowed:false,localIP:"192.168.1.2")==45
-        && OCPQuickTunnel.connectionBudget(allowed:true,localIP:nil)==45
+        && OCPQuickTunnel.connectionBudget(allowed:false,localIP:"192.168.1.2")==75
+        && OCPQuickTunnel.connectionBudget(allowed:true,localIP:nil)==75
+        && OCPQuickTunnel.transports(preferred:"quic")==["quic","http2"]
+        && OCPQuickTunnel.transports(preferred:nil)==["http2","quic"]
+        && OCPQuickTunnel.transports(preferred:"invalid")==["http2","quic"]
+        && OCPQuickTunnel.registered("INF Registered tunnel connection connIndex=0")
+        && !OCPQuickTunnel.registered("INF Requesting new quick Tunnel")
+        && OCPQuickTunnel.dnsFailure(NSURLErrorCannotFindHost)
+        && OCPQuickTunnel.dnsFailure(NSURLErrorDNSLookupFailed)
+        && !OCPQuickTunnel.dnsFailure(NSURLErrorTimedOut)
+        && !OCPQuickTunnel.shouldSwitchTransport(elapsed:60,registered:true,hasURL:true,dnsPending:true,hasAlternative:true)
+        && !OCPQuickTunnel.shouldSwitchTransport(elapsed:9,registered:false,hasURL:true,dnsPending:true,hasAlternative:true)
+        && OCPQuickTunnel.shouldSwitchTransport(elapsed:15,registered:false,hasURL:true,dnsPending:true,hasAlternative:true)
+        && OCPQuickTunnel.shouldSwitchTransport(elapsed:8,registered:false,hasURL:false,dnsPending:false,hasAlternative:true)
+        && !OCPQuickTunnel.shouldSwitchTransport(elapsed:7,registered:false,hasURL:false,dnsPending:false,hasAlternative:true)
+        && !OCPQuickTunnel.shouldSwitchTransport(elapsed:60,registered:false,hasURL:false,dnsPending:false,hasAlternative:false)
         && OCPQuickTunnel.publicURL("failed POST https://api.trycloudflare.com/tunnel")==nil
         && OCPQuickTunnel.publicURL("INF | https://api.trycloudflare.com |")==nil
         && OCPQuickTunnel.publicURL("failed https://api.trycloudflare.com/tunnel\nINF | https://example.trycloudflare.com |")==base
@@ -1573,7 +1623,7 @@ struct OCPPhoneManagerView: View {
             HStack(spacing:6){
                 Button{session.chooseMode(session.effectiveMode == .local ? .internet : .local)}label:{Label(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local"),systemImage:"arrow.left.arrow.right").frame(maxWidth:.infinity)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
                 Button{session.stop()}label:{Label(store.local("Dừng chia sẻ","Stop sharing"),systemImage:"stop").frame(maxWidth:.infinity)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
-                if session.address.isEmpty {
+                if session.connectionFailed {
                     Button{session.retryConnection(store)}label:{Label(store.local("Thử lại","Retry"),systemImage:"arrow.clockwise").fixedSize()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
                 }
             }
