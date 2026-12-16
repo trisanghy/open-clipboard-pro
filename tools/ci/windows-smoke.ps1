@@ -118,18 +118,15 @@ foreach ($arch in @('i686','x86_64')) {
     if(!$queueText.ToString().Contains($b)){throw "Queue reorder mismatch $arch"}
     [void][OCPTest]::SendMessage($q,0x111,[IntPtr]803,[IntPtr]::Zero)
     if([OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){throw "Queue removal mismatch $arch"}
-    Capture-Window $q "windows-queue-$arch"
     Cmd $q 806
     Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -eq [IntPtr]::Zero } "queue window close $arch"
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]117,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]::Zero,[IntPtr](-1))
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
     [void][OCPTest]::SendMessage($list,0x19E,[IntPtr]0,[IntPtr]::Zero)
-    Capture-Window $h "windows-$arch"
     Cmd $h 113
     Wait-For { (Editor-Window) -ne [IntPtr]::Zero } "floating note $arch"
     $editor=Editor-Window
-    Capture-Window $editor "windows-note-$arch"
     Cmd $h 500
     Wait-For { $p.HasExited } "clean shutdown $arch"
     $p=Start-Process -FilePath $exe -PassThru
