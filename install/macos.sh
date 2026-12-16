@@ -1,9 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 repo=trisanghy/open-clipboard-pro
-# Default to the newest successfully verified CI build; --stable is optional.
-mode="${1:---ci}"
-case "$mode" in --ci|--stable) ;; *) echo 'Usage: macos.sh [--ci|--stable]' >&2; exit 2 ;; esac
+# Auto selects a verified native DMG for the actual hardware (including Rosetta).
+mode="${1:---auto}"
+case "$mode" in --auto|--ci) mode=--ci ;; --universal|--stable) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal|--stable]' >&2; exit 2 ;; esac
+if [[ "$mode" == --universal ]]; then force_universal=1; mode=--ci; else force_universal=0; fi
 work=$(mktemp -d)
 mounted=0
 stage=""
@@ -26,36 +27,64 @@ trap 'exit 143' TERM
 [[ "$(uname -s)" == Darwin ]] || { echo "macOS required." >&2; exit 1; }
 if [[ $(sw_vers -productVersion | cut -d. -f1) -lt 13 ]]; then echo 'macOS 13 or newer required.' >&2; exit 1; fi
 if [[ "$mode" == --ci ]]; then
-  # The public pointer is published only after the corresponding macOS CI succeeds.
-  # Pin its immutable preview commit and compare both copies of the metadata.
-  channel=universal
-  if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]] &&
-     curl -fsSL --connect-timeout 5 --max-time 10 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/ocp-arm64/verified-update.json" -o "$work/pointer.json"; then
-    channel=arm64
-  else
-    curl -fsSL --connect-timeout 10 --max-time 30 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/ocp-verified/verified-update.json" -o "$work/pointer.json"
-  fi
-  revision=$(osascript -l JavaScript - "$work/pointer.json" <<'JXA'
+  # Detect physical hardware even when Terminal runs under Rosetta.
+  native=x86_64
+  if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 || "$(uname -m)" == arm64 ]]; then native=arm64; fi
+  echo "Detected Mac: $native"
+  # Validate both immutable manifests independently; a broken ARM channel
+  # must not prevent a compatible Universal install.
+  candidate() {
+    local channel="$1" pointer_branch folder revision raw result
+    if [[ "$channel" == arm64 ]]; then pointer_branch=updates/ocp-arm64; folder=macos-arm64
+    else pointer_branch=updates/ocp-verified; folder=macos; fi
+    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/$pointer_branch/verified-update.json" -o "$work/$channel-pointer.json" || return 1
+    revision=$(osascript -l JavaScript - "$work/$channel-pointer.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(p.schema!==1||!/^[a-f0-9]{40}$/.test(p.revision)||!p.preview)throw Error('Invalid verified pointer');return p.revision;}
 JXA
-)
-  [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-  folder=macos
-  if [[ "$channel" == arm64 ]]; then folder=macos-arm64; fi
-  raw="https://raw.githubusercontent.com/$repo/$revision/$folder"
-  curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$raw/latest.json" -o "$work/preview.json"
-  result=$(osascript -l JavaScript - "$work/preview.json" "$work/pointer.json" "$channel" <<'JXA'
+    ) || return 1
+    [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || return 1
+    raw="https://raw.githubusercontent.com/$repo/$revision/$folder"
+    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "$raw/latest.json" -o "$work/$channel-preview.json" || return 1
+    result=$(osascript -l JavaScript - "$work/$channel-preview.json" "$work/$channel-pointer.json" "$channel" <<'JXA'
 ObjC.import('Foundation');
-function run(a){const read=f=>JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f,$.NSUTF8StringEncoding,null)));const p=read(a[0]),q=read(a[1]).preview;if(a[2]==='arm64'&&(p.architecture!=='arm64'||q.architecture!=='arm64'))throw Error('ARM64 architecture mismatch');if(!/^\d+\.\d+\.\d+$/.test(p.version)||!/^[a-f0-9]{64}$/.test(p.sha256)||!/^[a-f0-9]{40}$/.test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0)||!['version','sha256','source_sha','build','run_id','run_attempt'].every(k=>p[k]===q[k]))throw Error('Invalid or mismatched verified CI metadata');return [p.version,p.sha256,p.source_sha,p.build].join('\n');}
+function run(a){const read=f=>JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f,$.NSUTF8StringEncoding,null)));const p=read(a[0]),q=read(a[1]).preview;const wanted=a[2];if(wanted==='arm64'?(p.architecture!=='arm64'||q.architecture!=='arm64'):(p.architecture!==undefined&&p.architecture!=='universal'||q.architecture!==undefined&&q.architecture!=='universal'))throw Error('Architecture mismatch');if(!/^\d+\.\d+\.\d+$/.test(p.version)||!/^[a-f0-9]{64}$/.test(p.sha256)||!/^[a-f0-9]{40}$/.test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0)||!['version','sha256','source_sha','build','run_id','run_attempt'].every(k=>p[k]===q[k]))throw Error('Invalid or mismatched verified CI metadata');return [p.version,p.sha256,p.source_sha,p.build,p.run_attempt].join('\n');}
 JXA
-)
-  tag="v$(printf '%s\n' "$result" | sed -n '1p')"
-  sha=$(printf '%s\n' "$result" | sed -n '2p')
-  source=$(printf '%s\n' "$result" | sed -n '3p')
-  build=$(printf '%s\n' "$result" | sed -n '4p')
-  echo "Verified published CI: $tag build $build"
-  url="$raw/OpenClipboardPro-$channel.dmg"
+    ) || return 1
+    printf '%s\n%s\n' "$result" "$raw/OpenClipboardPro-$channel.dmg" > "$work/$channel-candidate.tmp" || return 1
+    mv "$work/$channel-candidate.tmp" "$work/$channel-candidate"
+  }
+  candidate universal & universal_pid=$!
+  if [[ "$native" == arm64 && "$force_universal" == 0 ]]; then candidate arm64 & arm_pid=$!; else arm_pid=""; fi
+  wait "$universal_pid" || true
+  if [[ -n "$arm_pid" ]]; then wait "$arm_pid" || true; fi
+  # Numeric version/build comparison; on equal builds choose smaller native ARM64.
+  channel=$(osascript -l JavaScript - "$work" <<'JXA'
+ObjC.import('Foundation');
+function choose(arm,universal){
+  if(!arm&&!universal)throw Error('No verified compatible macOS build');
+  if(!universal)return 'arm64';
+  if(!arm)return 'universal';
+  const rank=x=>x[0].split('.').map(Number).concat([Number(x[3]),Number(x[4])]);
+  const a=rank(arm),b=rank(universal);
+  for(let i=0;i<a.length;i++){if(a[i]!==b[i])return a[i]>b[i]?'arm64':'universal';}
+  return 'arm64';
+}
+function run(a){
+  function read(c){const p=a[0]+'/'+c+'-candidate';if(!$.NSFileManager.defaultManager.fileExistsAtPath(p))return null;return ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(p,$.NSUTF8StringEncoding,null)).trim().split('\n');}
+  return choose(read('arm64'),read('universal'));
+}
+JXA
+  )
+  [[ "$channel" == universal || ( "$channel" == arm64 && "$native" == arm64 && "$force_universal" == 0 ) ]]
+  result="$work/$channel-candidate"
+  tag="v$(sed -n '1p' "$result")"
+  sha=$(sed -n '2p' "$result")
+  source=$(sed -n '3p' "$result")
+  build=$(sed -n '4p' "$result")
+  url=$(sed -n '6p' "$result")
+  echo "Selected $channel: verified CI $tag build $build"
+
 else
 # Use the public API by default. CI may supply an optional GitHub token.
 api="https://api.github.com/repos/$repo/releases/latest?fresh=$(date +%s)"
@@ -99,7 +128,7 @@ mounted=1
 app="$work/mount/Open Clipboard Pro.app"
 codesign --verify --deep --strict "$app"
 native=x86_64
-if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then native=arm64; fi
+if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 || "$(uname -m)" == arm64 ]]; then native=arm64; fi
 /usr/bin/lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch "$native"
 name="Open Clipboard Pro.app"
 id=com.openclipboardpro.mac

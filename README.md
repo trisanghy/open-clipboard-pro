@@ -12,12 +12,12 @@ Thumbnail tối đa 96 px, cache giới hạn 4 MiB, kích thước ảnh đọc
 
 ## Cài/cập nhật bằng một lệnh
 
-Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công cụ. Tải Stable mới nhất, xác minh checksum, cài trực tiếp, tạo shortcut Desktop và mở app. macOS chỉ cần cấp quyền nếu chưa được cấp cho danh tính ký mã hiện tại.
+Một lệnh tự nhận diện máy và tải bản CI tương thích mới nhất đã xác minh. Mac Apple Silicon (kể cả Terminal qua Rosetta) ưu tiên ARM64; Mac Intel dùng Universal. Nếu ARM64 chưa có hoặc cũ hơn bản Universal, tự chọn Universal. Xác minh checksum, kiến trúc và chữ ký trước khi cài; giữ dữ liệu và vị trí cài đặt cũ.
 
 **macOS — Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p" --auto'
 ```
 
 **Windows — CMD / PowerShell**
@@ -25,6 +25,8 @@ Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công c�
 ```bat
 powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
 ```
+
+**macOS tùy chọn:** thay `--auto` bằng `--universal` để luôn dùng Universal, hoặc `--stable` để dùng Stable chính thức.
 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
 
@@ -94,18 +96,17 @@ Bạn chỉ cần ghép đôi hai máy một lần bằng mã 6 số. Sau đó, 
 
 ## Tải xuống
 
-`6c4a8aa` · [macOS CI PASS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46831975731) · [Windows CI PASS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46831975746) · [Stable v0.2.7](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)
+Khuyến nghị dùng lệnh tự chọn ở trên để luôn tải bản tương thích mới nhất. Các liên kết macOS dưới đây là kênh CI cập nhật liên tục; trình cài đặt đọc manifest bất biến và kiểm tra SHA-256.
 
 | Hệ điều hành | Tải xuống |
 |---|---|
-| macOS 13+ Universal | [DMG](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-universal.dmg) · [SHA-256](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-x86_64.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-i686.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [SHA256SUMS.txt](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/SHA256SUMS.txt) |
+| macOS Apple Silicon (ARM64) | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-arm64/macos-arm64/OpenClipboardPro-arm64.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-arm64/verified-update.json) |
+| macOS Intel / Universal | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-builds/macos/OpenClipboardPro-universal.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-verified/verified-update.json) |
+| Windows | [Cài bằng một lệnh ở trên](#càicập-nhật-bằng-một-lệnh) · [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest) |
 
 ## Cài đặt và cập nhật
 
-macOS 13 trở lên: mở DMG, kéo Open Clipboard Pro vào Applications rồi mở ứng dụng. Dùng chung cho Intel và Apple Silicon. Bản Stable ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
+macOS 13 trở lên: ưu tiên lệnh tự chọn theo phần cứng để giữ danh tính ký mã. ARM64 dùng cho Apple Silicon; Universal dùng cho cả Apple Silicon và Intel. Bản Stable ký ad-hoc, chưa notarize; nếu bị chặn, chỉ chọn Privacy & Security → Open Anyway sau khi xác minh nguồn. Cấp quyền Trợ năng để dán trực tiếp; không chạy bằng root.
 
 ### macOS: Giữ quyền Trợ năng và Giám sát đầu vào khi cập nhật
 
@@ -118,7 +119,7 @@ Sau khi đã ký ổn định, các trình cập nhật mới tự nhận lại 
 Cài đặt hoặc cập nhật bằng Terminal sẽ giữ nguyên vị trí bản cài trước đó trong `/Applications` hoặc `~/Applications`, kiểm tra SHA-256 và chữ ký. Nếu có hai bản cài, hãy thoát ứng dụng và loại bỏ bản trùng cũ trước khi cập nhật; dữ liệu lịch sử nằm riêng.
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; chmod u+x "$p"; /bin/bash "$p" --auto'
 ```
 
 **Windows — PowerShell**
