@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.28"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.29"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -2425,7 +2425,7 @@ struct MainView: View {
                 Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
                 Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
                 Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
-            }.padding(.horizontal, 15).padding(.top, 30).padding(.bottom, 10)
+            }.padding(.horizontal, 15).padding(.top, 8).padding(.bottom, 10)
             OCPAdaptiveToolbar {
                     action("doc.on.doc", store.tr("Copy"), short: store.local("Sao chép","Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
                     action("clipboard", store.tr("Paste"), short: store.local("Dán","Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
