@@ -261,7 +261,17 @@ private enum OCPQuickTunnel {
         try Task.checkCancellation()
         return executable
     }
-    static let readyTimeout:TimeInterval=90
+    static let readyTimeout:TimeInterval=15
+    static let probeTimeout:TimeInterval=3
+    static func mayFallback(allowed:Bool,localIP:String?)->Bool { allowed && localIP != nil }
+    static func probeSession()->URLSession {
+        let config=URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest=probeTimeout
+        config.timeoutIntervalForResource=probeTimeout
+        config.waitsForConnectivity=false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration:config)
+    }
     static func healthPath(_ id:UUID)->String{"/ocp-health/"+id.uuidString}
     static func healthBody(_ id:UUID)->Data{Data(("OCP ready "+id.uuidString).utf8)}
     static func isReady(_ body:Data,_ response:URLResponse,expected:URL,id:UUID)->Bool{
@@ -273,7 +283,7 @@ private enum OCPQuickTunnel {
         if lower.contains("429") || lower.contains("rate limit"){return local("Cloudflare đang giới hạn yêu cầu. Thử lại sau hoặc chọn Nội bộ.","Cloudflare rate limit. Try again later or use Local.")}
         if lower.contains("x509") || lower.contains("certificate verify failed"){return local("Lỗi xác minh chứng chỉ HTTPS. Kiểm tra ngày giờ và mạng.","HTTPS certificate verification failed. Check time and network.")}
         if lower.contains("connection refused") || lower.contains("failed to dial") || lower.contains("i/o timeout"){return local("Không kết nối được Cloudflare. Kiểm tra mạng và cổng TCP/UDP 7844, hoặc chọn Nội bộ.","Cannot reach Cloudflare. Check network and TCP/UDP port 7844, or use Local.")}
-        if timedOut{return local("HTTPS chưa sẵn sàng sau 90 giây. Kiểm tra mạng và cổng TCP 7844 hoặc chọn Nội bộ.","HTTPS not ready after 90 seconds. Check network and TCP port 7844 or use Local.")}
+        if timedOut{return local("HTTPS chưa sẵn sàng sau 15 giây. Kiểm tra mạng hoặc chọn Nội bộ.","HTTPS not ready after 15 seconds. Check network or use Local.")}
         return local("Kết nối Cloudflare đã ngắt. Thử lại Internet hoặc chọn Nội bộ.","Cloudflare disconnected. Retry Internet or use Local.")
     }
     static func publicURL(_ log:String)->URL? {
@@ -514,6 +524,9 @@ private final class OCPPhoneSession:ObservableObject {
     @Published var selected=Set<UUID>()
     @Published var search=""
     @Published var consent=false
+    @Published var allowLocalFallback=false
+    @Published private(set) var connectingSince:Date?
+    private var downloadAuthorized=false
     private var consentMode:OCPPhoneMode?
     func setConsent(_ value:Bool) {consent=value;consentMode=value ? suggestedMode : nil}
     @Published var mode:OCPPhoneMode = .auto
@@ -642,7 +655,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     func chooseMode(_ value:OCPPhoneMode) {
         if active {stop()}
-        mode=value;setConsent(false);notice=""
+        mode=value;setConsent(false);allowLocalFallback=false;notice=""
     }
     func approvePhone() {
         guard active,effectiveMode == .internet,awaitingApproval,isUnexpired else{return}
@@ -667,7 +680,7 @@ private final class OCPPhoneSession:ObservableObject {
         if resolved == .local && localIP==nil {notice="Chưa có mạng nội bộ. Kết nối Wi-Fi/hotspot hoặc chọn Internet.";return}
         // Do not silently switch between consent categories when the network changes.
         guard resolved==consentMode else {setConsent(false);notice="Kết nối đã thay đổi. Xác nhận lại phương thức chia sẻ.";return}
-        effectiveMode=resolved
+        effectiveMode=resolved;downloadAuthorized=allowDownload;connectingSince=nil
         let ip=resolved == .internet ? "127.0.0.1" : (localIP ?? "")
         approved=resolved == .local;awaitingApproval=false;connected=false
         var bytes=[UInt8](repeating:0,count:32)
@@ -693,7 +706,9 @@ private final class OCPPhoneSession:ObservableObject {
                         if self.effectiveMode == .internet { self.startTunnel(port:port.rawValue,current:current,allowDownload:allowDownload) }
                         else {self.address="http://\(ip):\(port.rawValue)/#\(self.token)";self.scheduleExpiry(current)}
                     }
-                case .failed(let error):self.stop();self.notice=error.localizedDescription
+                case .failed(let error):
+                    if self.effectiveMode == .internet && self.address.isEmpty {self.internetFailed(error.localizedDescription,current:current)}
+                    else {self.stop();self.notice=error.localizedDescription}
                 default:break
                 }
             }
@@ -706,6 +721,13 @@ private final class OCPPhoneSession:ObservableObject {
             }
             server.start(queue:.main)
             startExpiryTimer(current)
+            // Bound listener setup independently from Cloudflared download.
+            DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in
+                guard let self,self.generation==current,self.active,self.address.isEmpty,self.cloudStage==nil else{return}
+                let reason=store.local("Không khởi tạo được kết nối. Thử lại.","Connection setup timed out. Retry.")
+                if self.effectiveMode == .internet {self.internetFailed(reason,current:current)}
+                else {self.stop();self.notice=reason}
+            }
 
         } catch {stop();notice=error.localizedDescription}
     }
@@ -722,11 +744,33 @@ private final class OCPPhoneSession:ObservableObject {
         expires=durationMinutes==0 ? nil : Date().addingTimeInterval(Double(durationMinutes)*60)
         startExpiryTimer(current)
     }
+    // A LAN fallback is a new sharing session with a fresh bearer and explicit
+    // authorization for unencrypted local HTTP. Never silently widen exposure.
+    private func internetFailed(_ reason:String,current:UUID) {
+        guard generation==current,active,effectiveMode == .internet,address.isEmpty,let owner=store else{return}
+        let fallback=OCPQuickTunnel.mayFallback(allowed:allowLocalFallback,localIP:Self.privateIP())
+        let suggestLocal=Self.privateIP() != nil
+        stop()
+        if suggestLocal {mode = .local}
+        setConsent(false)
+        if fallback {
+            setConsent(true)
+            start(owner)
+            notice=reason+" · "+owner.local("Đã chuyển sang nội bộ.","Switched to local.")
+        } else {
+            notice=reason+(suggestLocal ? " · "+owner.local("Xác nhận mạng nội bộ để tiếp tục hoặc chọn Internet để thử lại.","Confirm local network to continue or choose Internet to retry.") : "")
+        }
+    }
+    func retryConnection() {
+        guard active,address.isEmpty,let owner=store else{return}
+        let previous=effectiveMode,download=downloadAuthorized
+        stop();mode=previous;setConsent(true);start(owner,allowDownload:download)
+    }
     private func startTunnel(port:UInt16,current:UUID,allowDownload:Bool) {
         notice="";cloudStage = .checking;downloadedBytes=0;downloadTotal=0
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ocp-tunnel-"+UUID().uuidString,isDirectory:true)
         do {try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
-        catch {stop();notice=error.localizedDescription;return}
+        catch {internetFailed(error.localizedDescription,current:current);return}
         tunnelDirectory=directory
         tunnelTask=Task { @MainActor [weak self] in
             guard let self=self else{return}
@@ -760,11 +804,21 @@ private final class OCPPhoneSession:ObservableObject {
                     DispatchQueue.main.async {
                         guard let self=self,self.generation==current,self.active else{return}
                         let reason=OCPQuickTunnel.failureReason(log,vietnamese:self.store?.language=="vi")
-                        self.stop();self.notice=reason
+                        if self.address.isEmpty {self.internetFailed(reason,current:current)}
+                        else {self.stop();self.notice=reason}
                     }
                 }
                 try process.run();self.tunnel=process;self.cloudStage = .connecting
+                self.connectingSince=Date()
                 let readyDeadline=Date().addingTimeInterval(OCPQuickTunnel.readyTimeout)
+                let probeSession=OCPQuickTunnel.probeSession()
+                defer{probeSession.invalidateAndCancel()}
+                // A separate deadline also covers a stalled URLSession request.
+                DispatchQueue.main.asyncAfter(deadline:.now()+OCPQuickTunnel.readyTimeout){[weak self] in
+                    guard let self,self.generation==current,self.active,self.address.isEmpty else{return}
+                    let reason=OCPQuickTunnel.failureReason(log,vietnamese:self.store?.language=="vi",timedOut:true)
+                    self.internetFailed(reason,current:current)
+                }
                 self.notice=self.store?.local("Đang tạo đường dẫn HTTPS…","Creating HTTPS link…") ?? "Creating HTTPS link…"
                 var discoveredURL:URL?
                 var lastProbeStatus:Int?
@@ -778,15 +832,15 @@ private final class OCPPhoneSession:ObservableObject {
                     if let publicURL=discoveredURL {
                         self.notice=self.store?.local("Đang xác minh kết nối HTTPS…","Verifying HTTPS connection…") ?? "Verifying HTTPS connection…"
                         let probe=publicURL.appendingPathComponent("ocp-health").appendingPathComponent(current.uuidString)
-                        var request=URLRequest(url:probe,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:5)
+                        var request=URLRequest(url:probe,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:OCPQuickTunnel.probeTimeout)
                         request.httpMethod="GET"
-                        if let (body,response)=try? await URLSession.shared.data(for:request) {
+                        if let (body,response)=try? await probeSession.data(for:request) {
                            lastProbeStatus=(response as? HTTPURLResponse)?.statusCode
                            if OCPQuickTunnel.isReady(body,response,expected:probe,id:current) {
                             guard self.generation==current,self.active,process.isRunning else{return}
                             self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
                             self.scheduleExpiry(current)
-                            self.cloudStage=nil;self.notice="";return
+                            self.cloudStage=nil;self.connectingSince=nil;self.notice="";return
                            }
                         }
                     }
@@ -796,18 +850,17 @@ private final class OCPPhoneSession:ObservableObject {
                 let detail=lastProbeStatus.map{" (HTTP \($0))"} ?? (discoveredURL == nil ? " (Cloudflare URL unavailable)" : " (HTTPS probe unavailable)")
                 throw OCPQuickTunnel.error(reason+detail)
             } catch {
-                if self.generation==current {self.stop();self.notice=error.localizedDescription}
-                else {try? FileManager.default.removeItem(at:directory)}
+                if self.generation==current {self.internetFailed(error.localizedDescription,current:current)}
             }
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+(allowDownload ? 420 : 120)){[weak self] in
-            guard let self=self,self.generation==current,self.address.isEmpty,self.active else{return}
-            let reason=self.store?.local("Internet không phản hồi. Thử lại hoặc chọn Nội bộ.","Internet did not respond. Retry or use Local.") ?? "Internet did not respond. Retry or use Local."
-            self.stop();self.notice=reason
+        DispatchQueue.main.asyncAfter(deadline:.now()+(allowDownload ? 360 : 30)){[weak self] in
+            guard let self,self.generation==current,self.address.isEmpty,self.active,self.cloudStage != .connecting else{return}
+            let reason=self.store?.local("Chuẩn bị Cloudflared quá thời gian. Thử lại hoặc chọn Nội bộ.","Cloudflared preparation timed out. Retry or use Local.") ?? "Cloudflared preparation timed out."
+            self.internetFailed(reason,current:current)
         }
     }
     func stop() {
-        generation=UUID();cloudStage=nil;downloadedBytes=0;downloadTotal=0
+        generation=UUID();cloudStage=nil;connectingSince=nil;downloadedBytes=0;downloadTotal=0
         expiryTimer?.invalidate();expiryTimer=nil;expires=Date.distantPast
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
@@ -1225,6 +1278,10 @@ func ocpPhoneTunnelSelfTest()->Bool{
         && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(other),ok,expected:probe,id:id)
         && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),unavailable,expected:probe,id:id)
         && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),wrong,expected:probe,id:id)
+        && OCPQuickTunnel.readyTimeout==15 && OCPQuickTunnel.probeTimeout<OCPQuickTunnel.readyTimeout
+        && !OCPQuickTunnel.mayFallback(allowed:false,localIP:"192.168.1.2")
+        && !OCPQuickTunnel.mayFallback(allowed:true,localIP:nil)
+        && OCPQuickTunnel.mayFallback(allowed:true,localIP:"192.168.1.2")
 }
 func ocpPhoneSelectionSelfTest()->Bool{
     let ids=(0..<5000).map{_ in UUID()}
@@ -1349,6 +1406,11 @@ struct OCPPhoneManagerView: View {
             Toggle(isOn:Binding(get:{session.consent},set:{session.setConsent($0)})){
                 Text(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ qua Cloudflare HTTPS và thêm, sửa, xóa nội dung. Không chia sẻ thông tin nhạy cảm.","Allow selected items through Cloudflare HTTPS, including add/edit/delete. Never share secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa nội dung. Kết nối nội bộ không được mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
             }.toggleStyle(.checkbox)
+            if session.suggestedMode == .internet {
+                Toggle(isOn:$session.allowLocalFallback){
+                    Text(store.local("Tự chuyển sang nội bộ nếu Internet quá 15 giây (chỉ trên mạng tin cậy, HTTP không mã hóa).","Auto-switch to local if Internet takes over 15 seconds (trusted network only, unencrypted HTTP).")).font(.caption).fixedSize(horizontal:false,vertical:true)
+                }.toggleStyle(.checkbox).disabled(!session.consent)
+            }
             Text(store.local("Không giới hạn số mục và dung lượng tệp. Chỉ hỗ trợ tệp còn tồn tại, không hỗ trợ thư mục.","No item count or file size limit. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Button{
                 if session.suggestedMode == .internet && !OCPQuickTunnel.hasVerifiedArchive(){confirmCloudDownload=true}
@@ -1376,8 +1438,25 @@ struct OCPPhoneManagerView: View {
                 ProgressView().controlSize(.small);Text(store.local("Đang giải nén và cài Cloudflared…","Extracting and installing Cloudflared…")).font(.caption)
             case .checking:
                 ProgressView().controlSize(.small);Text(store.local("Đang kiểm tra Cloudflared…","Checking Cloudflared…")).font(.caption)
+            case .connecting:
+                HStack(spacing:10){
+                    ProgressView().controlSize(.small)
+                    VStack(alignment:.leading,spacing:4){
+                        Text(store.local("Đang kết nối Internet…","Connecting to Internet…")).font(.headline)
+                        Text(session.notice.isEmpty ? store.local("Đang tạo đường dẫn HTTPS…","Creating HTTPS link…") : session.notice).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                TimelineView(.periodic(from:Date(),by:0.25)){context in
+                    let elapsed=max(0,context.date.timeIntervalSince(session.connectingSince ?? context.date))
+                    let remaining=max(0,Int(ceil(OCPQuickTunnel.readyTimeout-elapsed)))
+                    VStack(alignment:.leading,spacing:5){
+                        ProgressView(value:min(elapsed,OCPQuickTunnel.readyTimeout),total:OCPQuickTunnel.readyTimeout).tint(accent)
+                        Text(store.local("Đã chờ ","Elapsed ")+String(Int(elapsed))+store.local(" giây · "," sec · ")+(session.allowLocalFallback ? store.local("Tự chuyển nội bộ sau ","Local fallback in ") : store.local("Hết thời gian sau ","Timeout in "))+String(remaining)+store.local(" giây"," sec")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
             default:
-                ProgressView().controlSize(.small);Text(session.effectiveMode == .internet ? store.local("Đang kết nối Internet…","Connecting to Internet…") : store.local("Đang tạo QR nội bộ…","Preparing local QR…")).font(.caption)
+                ProgressView().controlSize(.small);Text(store.local("Đang tạo QR nội bộ…","Preparing local QR…")).font(.caption)
             }
         }
     }
@@ -1387,26 +1466,35 @@ struct OCPPhoneManagerView: View {
         minutesFocused=false
     }
     private var activePanel:some View{
-        VStack(spacing:12){
-            if let image=qr(session.address),!session.address.isEmpty{
+        VStack(alignment:.leading,spacing:12){
+            if !session.address.isEmpty,let image=qr(session.address){
                 Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(13).background(Color.white,in:RoundedRectangle(cornerRadius:15))
                 Text(session.effectiveMode == .internet ? store.local("Quét mã QR, sau đó xác nhận trên Mac.","Scan QR and approve on Mac.") : store.local("Kết nối điện thoại và Mac cùng mạng Wi-Fi, rồi quét mã QR.","Scan QR on the same Wi-Fi / hotspot.")).font(.caption).multilineTextAlignment(.center)
-            }else{cloudSetupPanel}
+            }else{cloudSetupPanel.padding(12).frame(maxWidth:.infinity).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:12))}
             if session.awaitingApproval{Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))}
             if session.connected{Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
             TimelineView(.periodic(from:Date(),by:1)){_ in
-                Text(session.address.isEmpty ? store.local("Đang chuẩn bị phiên","Preparing session") : (session.durationMinutes==0 ? store.local("Chia sẻ không giới hạn thời gian","Unlimited duration") : store.local("Còn lại ","Remaining ")+session.remainingLabel())).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if !session.address.isEmpty {
+                    Text(session.durationMinutes==0 ? store.local("Chia sẻ không giới hạn thời gian","Unlimited duration") : store.local("Còn lại ","Remaining ")+session.remainingLabel()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }
+            Divider()
+            Label(store.local("Thời gian chia sẻ","Sharing duration"),systemImage:"clock").font(.subheadline.weight(.semibold))
             HStack(spacing:8){
                 TextField(store.local("Số phút","Minutes"),text:$minutesDraft).textFieldStyle(.roundedBorder).frame(width:78).focused($minutesFocused).onSubmit{applyDuration(minutesDraft)}
-                Button(store.local("Áp dụng","Apply")){applyDuration(minutesDraft)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface)).disabled((Int(minutesDraft) ?? 0)<=0)
+                Text(store.local("phút","min")).font(.caption).foregroundStyle(.secondary)
+                Button{applyDuration(minutesDraft)}label:{Label(store.local("Áp dụng","Apply"),systemImage:"checkmark")}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true)).disabled((Int(minutesDraft) ?? 0)<=0)
                 Button(store.local("Không giới hạn","Unlimited")){applyDuration("0")}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:session.durationMinutes==0))
             }
-            HStack{
-                Button(store.local("Dừng chia sẻ","Stop sharing")){session.stop()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
-                Button(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local")){session.chooseMode(session.effectiveMode == .local ? .internet : .local)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
+            Divider()
+            HStack(spacing:6){
+                Button{session.chooseMode(session.effectiveMode == .local ? .internet : .local)}label:{Label(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local"),systemImage:"arrow.left.arrow.right").frame(maxWidth:.infinity)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
+                Button{session.stop()}label:{Label(store.local("Dừng chia sẻ","Stop sharing"),systemImage:"stop")}.buttonStyle(OCPPhoneButton(accent:accent,surface:Color.red.opacity(0.10)))
+                if session.address.isEmpty {
+                    Button{session.retryConnection()}label:{Image(systemName:"arrow.clockwise")}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface)).help(store.local("Thử lại","Retry")).accessibilityLabel(store.local("Thử lại","Retry"))
+                }
             }
-        }.padding(20).frame(maxWidth:.infinity).background(palette.surface,in:RoundedRectangle(cornerRadius:16,style:.continuous))
+        }.padding(14).frame(maxWidth:.infinity).background(palette.surface,in:RoundedRectangle(cornerRadius:16,style:.continuous))
     }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
