@@ -25,6 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n clipboard-lab/build.sh
+          bash -n clipboard-lab/build-lan.sh
           bash -n install/macos.sh
           python3 - <<'PY'
           from pathlib import Path
@@ -89,14 +90,6 @@ jobs:
               f.write(script);f.flush()
               subprocess.run(['node','--check',f.name],check=True)
           PY
-      - name: Identify native bridge toolchain
-        id: toolchain
-        run: |
-          echo "key=$({ xcrun clang++ --version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        with:
-          path: clipboard-lab/.ci-bridge
-          key: ocp-bridge-${{ steps.toolchain.outputs.key }}-${{ hashFiles('clipboard-lab/lan/**', '.github/workflows/clipboard-lab.yml') }}
       - name: Compile Universal app and sign ad hoc
         working-directory: clipboard-lab
         shell: bash
@@ -120,12 +113,7 @@ jobs:
           printf '%s\n' "$icon_key" > AppIcon.icns.source-sha256
           fi
           for arch in arm64 x86_64; do
-            mkdir -p .ci-bridge
-            obj=".ci-bridge/lan-$arch.o"
-            if ! lipo "$obj" -verify_arch "$arch" 2>/dev/null; then
-              xcrun clang++ -std=c++17 -O2 -target "$arch-apple-macos13.0" -c lan/lan.cpp -o "$obj"
-            fi
-            cp "$obj" "../dist/lan-$arch.o"
+            OCP_STAGE_REUSE=1 bash build-lan.sh "$arch" "../dist/lan-$arch.o"
             xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -import-objc-header lan/lan.h "../dist/lan-$arch.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "../dist/clipboard-$arch" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
           done
           lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
@@ -214,16 +202,16 @@ jobs:
           git -C "$tmp" add macos
           git -C "$tmp" commit -m "Clipboard macOS preview $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
           git -C "$tmp" push origin "HEAD:refs/heads/$branch"
-      - name: Retain generated icon in source for future builds
+      - name: Retain generated icon and exact native bridge in source
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256
+          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256 clipboard-lab/build-reuse/lan
           git diff --cached --quiet && exit 0
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'build: retain generated OCP icon [skip ci]'
+          git commit -m 'build: retain verified OCP resources [skip ci]'
           git push origin HEAD:refs/heads/main
