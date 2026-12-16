@@ -86,9 +86,6 @@ jobs:
           mkdir -p "$tmp/windows"
           cp dist/*.exe dist/*.zip dist/SHA256SUMS.txt "$tmp/windows/"
           rm -f "$tmp/windows/"*.png
-          for img in dist/windows-*.png; do
-            [[ ! -f "$img" ]] || cp "$img" "$tmp/windows/"
-          done
           python3 - "$tmp/windows/latest.json" <<'PY'
           import json,os,sys
           with open(sys.argv[1],"w") as f:
