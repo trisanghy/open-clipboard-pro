@@ -77,7 +77,7 @@ struct OCPPrivacySettings: View {
                         }.padding(.vertical,4).help(app.id)
                     }
                 }
-            }
+            }.ocpSoftScrollEdges()
             Text(store.local("Đã tích: \(OCPPrivacyModel.ids(store).count) app. Dữ liệu bí mật có thể không được đánh dấu tự động.","Excluded: \(OCPPrivacyModel.ids(store).count) apps. Sensitive content may not be marked automatically.")).font(.caption).foregroundStyle(.secondary)
         }.padding(12).onAppear{model.reload(store)}
     }
@@ -556,7 +556,7 @@ struct OCPPhoneManagerView: View {
                             }.toggleStyle(.checkbox)
                         }
                     }
-                }.frame(height:145)
+                }.frame(height:145).ocpSoftScrollEdges()
                 Text(store.local("Đã chọn \(session.selected.count)/30","Selected \(session.selected.count)/30")).font(.caption)
                 Toggle(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ các mục đã chọn qua Cloudflare HTTPS. Cloudflare là bên trung gian; không chia sẻ mật khẩu/API key.","Allow selected items via Cloudflare HTTPS. Cloudflare is an intermediary; do not share passwords/API keys.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa mục đã chia sẻ. HTTP nội bộ không mã hóa.","I trust this network and allow changes to shared items. Local HTTP is not encrypted."),isOn:Binding(get:{session.consent},set:{session.setConsent($0)})).toggleStyle(.checkbox).font(.caption)
                 Button(store.local("Tạo QR","Create QR")){session.start(store)}.buttonStyle(.borderedProminent).disabled(!session.consent || !store.canManagePhoneClips)

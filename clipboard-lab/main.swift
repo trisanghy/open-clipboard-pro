@@ -34,8 +34,31 @@ private struct ClipboardViewState<Value>: DynamicProperty {
     }
 }
 
+// Shared scroll presentation for all native OCP windows and sheets.
+// Leave scrolling, selection, keyboard navigation and lazy list virtualization native.
+extension View {
+    func ocpSoftScrollEdges(_ fade:CGFloat=10)->some View {
+        self.scrollIndicators(.hidden)
+            .safeAreaInset(edge:.top,spacing:0){Color.clear.frame(height:fade).allowsHitTesting(false)}
+            .safeAreaInset(edge:.bottom,spacing:0){Color.clear.frame(height:fade).allowsHitTesting(false)}
+            .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
+            .mask {
+                VStack(spacing:0){
+                    LinearGradient(colors:[Color.clear,Color.black],startPoint:.top,endPoint:.bottom).frame(height:fade)
+                    Rectangle().fill(Color.black)
+                    LinearGradient(colors:[Color.black,Color.clear],startPoint:.top,endPoint:.bottom).frame(height:fade)
+                }.allowsHitTesting(false)
+            }
+    }
+    // Do not fade editable text, caret or selection at the viewport boundaries.
+    func ocpSoftEditorEdges()->some View {
+        self.scrollIndicators(.hidden)
+            .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
+    }
+}
+
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.24"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.25"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -2365,7 +2388,7 @@ struct MainView: View {
                 ClipInteractiveRow(clip: c, store: store, onClick: { flags, clicks in rowClick(c,modifiers:flags,clicks:clicks) }).listRowSeparator(.hidden).listRowBackground(RoundedRectangle(cornerRadius: 12).fill(selection.contains(c.id) ? accent.opacity(0.22) : panelColor.opacity(0.68)).padding(.vertical, 3)).contextMenu {
                     Button(store.tr("Copy")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c]) }; Button(store.tr("Direct paste")) { _=store.copyBatch(selection.contains(c.id) ? selected:[c],direct:true) }; Button(store.tr("Paste as plain text")) { store.paste(c, forcePlain: true) }.disabled(c.text.isEmpty); Button(store.tr("Copy trimmed text")) { store.copyTransformed(c.text.trimmingCharacters(in: .whitespacesAndNewlines)) }.disabled(c.text.isEmpty); Button(store.tr("Copy uppercase")) { store.copyTransformed(c.text.uppercased()) }.disabled(c.text.isEmpty); Button(store.tr("Copy lowercase")) { store.copyTransformed(c.text.lowercased()) }.disabled(c.text.isEmpty); Button(store.tr("Preview")) { preview = c }; Button(store.tr("Edit content")) { editingClip = c }.disabled(!c.canEditText); Button(store.tr(c.isPinned ? "Unpin" : "Pin note")) { store.togglePin(c.id) }; Button(store.tr("Open floating window")) { store.newNote(c) }; Divider(); Button(store.tr(c.favorite ? "Remove favorite" : "Add favorite")) { store.favorite([c.id]) }; Button(store.local("Đổi tên gợi nhớ","Rename clipping")) { renameID = c.id; label = c.title; rename = true }; Button(store.tr("Add to serial queue")) { store.addQueue([c.id]) }; Divider(); Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete"), role: .destructive) { requestDelete(selection.contains(c.id) ? Set(selected.map(\.id)) : [c.id]) }
                 }
-            } }.listStyle(.inset).scrollContentBackground(.hidden).onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
+            } }.listStyle(.inset).scrollContentBackground(.hidden).ocpSoftScrollEdges().onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped().ignoresSafeArea(.container, edges: .top) }.onAppear{store.loadWallpaper();store.controller?.applyWindowTheme()}.onChange(of: systemScheme){ _ in store.controller?.applyWindowTheme() }.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
@@ -2435,7 +2458,7 @@ struct PasteQueueView: View {
                             Button{store.removeFromQueue([clip.id])}label:{Image(systemName:"minus.circle")}.buttonStyle(.borderless).help(store.local("Chỉ bỏ khỏi hàng đợi","Remove from queue only"))
                         }.disabled(store.queuePastePending)
                     }.onMove{store.moveQueue(from:$0,to:$1)}
-                }.listStyle(.inset).scrollContentBackground(.hidden)
+                }.listStyle(.inset).scrollContentBackground(.hidden).ocpSoftScrollEdges()
             }
         }.padding(.horizontal,14).padding(.vertical,8)
         .sheet(isPresented:$naming){
@@ -2487,7 +2510,7 @@ struct BulkDeleteView:View {
                         if c.isPinned{Image(systemName:"pin.fill").foregroundStyle(store.themeAccent)}
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-            }.frame(minHeight:220)
+            }.scrollContentBackground(.hidden).frame(minHeight:220).ocpSoftScrollEdges()
             HStack{Spacer();Button(store.tr("Cancel")){dismiss()};Button(vi ? "Xóa \(chosen.count) mục":"Delete \(chosen.count) items",role:.destructive){confirmation=true}.disabled(chosen.isEmpty)}
         }.padding(18).frame(minWidth:420,minHeight:400).tint(store.themeAccent)
         .alert(vi ? "Xác nhận xóa":"Confirm deletion",isPresented:$confirmation){
@@ -2516,7 +2539,7 @@ struct NoteListView: View {
                         Button(store.tr("Show note")) { store.controller?.showNote(note.id) }
                         Button { deleteID = note.id } label: { Image(systemName:"trash") }.buttonStyle(.borderless).help(store.tr("Delete note"))
                     }
-                }
+                }.scrollContentBackground(.hidden).ocpSoftScrollEdges()
             }
         }.padding(16).frame(width:470,height:360).tint(store.themeAccent)
         .alert(store.tr("Delete this note?"),isPresented:Binding(get:{deleteID != nil},set:{if !$0 { deleteID = nil }})) {
@@ -2553,7 +2576,7 @@ struct PinnedNoteView: View {
             if let data = note?.imageData, let image = NSImage(data:data) {
                 Image(nsImage:image).resizable().scaledToFit().frame(maxHeight:150).frame(maxWidth:.infinity)
             }
-            TextEditor(text:textBinding).font(.system(size:14)).scrollContentBackground(.hidden).frame(minHeight:65)
+            TextEditor(text:textBinding).font(.system(size:14)).scrollContentBackground(.hidden).frame(minHeight:65).ocpSoftEditorEdges()
             HStack {
                 Button { store.copyNote(id) } label: { Image(systemName:"doc.on.doc") }.help(store.tr("Copy"))
                 Spacer()
@@ -2640,7 +2663,7 @@ struct ClipEditView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(store.tr("Edit clipping")).font(.headline)
-            TextEditor(text: $content).font(.system(size: store.fontSize)).frame(minHeight: 180).border(Color.secondary.opacity(0.3))
+            TextEditor(text: $content).font(.system(size: store.fontSize)).scrollContentBackground(.hidden).frame(minHeight:180).background(Color.secondary.opacity(0.06),in:RoundedRectangle(cornerRadius:10,style:.continuous)).ocpSoftEditorEdges()
             if clip.kind == "Rich text" { Text(store.tr("Editing saves plain text; original formatting will be removed.")).font(.caption).foregroundStyle(.secondary) }
             if failed { Text(store.tr("Unable to save edited content; it may duplicate another item.")).font(.caption).foregroundStyle(.red) }
             HStack {
@@ -2671,7 +2694,7 @@ struct ClipRow: View {
 }
 struct PreviewView: View {
     let clip: Clip; @ObservedObject var store: Store; @Environment(\.dismiss) var dismiss
-    var body: some View { VStack(alignment: .leading, spacing: 14) { HStack { VStack(alignment: .leading) { Text(clip.title.isEmpty ? store.tr(clip.kind) : clip.title).font(.title2.bold()); Text(clip.app + "  •  " + clip.date.formatted()).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(store.tr("Done")) { dismiss() }.keyboardShortcut(.cancelAction) }; Divider(); if let image = clip.image { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity) } else if !clip.files.isEmpty { List(clip.files, id: \.self) { file in HStack { Text(file.path).textSelection(.enabled); Spacer(); Button(store.tr("Reveal")) { NSWorkspace.shared.activateFileViewerSelecting([file]) }; Button(store.tr("Open")) { NSWorkspace.shared.open(file) } } } } else if !clip.text.isEmpty { ScrollView { Text(clip.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } } else { Text("Stored formats: " + clip.items.flatMap { $0.formats.keys }.joined(separator: ", ")).textSelection(.enabled) }; Spacer(); HStack { Button(store.tr("Copy")) { store.copy(clip); dismiss() }; Button(store.tr("Paste")) { dismiss(); store.paste(clip) }; Spacer() } }.padding(20).frame(width: 560, height: 420) }
+    var body: some View { VStack(alignment: .leading, spacing: 14) { HStack { VStack(alignment: .leading) { Text(clip.title.isEmpty ? store.tr(clip.kind) : clip.title).font(.title2.bold()); Text(clip.app + "  •  " + clip.date.formatted()).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(store.tr("Done")) { dismiss() }.keyboardShortcut(.cancelAction) }; Divider(); if let image = clip.image { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity) } else if !clip.files.isEmpty { List(clip.files, id: \.self) { file in HStack { Text(file.path).textSelection(.enabled); Spacer(); Button(store.tr("Reveal")) { NSWorkspace.shared.activateFileViewerSelecting([file]) }; Button(store.tr("Open")) { NSWorkspace.shared.open(file) } } }.scrollContentBackground(.hidden).ocpSoftScrollEdges() } else if !clip.text.isEmpty { ScrollView { Text(clip.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.ocpSoftScrollEdges() } else { Text("Stored formats: " + clip.items.flatMap { $0.formats.keys }.joined(separator: ", ")).textSelection(.enabled) }; Spacer(); HStack { Button(store.tr("Copy")) { store.copy(clip); dismiss() }; Button(store.tr("Paste")) { dismiss(); store.paste(clip) }; Spacer() } }.padding(20).frame(width: 560, height: 420) }
 }
 struct ShortcutSettings: View {
     @ObservedObject var store: Store
@@ -2814,7 +2837,7 @@ struct ShortcutSettings: View {
                     }
 
                 }.padding(.trailing, 6)
-            }
+            }.ocpSoftScrollEdges()
         }.onDisappear { finish() }
     }
 }
@@ -3436,7 +3459,7 @@ struct OCPUpdateView: View {
                         Text(store.local("Chưa có danh sách. Bấm làm mới.","No builds. Refresh to retry.")).font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(.trailing,2)
-            }.frame(minHeight:80,maxHeight:.infinity)
+            }.frame(minHeight:80,maxHeight:.infinity).ocpSoftScrollEdges()
             if let c=choice {
                 HStack {
                     Button(store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
@@ -3585,7 +3608,7 @@ struct OCPGeneralSettings: View {
                 Text(store.tr("Favorites do not count against the history limit."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
-        }.frame(maxWidth:.infinity)
+        }.frame(maxWidth:.infinity).ocpSoftScrollEdges()
     }
 }
 struct SettingsView: View {
@@ -3633,7 +3656,7 @@ struct SettingsView: View {
                 ResponsiveSettingSlider(value:$store.fontSize,in:11...20,step:1){v in (store.language=="vi" ? "Cỡ chữ: ":"Text size: ")+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
-            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }
+            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.ocpSoftScrollEdges()
           case "Sounds":
 
             ScrollView {
@@ -3659,7 +3682,7 @@ struct SettingsView: View {
                     Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
                     if !store.pasteMonitorNotice.isEmpty { Text(store.pasteMonitorNotice).font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
-            }
+            }.ocpSoftScrollEdges()
           case "Shortcuts":
             ShortcutSettings(store: store).padding(16)
           case "Privacy":
@@ -3667,7 +3690,7 @@ struct SettingsView: View {
           case "Updates":
             OCPUpdateView(store:store)
           default:
-            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.ocpSoftScrollEdges()
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
