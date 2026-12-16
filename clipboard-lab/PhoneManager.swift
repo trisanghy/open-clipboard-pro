@@ -23,27 +23,53 @@ private struct OCPExcludedApp: Identifiable {
 private final class OCPPrivacyModel: ObservableObject {
     @Published var search=""
     @Published var apps:[OCPExcludedApp]=[]
-    func reload(_ store:Store) {
-        var map:[String:OCPExcludedApp]=[:]
-        func add(_ id:String,_ name:String,_ url:URL?) {
-            guard !id.isEmpty else { return }
-            map[id]=OCPExcludedApp(id:id,name:name,url:url)
-        }
-        let fm=FileManager.default
-        let folders=["/Applications","/Applications/Utilities","/System/Applications","/System/Applications/Utilities",fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
-        for folder in folders {
-            for url in (try? fm.contentsOfDirectory(at:URL(fileURLWithPath:folder),includingPropertiesForKeys:nil,options:[.skipsHiddenFiles])) ?? [] where url.pathExtension.lowercased()=="app" {
-                guard let bundle=Bundle(url:url),let id=bundle.bundleIdentifier else { continue }
-                let name=(bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String) ?? (bundle.object(forInfoDictionaryKey:"CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
-                add(id,name,url)
+    @Published private(set) var loading=false
+    private static var cached:[OCPExcludedApp]=[]
+    private static var cachedAt=Date.distantPast
+    func reload(_ store:Store,force:Bool=false) {
+        guard !loading else{return}
+        // Capture only plain metadata on the main thread; filesystem and bundle
+        // enumeration run outside SwiftUI's layout/render cycle.
+        var known:[String:OCPExcludedApp]=[:]
+        for app in NSWorkspace.shared.runningApplications {
+            if let id=app.bundleIdentifier,let name=app.localizedName,app.activationPolicy == .regular {
+                known[id]=OCPExcludedApp(id:id,name:name,url:app.bundleURL)
             }
         }
-        for app in NSWorkspace.shared.runningApplications {
-            if let id=app.bundleIdentifier,let name=app.localizedName,app.activationPolicy == .regular { add(id,name,app.bundleURL) }
+        for clip in store.clips where !clip.bundle.isEmpty && known[clip.bundle]==nil {
+            known[clip.bundle]=OCPExcludedApp(id:clip.bundle,name:clip.app,url:nil)
         }
-        for clip in store.clips where !clip.bundle.isEmpty && map[clip.bundle]==nil { add(clip.bundle,clip.app,nil) }
-        for id in Self.ids(store) where map[id]==nil { add(id,id.split(separator:".").last.map(String.init) ?? id,nil) }
-        apps=map.values.sorted{$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}
+        for id in Self.ids(store) where known[id]==nil {
+            known[id]=OCPExcludedApp(id:id,name:id.split(separator:".").last.map(String.init) ?? id,url:nil)
+        }
+        let seed=known
+        func merged(_ installed:[OCPExcludedApp])->[OCPExcludedApp]{
+            var map=Dictionary(uniqueKeysWithValues:installed.map{($0.id,$0)})
+            for (id,app) in seed where map[id]==nil || app.url != nil {map[id]=app}
+            return map.values.sorted{$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}
+        }
+        if !force,Date().timeIntervalSince(Self.cachedAt)<120 {
+            apps=merged(Self.cached);return
+        }
+        apps=merged(Self.cached)
+        loading=true
+        DispatchQueue.global(qos:.utility).async{[weak self] in
+            var map:[String:OCPExcludedApp]=[:]
+            let fm=FileManager.default
+            let folders=["/Applications","/Applications/Utilities","/System/Applications","/System/Applications/Utilities",fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+            for folder in folders{
+                for url in (try? fm.contentsOfDirectory(at:URL(fileURLWithPath:folder),includingPropertiesForKeys:nil,options:[.skipsHiddenFiles])) ?? [] where url.pathExtension.lowercased()=="app" {
+                    guard let bundle=Bundle(url:url),let id=bundle.bundleIdentifier else{continue}
+                    let name=(bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String) ?? (bundle.object(forInfoDictionaryKey:"CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
+                    map[id]=OCPExcludedApp(id:id,name:name,url:url)
+                }
+            }
+            let installed=Array(map.values)
+            DispatchQueue.main.async{[weak self] in
+                Self.cached=installed;Self.cachedAt=Date()
+                self?.apps=merged(installed);self?.loading=false
+            }
+        }
     }
     static func ids(_ store:Store)->Set<String> {
         Set(store.ignored.split(whereSeparator:{$0=="," || $0=="\n"}).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty})
@@ -67,20 +93,20 @@ struct OCPPrivacySettings: View {
             Text(store.local("Không ghi clipboard từ các app này","Ignore clipboard from these apps")).font(.headline)
             HStack {
                 TextField(store.local("Tìm tên ứng dụng…","Find app…"),text:$model.search).textFieldStyle(.roundedBorder)
-                Button { model.reload(store) } label:{Image(systemName:"arrow.clockwise")}
+                Button { model.reload(store,force:true) } label:{Image(systemName:"arrow.clockwise")}.disabled(model.loading)
             }
+            if model.loading {Text(store.local("Đang tải danh sách ứng dụng…","Loading apps…")).font(.system(size:11)).foregroundStyle(.secondary)}
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:5) {
                     ForEach(model.apps.filter{model.search.isEmpty || $0.name.localizedCaseInsensitiveContains(model.search)}) { app in
                         HStack {
-                            if let url=app.url { Image(nsImage:NSWorkspace.shared.icon(forFile:url.path)).resizable().frame(width:21,height:21) }
-                            else { Image(systemName:"app").frame(width:21,height:21) }
+                            Image(systemName:"app").font(.system(size:14)).foregroundStyle(.secondary).frame(width:20,height:20)
                             Toggle(app.name,isOn:OCPPrivacyModel.binding(store,app.id)).toggleStyle(.checkbox).lineLimit(1)
                             Spacer()
                         }.padding(.vertical,4).help(app.id)
                     }
                 }
-            }.ocpSoftScrollEdges()
+            }.scrollIndicators(.hidden)
             Text(store.local("Đã tích: \(OCPPrivacyModel.ids(store).count) app. Dữ liệu bí mật có thể không được đánh dấu tự động.","Excluded: \(OCPPrivacyModel.ids(store).count) apps. Sensitive content may not be marked automatically.")).font(.caption).foregroundStyle(.secondary)
         }.padding(12).onAppear{model.reload(store)}
     }

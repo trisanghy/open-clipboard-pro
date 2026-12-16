@@ -1908,7 +1908,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.closeSettings() }))
-        panel.contentMinSize = NSSize(width: 680, height: 360)
+        panel.contentMinSize = NSSize(width: 760, height: 500)
+        panel.animationBehavior = .none
         // A sheet inherits the parent's Space and window level.
         settingsWindow = panel
         window.beginSheet(panel) { [weak self, weak panel] _ in
@@ -2043,8 +2044,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var offeredPermissionOnShow = false
     func refreshPasteAccess() {
         let missing = !AXIsProcessTrusted() || !CGPreflightPostEventAccess()
-        store.pasteAccessMissing = missing
-        if !missing && CGPreflightListenEventAccess() { store.queueAccessMissing = false }
+        if store.pasteAccessMissing != missing {store.pasteAccessMissing = missing}
+        if !missing && store.queueAccessMissing && CGPreflightListenEventAccess() { store.queueAccessMissing = false }
     }
     func requestPasteAccess(includeInput: Bool = false, explicit: Bool = false) {
         refreshPasteAccess()
@@ -3014,7 +3015,7 @@ struct ShortcutSettings: View {
                     }
 
                 }.padding(.trailing, 6)
-            }.ocpSoftScrollEdges()
+            }.scrollIndicators(.hidden)
         }.onDisappear { finish() }
     }
 }
@@ -3050,7 +3051,6 @@ struct SmoothAccentPicker: View {
                 commit()
             }
         }),supportsOpacity:false)
-        .onAppear{NSColorPanel.shared.mode = .wheel}
         .onChange(of:current){color in if pending==nil && draft != color {draft=color}}
         .onDisappear{commit()}
     }
@@ -3629,7 +3629,7 @@ struct OCPUpdateView: View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
-                    Text(store.local("Cập nhật","Updates")).font(.title2.bold())
+                    Text(store.local("Phiên bản hiện tại","Installed version")).font(.system(size:13,weight:.semibold))
                     Text("v"+BuildInfo.version+" · build "+BuildInfo.build).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -3639,7 +3639,7 @@ struct OCPUpdateView: View {
             Button { latest() } label: {
                 Label(store.local("Cập nhật bản mới nhất","Update latest"),systemImage:"arrow.down.circle.fill")
                     .frame(maxWidth:.infinity)
-            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(locked)
+            }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked)
             Toggle(store.local("Tự động cập nhật","Auto update"),isOn:$store.automaticUpdates)
             Divider()
             HStack {
@@ -3654,7 +3654,7 @@ struct OCPUpdateView: View {
                         Text(store.local("Chưa có danh sách. Bấm làm mới.","No builds. Refresh to retry.")).font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(.trailing,2)
-            }.frame(minHeight:80,maxHeight:.infinity).ocpSoftScrollEdges()
+            }.frame(minHeight:80,maxHeight:.infinity).scrollIndicators(.hidden)
             if let c=choice {
                 HStack {
                     Button(store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
@@ -3668,7 +3668,7 @@ struct OCPUpdateView: View {
             Label(store.local("Tự mở lại · giữ chữ ký · tự dọn bộ cài","Relaunch · preserve signing · clean up installer"),systemImage:"checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(12)
-        .onAppear { if choices.isEmpty { check() } }
+        .task { if choices.isEmpty { await Task.yield(); if !Task.isCancelled { check() } } }
         .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
             Button(store.tr("Cancel"),role:.cancel){pendingChoice=nil;localDMG=nil}
             Button(store.local("Cài bản cũ","Install older build")){
@@ -3684,29 +3684,42 @@ struct OCPPermissionSettings: View {
     @ObservedObject var store: Store
     var detailed = false
     @ClipboardViewState private var lastCheck: Date? = nil
+    @ClipboardViewState private var permissionStatus: [Bool]? = nil
+    @ClipboardViewState private var checking = false
+    private func readPermissions() {
+        guard !checking else{return}
+        checking=true
+        DispatchQueue.global(qos:.utility).async {
+            let values=[AXIsProcessTrusted(),CGPreflightPostEventAccess(),CGPreflightListenEventAccess()]
+            DispatchQueue.main.async {
+                if permissionStatus != values { permissionStatus=values }
+                checking=false
+            }
+        }
+    }
 
-    private func statusRow(_ label: String, granted: Bool) -> some View {
+    private func statusRow(_ label: String, granted: Bool?) -> some View {
         HStack {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .foregroundStyle(granted ? Color.green : Color.orange)
+            Image(systemName: granted == nil ? "minus.circle" : (granted == true ? "checkmark.circle.fill" : "exclamationmark.circle"))
+                .foregroundStyle(granted == nil ? Color.secondary : (granted == true ? Color.green : Color.orange))
             Text(label)
             Spacer(minLength: 4)
-            Text(granted ? store.local("Đã cấp","Granted") : store.local("Chưa cấp","Missing"))
-                .font(.caption).foregroundStyle(granted ? Color.green : Color.orange)
-        }.font(.caption)
+            Text(granted == nil ? store.local("Đang kiểm tra","Checking") : (granted == true ? store.local("Đã cấp","Granted") : store.local("Chưa cấp","Missing")))
+                .font(.system(size:12)).foregroundStyle(granted == nil ? Color.secondary : (granted == true ? Color.green : Color.orange))
+        }.font(.system(size:13))
     }
     private func check() {
         store.controller?.refreshPasteAccess()
         store.controller?.configurePasteMonitor()
-        lastCheck = Date()
+        lastCheck = Date();readPermissions()
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(store.local("Quyền macOS","macOS permissions"), systemImage: "checkmark.shield").font(.headline)
-            TimelineView(.periodic(from: Date(), by: 2)) { _ in
-                let ax = AXIsProcessTrusted()
-                let post = CGPreflightPostEventAccess()
-                let input = CGPreflightListenEventAccess()
+            Group {
+                let ax = permissionStatus?[0]
+                let post = permissionStatus?[1]
+                let input = permissionStatus?[2]
                 VStack(alignment: .leading, spacing: 5) {
                     statusRow(store.local("Trợ năng","Accessibility"), granted: ax)
                     statusRow(store.local("Gửi thao tác dán","Post paste events"), granted: post)
@@ -3726,7 +3739,7 @@ struct OCPPermissionSettings: View {
                 }.buttonStyle(.bordered).controlSize(.regular)
                 Button {
                     store.controller?.requestPasteAccess(includeInput: true, explicit: true)
-                    lastCheck = Date()
+                    lastCheck = Date();readPermissions()
                 } label: {
                     Label(store.local("Cấp quyền","Grant access"), systemImage: "lock.open")
                         .frame(maxWidth: .infinity)
@@ -3748,13 +3761,14 @@ struct OCPPermissionSettings: View {
         .padding(10)
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { store.controller?.refreshPasteAccess() }
+        .onAppear { readPermissions() }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in readPermissions()}
     }
 }
 // Avoid Form's label-column alignment for full-width cards in a narrow sheet.
 struct OCPGeneralSettings: View {
     @ObservedObject var store: Store
-    @Binding var login: Bool
+    @ClipboardViewState private var login: Bool? = nil
     var body: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 12) {
@@ -3788,12 +3802,13 @@ struct OCPGeneralSettings: View {
                      store.local("Bấm một lần: sao chép. Bấm đúp: dán trực tiếp.","Click once to copy. Double-click to paste."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Divider()
-                Toggle(store.tr("Launch at login"), isOn: $login).onChange(of: login) { v in
+                Toggle(store.tr("Launch at login"), isOn: Binding(get:{login ?? false},set:{v in
                     do {
                         if v { try SMAppService.mainApp.register() }
                         else { try SMAppService.mainApp.unregister() }
                     } catch { store.status = "Login item: \(error.localizedDescription)" }
-                }
+                    login = SMAppService.mainApp.status == .enabled
+                })).disabled(login == nil)
                 Text(store.local("Khi đăng nhập macOS, ứng dụng chạy nền và không mở cửa sổ. Mở bằng icon hoặc phím tắt.","At macOS login, the app runs in the background without opening a window. Reopen from the icon or shortcut."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Toggle(store.tr("Keep window on top"), isOn: $store.floating)
@@ -3803,13 +3818,18 @@ struct OCPGeneralSettings: View {
                 Text(store.tr("Favorites do not count against the history limit."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
-        }.frame(maxWidth:.infinity).ocpSoftScrollEdges()
+        }.frame(maxWidth:.infinity).scrollIndicators(.hidden)
+        .task {
+            guard login == nil else{return}
+            await Task.yield()
+            guard !Task.isCancelled else{return}
+            login = SMAppService.mainApp.status == .enabled
+        }
     }
 }
 struct SettingsView: View {
     @ObservedObject var store: Store
     var onClose: () -> Void
-    @ClipboardViewState private var login = SMAppService.mainApp.status == .enabled
     @ClipboardViewState private var selectedTab = "General"
     @ClipboardViewState private var themeExpanded = false
     private let tabs:[(String,String)]=[
@@ -3836,7 +3856,7 @@ struct SettingsView: View {
                     } label: {
                         HStack(spacing:10){
                             Image(systemName:tab.1).font(.system(size:15,weight:.medium)).frame(width:20)
-                            Text(title).font(.system(size:13,weight:active ? .semibold:.medium))
+                            Text(title).font(.system(size:13,weight:active ? .semibold:.regular))
                                 .lineLimit(1).minimumScaleFactor(0.8)
                             Spacer(minLength:0)
                         }.padding(.horizontal,10).frame(height:38)
@@ -3854,22 +3874,22 @@ struct SettingsView: View {
     }
     var body: some View { VStack(alignment: .leading, spacing: 0) {
         HStack {
-            Image(systemName:"gearshape").font(.title2).foregroundStyle(store.themeAccent)
-            Text(store.tr("Settings")).font(.title2.bold())
+            Image(systemName:"gearshape").font(.system(size:18,weight:.medium)).foregroundStyle(store.themeAccent)
+            Text(store.tr("Settings")).font(.system(size:18,weight:.semibold))
             Spacer()
             Button(store.tr("Done")) { onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
-        }.padding(18)
+        }.padding(.horizontal,18).frame(height:58)
         Divider()
         HStack(spacing:0){
             settingsNavigation
             Divider()
             VStack(alignment:.leading,spacing:0){
-                Text(tabTitle(selectedTab)).font(.title2.bold())
+                Text(tabTitle(selectedTab)).font(.system(size:16,weight:.semibold))
                     .padding(.horizontal,16).padding(.top,16).padding(.bottom,4)
         Group {
           switch selectedTab {
           case "General":
-            OCPGeneralSettings(store:store,login:$login)
+            OCPGeneralSettings(store:store)
           case "Appearance":
             ScrollView { VStack(alignment:.leading,spacing:12) {
                 Button {
@@ -3901,7 +3921,7 @@ struct SettingsView: View {
                 ResponsiveSettingSlider(value:$store.fontSize,in:11...20,step:1){v in (store.language=="vi" ? "Cỡ chữ: ":"Text size: ")+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
                 ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
-            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.ocpSoftScrollEdges()
+            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.scrollIndicators(.hidden)
           case "Sounds":
 
             ScrollView {
@@ -3927,7 +3947,7 @@ struct SettingsView: View {
                     Button(store.language == "vi" ? "Kiểm tra lại quyền" : "Retry permissions") { store.controller?.configurePasteMonitor() }
                     if !store.pasteMonitorNotice.isEmpty { Text(store.pasteMonitorNotice).font(.caption).foregroundStyle(.orange) }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
-            }.ocpSoftScrollEdges()
+            }.scrollIndicators(.hidden)
           case "Shortcuts":
             ShortcutSettings(store: store).padding(16)
           case "Privacy":
@@ -3935,15 +3955,15 @@ struct SettingsView: View {
           case "Updates":
             OCPUpdateView(store:store)
           default:
-            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.ocpSoftScrollEdges()
+            ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.scrollIndicators(.hidden)
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         Divider()
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal,18).padding(.vertical,9)
-    }.frame(minWidth: 680, idealWidth: 760, maxWidth: .infinity, minHeight: 360, idealHeight: 500, maxHeight: .infinity, alignment: .topLeading).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
+            .font(.system(size:11)).padding(.horizontal,18).frame(height:28)
+    }.frame(width:760,height:500,alignment:.topLeading).font(.system(size:13)).controlSize(.regular).transaction{ transaction in transaction.animation=nil;transaction.disablesAnimations=true }.environment(\.accessibilityReduceMotion,true).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
 }
 
 // Platform crypto bridge for shared LAN transport. No private key or code is persisted.
