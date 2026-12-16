@@ -4081,6 +4081,11 @@ func runStorageSelfTest() throws {
     let phoneRich=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("rich".utf8),NSPasteboard.PasteboardType.rtf.rawValue:Data("{\\rtf1 rich}".utf8)])],app:"Test",bundle:"")
     let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
     try verify(ocpPhoneSelectionSelfTest(),"phone selection of 5000 items, filtered scope and retained selections")
+    let wire=Data("3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n".utf8)
+    if case .complete(let decoded)=OCPHTTPBody.chunked(wire,limit:5){try verify(decoded==Data("abcde".utf8),"phone HTTP chunked data")}else{throw CocoaError(.fileReadCorruptFile)}
+    if case .incomplete=OCPHTTPBody.chunked(Data(wire.dropLast()),limit:5){}else{throw CocoaError(.fileReadCorruptFile)}
+    if case .tooLarge=OCPHTTPBody.chunked(wire,limit:4){}else{throw CocoaError(.fileReadCorruptFile)}
+    if case .invalid=OCPHTTPBody.chunked(Data("2\r\nabXX0\r\n\r\n".utf8),limit:5){}else{throw CocoaError(.fileReadCorruptFile)}
     try verify(ocpPhoneTunnelSelfTest(),"phone HTTPS probe validates session, status and URL")
     try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
     let previewImage=NSImage(size:NSSize(width:1000,height:800),flipped:false){ rect in NSColor.systemBlue.setFill();NSBezierPath(rect:rect).fill();return true }
@@ -4119,6 +4124,7 @@ func runStorageSelfTest() throws {
     do{try upload.append(chunk,offset:1)}catch{invalidOffsetRejected=true}
     try verify(invalidOffsetRejected && upload.received==0,"phone upload rejects out of order chunks")
     for i in 0..<5{try upload.append(chunk,offset:Int64(i*chunk.count))}
+    try verify(upload.acknowledges(chunk,offset:Int64(4*chunk.count)) && !upload.acknowledges(Data(repeating:0,count:chunk.count),offset:Int64(4*chunk.count)),"phone retry only acknowledges identical committed bytes")
     try upload.finish()
     try verify(upload.received==20*1024*1024,"phone upload exceeds former 16 MB limit")
     let stagedHandle=try FileHandle(forReadingFrom:upload.file)
