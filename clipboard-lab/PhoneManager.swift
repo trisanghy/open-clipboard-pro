@@ -7,6 +7,8 @@ import Security
 import Darwin
 import Combine
 import UniformTypeIdentifiers
+import ImageIO
+import AVFoundation
 
 extension Notification.Name {
     static let ocpOpenPhoneManager = Notification.Name("ocpOpenPhoneManager")
@@ -308,8 +310,13 @@ enum OCPPhoneTransfer {
         let data:Data?
         let file:FileAsset?
         var size:Int64 {file?.size ?? Int64(data?.count ?? 0)}
-        // A thumbnail is optional; unrestricted original downloads remain available.
-        var preview:Bool {size<=8*1024*1024 && ["image/png","image/jpeg","image/gif","image/webp"].contains(mime)}
+        var mediaKind:String? {
+            let type = file.flatMap{UTType(filenameExtension:$0.url.pathExtension)} ?? UTType(format)
+            if mime.hasPrefix("image/") || type?.conforms(to:.image)==true {return "image"}
+            if file != nil && (mime.hasPrefix("video/") || type?.conforms(to:.movie)==true || type?.conforms(to:.video)==true) {return "video"}
+            return nil
+        }
+        var preview:Bool {mediaKind != nil}
     }
     struct Snapshot {
         let updated:Date
@@ -346,6 +353,45 @@ enum OCPPhoneTransfer {
             }
         }
         return Snapshot(updated:clip.updated,revision:"\(clip.updated.timeIntervalSince1970):\(clip.fingerprint)",assets:assets,omitted:omitted)
+    }
+    // Produce a bounded, decoded raster on the Mac, not the original file.
+    // Never expose SVG/HTML or make the browser download a video to get its poster.
+    static func thumbnail(_ asset:Asset)->Data? {
+        guard let kind=asset.mediaKind else{return nil}
+        let handle=asset.file?.openHandle()
+        guard asset.file==nil || handle != nil else{return nil}
+        defer{try? handle?.close()}
+        let image:CGImage?
+        if kind=="video",let file=asset.file {
+            let movie=AVURLAsset(url:file.url)
+            let generator=AVAssetImageGenerator(asset:movie)
+            generator.appliesPreferredTrackTransform=true
+            generator.maximumSize=CGSize(width:640,height:640)
+            image=(try? generator.copyCGImage(at:CMTime(seconds:0.5,preferredTimescale:600),actualTime:nil)) ?? (try? generator.copyCGImage(at:.zero,actualTime:nil))
+        }else{
+            let options=[kCGImageSourceShouldCache:false] as CFDictionary
+            let source:CGImageSource?
+            if let file=asset.file {source=CGImageSourceCreateWithURL(file.url as CFURL,options)}
+            else if let data=asset.data {source=CGImageSourceCreateWithData(data as CFData,options)}
+            else{source=nil}
+            guard let source else{return nil}
+            image=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceThumbnailMaxPixelSize:640,
+                kCGImageSourceShouldCacheImmediately:true
+            ] as CFDictionary)
+        }
+        if let file=asset.file,let handle {
+            guard file.matches(handle.fileDescriptor),let current=file.openHandle() else{return nil}
+            try? current.close()
+        }
+        guard let image,image.width>0,image.height>0,image.width<=640,image.height<=640 else{return nil}
+        let buffer=NSMutableData()
+        guard let destination=CGImageDestinationCreateWithData(buffer as CFMutableData,UTType.png.identifier as CFString,1,nil) else{return nil}
+        CGImageDestinationAddImage(destination,image,nil)
+        guard CGImageDestinationFinalize(destination) else{return nil}
+        return buffer as Data
     }
     static func hex(_ color:Color)->String {
         guard let c=NSColor(color).usingColorSpace(.sRGB) else{return "#888888"}
@@ -444,6 +490,9 @@ private final class OCPPhoneSession:ObservableObject {
         let expires:Date
     }
     private var downloadTickets:[UUID:DownloadTicket]=[:]
+    private let thumbnailQueue=DispatchQueue(label:"OCPPhoneThumbnails",qos:.utility)
+    private let thumbnailCache=NSCache<NSString,NSData>()
+    private var thumbnailGenerationCount=0
     private var snapshots:[UUID:OCPPhoneTransfer.Snapshot]=[:]
     static let maxItems=100
     private var maxItems:Int{Self.maxItems}
@@ -456,6 +505,7 @@ private final class OCPPhoneSession:ObservableObject {
         let format:String
         let size:Int64
         let preview:Bool
+        let mediaKind:String?
     }
     struct Item:Codable {
         let id:UUID
@@ -705,7 +755,7 @@ private final class OCPPhoneSession:ObservableObject {
         expiryTimer?.invalidate();expiryTimer=nil;expires=Date.distantPast
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
-        connections.removeAll();lastActivity.removeAll();downloadTickets.removeAll();upload=nil;scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         approved=false;awaitingApproval=false;connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -758,7 +808,7 @@ private final class OCPPhoneSession:ObservableObject {
         store.clips.compactMap{clip in
             guard scope.contains(clip.id),let snapshot=snapshots[clip.id],snapshot.updated==clip.updated else{return nil}
             let assets=snapshot.assets.enumerated().map{i,a in
-                AssetInfo(index:i,name:a.name,mime:a.mime,format:a.format,size:a.size,preview:a.preview)
+                AssetInfo(index:i,name:a.name,mime:a.mime,format:a.format,size:a.size,preview:a.preview,mediaKind:a.mediaKind)
             }
             return Item(id:clip.id,title:String(clip.summary.prefix(180)),kind:clip.kind,app:clip.app,text:String(clip.text.prefix(maxText)),revision:snapshot.revision,editable:OCPPhoneTransfer.editable(clip),assets:assets,omitted:snapshot.omitted)
         }
@@ -789,6 +839,31 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="GET",path=="/session" {
             guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
             reply(c,id,200,"application/json",data);return
+        }
+        if method=="GET",path.hasPrefix("/thumbnail/") {
+            let parts=path.split(separator:"/")
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),
+                  let asset=sharedAsset(store,key,index),asset.preview,let snapshot=snapshots[key] else{reply(c,id,404,"text/plain",Data());return}
+            let cacheKey="\(generation.uuidString):\(key.uuidString):\(snapshot.revision):\(index)" as NSString
+            if let cached=thumbnailCache.object(forKey:cacheKey){
+                reply(c,id,200,"image/png",cached as Data);return
+            }
+            guard thumbnailGenerationCount<2 else{reply(c,id,503,"text/plain",Data());return}
+            thumbnailGenerationCount+=1
+            let current=generation,revision=snapshot.revision
+            thumbnailCache.totalCostLimit=24*1024*1024
+            thumbnailQueue.async{[weak self] in
+                let data=autoreleasepool{OCPPhoneTransfer.thumbnail(asset)}
+                DispatchQueue.main.async{[weak self] in
+                    guard let self else{return}
+                    self.thumbnailGenerationCount=max(0,self.thumbnailGenerationCount-1)
+                    guard self.generation==current,self.active,self.isUnexpired,self.connections[id] != nil,
+                          let store=self.store,self.sharedAsset(store,key,index,revision:revision) != nil else{self.close(id);return}
+                    guard let data else{self.reply(c,id,404,"text/plain",Data());return}
+                    self.thumbnailCache.setObject(data as NSData,forKey:cacheKey,cost:data.count)
+                    self.reply(c,id,200,"image/png",data)
+                }
+            };return
         }
         if (method=="GET" || method=="POST"),path.hasPrefix("/asset/"){
             let parts=path.split(separator:"/")
@@ -916,7 +991,7 @@ private final class OCPPhoneSession:ObservableObject {
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>Open Clipboard Pro</title>
 <style>
-:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search],input[inputmode=numeric]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick{display:none}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
+:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search],input[inputmode=numeric]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.media-preview{position:relative;display:block;margin:10px 0;min-height:54px;border-radius:12px;background:var(--soft);overflow:hidden;cursor:pointer}.media-preview .preview{width:100%;max-height:340px;margin:0;object-fit:contain}.media-preview .media-label{position:absolute;right:9px;bottom:9px;padding:5px 8px;border-radius:8px;background:rgba(0,0,0,.72);color:white;font-size:12px;pointer-events:none}.media-placeholder{padding:16px 10px;text-align:center;color:var(--muted);font-size:12px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick{display:none}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
 </style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
@@ -927,6 +1002,7 @@ private final class OCPPhoneSession:ObservableObject {
 const key=location.hash.slice(1);history.replaceState(null,"","/");
 const $=id=>document.getElementById(id),items=$("items"),status=$("status"),input=$("new");
 let busy=false,list=[],vi=true,deadline=null,urls=[],ready=false,ended=false;
+let previewEpoch=0,previewQueue=[],previewActive=0,previewObserver=null;
 const tr=(v,e)=>vi?v:e;
 function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n}
 function btn(txt,fn,cls){const b=node("button",txt,cls);b.type="button";b.onclick=fn;return b}
@@ -940,11 +1016,14 @@ function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus
 function endSession(){ended=true;ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
 async function run(change){if(busy||ended)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){if(e.message==="APPROVAL"){msg(tr("Chờ xác nhận trên Mac…","Waiting for Mac approval…"));setTimeout(()=>run(),1800)}else msg(e.message,true)}finally{setBusy(false)}}
 async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const path="/asset/"+item.id+"/"+asset.index;if(preview){const r=await request(path);const u=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:asset.mime}));const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u);msg(tr("Đã tải ảnh","Image loaded"))}else{const ticket=await (await request(path,{method:"POST"})).text();if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid download ticket");const a=node("a");a.href="/download/"+ticket;a.download=asset.name;document.body.append(a);a.click();a.remove();msg(tr("Đã chuyển sang trình tải tệp","Download handed to browser"))}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
+function pumpPreviews(){while(previewActive<1&&previewQueue.length){const job=previewQueue.shift();if(job.epoch!==previewEpoch||!job.target.isConnected)continue;previewActive++;loadPreview(job).finally(()=>{previewActive--;pumpPreviews()})}}
+async function loadPreview(job){const {item,asset,target,epoch}=job;try{const r=await request("/thumbnail/"+item.id+"/"+asset.index);const blob=await r.blob();if(epoch!==previewEpoch||!target.isConnected||ended)return;const u=URL.createObjectURL(blob);urls.push(u);const im=node("img",undefined,"preview");im.alt=asset.name;im.decoding="async";im.src=u;const label=node("span",asset.mediaKind==="video"?"▶ "+tr("Video","Video"):tr("Ảnh","Image"),"media-label");target.replaceChildren(im,label);target.onclick=()=>transfer(item,asset,false,null)}catch(e){if(epoch!==previewEpoch||!target.isConnected)return;target.replaceChildren(node("div",tr("Không có ảnh xem trước · tải tệp gốc","Preview unavailable · download original"),"media-placeholder"));target.onclick=()=>transfer(item,asset,false,null)}}
+function autoPreview(item,asset){const target=node("div",undefined,"media-preview");target.append(node("div",asset.mediaKind==="video"?tr("Đang tạo thumbnail video…","Generating video thumbnail…"):tr("Đang tải ảnh…","Loading image…"),"media-placeholder"));target.onclick=()=>transfer(item,asset,false,null);const job={item,asset,target,epoch:previewEpoch};target._previewJob=job;if(previewObserver)previewObserver.observe(target);else{previewQueue.push(job);queueMicrotask(pumpPreviews)}return target}
 function bytes(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
 function editCard(card,item){const area=node("textarea");area.value=item.text;const row=node("div",undefined,"row");row.append(btn(tr("Lưu","Save"),()=>run({action:"edit",id:item.id,text:area.value,revision:item.revision}),"primary"),btn(tr("Hủy","Cancel"),()=>render()));card.replaceChildren(area,row);area.focus()}
-function render(){for(const u of urls)URL.revokeObjectURL(u);urls=[];items.replaceChildren();const query=$("search").value.toLowerCase();const shown=list.filter(x=>(x.title+" "+x.text+" "+x.app+" "+x.kind+" "+x.assets.map(a=>a.name).join(" ")).toLowerCase().includes(query));if(!shown.length){items.append(node("div",tr("Chưa có mục phù hợp","No matching items"),"empty"));return}
+function render(){previewEpoch++;previewQueue=[];if(previewObserver)previewObserver.disconnect();previewObserver=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{for(const e of entries){if(!e.isIntersecting)continue;previewObserver.unobserve(e.target);const job=e.target._previewJob;if(job&&job.epoch===previewEpoch)previewQueue.push(job)}pumpPreviews()},{rootMargin:"300px"}):null;for(const u of urls)URL.revokeObjectURL(u);urls=[];items.replaceChildren();const query=$("search").value.toLowerCase();const shown=list.filter(x=>(x.title+" "+x.text+" "+x.app+" "+x.kind+" "+x.assets.map(a=>a.name).join(" ")).toLowerCase().includes(query));if(!shown.length){items.append(node("div",tr("Chưa có mục phù hợp","No matching items"),"empty"));return}
 for(const x of shown){const card=node("article"),head=node("div",undefined,"head"),meta=node("div"),icon=node("span",({Text:"Aa","Rich text":"RT",Image:"IMG",Files:"FILE",Other:"•••"})[x.kind]||"•••","glyph");const title=node("div",x.title,"title");meta.append(title,node("small",x.app||"OCP"));head.append(icon,meta,node("span",x.kind,"pill"));card.append(head);
-if(x.text)card.append(node("div",x.text,"snippet"));const preview=x.assets.find(a=>a.preview);if(preview){const target=node("div");target.append(btn(tr("Xem ảnh","View image"),()=>transfer(x,preview,true,target)));card.append(target)}
+if(x.text)card.append(node("div",x.text,"snippet"));const seen=new Set();for(const a of x.assets.filter(a=>a.preview)){const group=a.format==="file"?"file:"+a.index:(a.name.match(/^clipboard-\d+-/)||[a.name])[0];if(seen.has(group))continue;seen.add(group);card.append(autoPreview(x,a))}
 if(x.assets.length){const details=node("details"),summary=node("summary",tr("Định dạng và tệp gốc","Original formats and files")+" ("+x.assets.length+")");details.append(summary);for(const a of x.assets){const r=node("div",undefined,"asset"),d=node("div");d.append(node("div",a.name),node("small",a.format+" · "+bytes(a.size)));r.append(d,btn(tr("Tải","Download"),()=>transfer(x,a,false,null)));details.append(r)}card.append(details)}
 if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt số định dạng hỗ trợ.","Some files are unavailable, folders or exceed the supported format count."),"hint"));
 const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),async()=>{try{if(!navigator.clipboard)throw Error();await navigator.clipboard.writeText(x.text);msg(tr("Đã sao chép","Copied"))}catch{const area=node("textarea");area.value=x.text;card.append(area);area.select();msg(tr("Chọn Sao chép trên điện thoại.","Use your phone's Copy command."))}}));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}

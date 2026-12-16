@@ -3995,6 +3995,17 @@ func runStorageSelfTest() throws {
     try verify(ocpPhoneSelectionSelfTest(),"phone selection cap 100, filtered scope and retained selections")
     try verify(ocpPhoneTunnelSelfTest(),"phone HTTPS probe validates session, status and URL")
     try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
+    let previewImage=NSImage(size:NSSize(width:1000,height:800),flipped:false){ rect in NSColor.systemBlue.setFill();NSBezierPath(rect:rect).fill();return true }
+    let previewBytes=previewImage.tiffRepresentation!
+    let previewClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.tiff.rawValue:previewBytes])],app:"Test",bundle:"")
+    let previewAsset=OCPPhoneTransfer.snapshot(previewClip).assets.first!
+    let previewPNG=OCPPhoneTransfer.thumbnail(previewAsset)
+    try verify(previewAsset.mediaKind=="image" && previewPNG?.prefix(8)==Data([137,80,78,71,13,10,26,10]),"phone automatic image thumbnail raster")
+    let videoFixture=root.appendingPathComponent("video.mp4")
+    try Data([0]).write(to:videoFixture)
+    let videoClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(videoFixture.absoluteString.utf8)])],app:"Test",bundle:"")
+    let videoAsset=OCPPhoneTransfer.snapshot(videoClip).assets.first!
+    try verify(videoAsset.mediaKind=="video" && videoAsset.preview && OCPPhoneTransfer.thumbnail(videoAsset)==nil,"phone video thumbnail classification and corrupt media fallback")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
     try verify(Controller.historyLevel(floating:false) == .normal && Controller.historyLevel(floating:true) == .floating,"history floating level")
     try verify(Controller.historySpaceBehavior(floating:false).contains(.fullScreenAuxiliary) && Controller.historySpaceBehavior(floating:false).contains(.moveToActiveSpace) && Controller.historySpaceBehavior(floating:true).contains(.fullScreenAuxiliary),"history fullscreen support regardless of floating preference")
