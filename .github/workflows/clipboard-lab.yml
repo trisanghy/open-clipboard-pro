@@ -90,6 +90,10 @@ jobs:
               f.write(script);f.flush()
               subprocess.run(['node','--check',f.name],check=True)
           PY
+      - name: Prepare pinned Cloudflared archives (source first)
+        id: cloud_vendor
+        working-directory: clipboard-lab
+        run: bash prepare-cloudflared.sh
       - name: Compile Universal app and sign ad hoc
         working-directory: clipboard-lab
         shell: bash
@@ -118,6 +122,8 @@ jobs:
           done
           lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
           lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64
+          mkdir -p "$app/Contents/Resources/cloudflared"
+          cp -R vendor/cloudflared/2026.12.0 "$app/Contents/Resources/cloudflared/"
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
       - name: Launch smoke test
@@ -207,7 +213,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256 clipboard-lab/build-reuse/lan
+          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256 clipboard-lab/build-reuse/lan clipboard-lab/vendor/cloudflared/2026.12.0
           git diff --cached --quiet && exit 0
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || exit 0

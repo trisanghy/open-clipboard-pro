@@ -177,7 +177,10 @@ private enum OCPQuickTunnel {
               let data=try? Data(contentsOf:url,options:.mappedIfSafe) else{return false}
         return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()==digest
     }
-    static func hasVerifiedArchive()->Bool {valid(archiveURL)}
+    static var bundledArchive:URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("cloudflared/\(version)/\(archiveName)")
+    }
+    static func hasVerifiedArchive()->Bool {valid(archiveURL) || bundledArchive.map{valid($0)} == true}
     static func prepare(_ directory:URL,allowDownload:Bool,
                         stage:@escaping @MainActor (OCPCloudStage)->Void,
                         progress:@escaping @Sendable (Int64,Int64)->Void) async throws -> URL {
@@ -189,6 +192,9 @@ private enum OCPQuickTunnel {
         await stage(.checking)
         // Copy the verified archive into a private session directory, then
         // verify that copy again before extracting the executable.
+        if !valid(archive),let bundled=bundledArchive,valid(bundled){
+            try Data(contentsOf:bundled,options:.mappedIfSafe).write(to:archive,options:.atomic)
+        }
         if !valid(archive) {
             guard allowDownload else{throw error("Cần tải Cloudflared. Nhấn Tạo mã QR để xác nhận tải. / Download requires approval.")}
             await stage(.downloading)

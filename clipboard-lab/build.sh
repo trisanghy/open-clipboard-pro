@@ -26,6 +26,11 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 fi
+# Local builds use source-vendored archives if present; never silently download at launch.
+if [[ -d vendor/cloudflared/2026.12.0 ]] && (cd vendor/cloudflared/2026.12.0 && shasum -a 256 -c SHA256SUMS.txt); then
+  mkdir -p "$app/Contents/Resources/cloudflared"
+  cp -R vendor/cloudflared/2026.12.0 "$app/Contents/Resources/cloudflared/"
+fi
 echo "Building Open Clipboard Pro for $arch..."
 bash build-lan.sh "$arch" "$work/lan.o"
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
