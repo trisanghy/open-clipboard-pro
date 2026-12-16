@@ -11,8 +11,8 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: clipboard-lab-preview
-  cancel-in-progress: false
+  group: clipboard-lab-preview-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   macos:
     if: github.ref == 'refs/heads/main'
@@ -126,6 +126,24 @@ jobs:
           cp -R vendor/cloudflared/2026.12.0 "$app/Contents/Resources/cloudflared/"
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
+      - name: Build and verify disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          ln -s /Applications dist/stage/Applications
+          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -ov dist/OpenClipboardPro-universal.dmg
+          hdiutil verify dist/OpenClipboardPro-universal.dmg
+          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipboard-lab-macos
+          compression-level: 0
+          path: |
+            dist/OpenClipboardPro-universal.dmg
+            dist/OpenClipboardPro-universal.dmg.sha256
+            dist/launch.log
+            dist/self-test.log
       - name: Launch smoke test
         shell: bash
         run: |
@@ -158,24 +176,6 @@ jobs:
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
           echo "Native app survived launch for 10 seconds."
-      - name: Build and verify disk image
-        shell: bash
-        run: |
-          set -euo pipefail
-          ln -s /Applications dist/stage/Applications
-          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -ov dist/OpenClipboardPro-universal.dmg
-          hdiutil verify dist/OpenClipboardPro-universal.dmg
-          (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: clipboard-lab-macos
-          compression-level: 0
-          path: |
-            dist/OpenClipboardPro-universal.dmg
-            dist/OpenClipboardPro-universal.dmg.sha256
-            dist/launch.log
-            dist/self-test.log
       - name: Publish tested DMG to preview branch before release
         shell: bash
         run: |
