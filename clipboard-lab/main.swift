@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.23"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.24"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -3154,6 +3154,7 @@ if [[ "$mode" == prepare ]]; then
   /usr/bin/hdiutil detach "$stage/mount"
   mounted=0
   /bin/rm -f "$dmg"
+  [[ ! -e "$dmg" ]]
   exit 0
 fi
 [[ "$mode" == install ]]
@@ -3441,16 +3442,12 @@ struct OCPUpdateView: View {
                     Button(store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
                         .buttonStyle(.borderedProminent).disabled(locked)
                     Spacer()
-                    Button(store.local("Mở DMG…","Open DMG…")){
-                        let panel=NSOpenPanel();panel.allowedContentTypes=[UTType(filenameExtension:"dmg") ?? .data];panel.allowsMultipleSelection=false
-                        if panel.runModal() == .OK,let url=panel.url {selectForInstall(c,local:url)}
-                    }.disabled(locked)
                 }
             }
             if busy || store.updateInProgress { ProgressView().controlSize(.small) }
             if !notice.isEmpty { Text(notice).font(.caption).textSelection(.enabled).lineLimit(4) }
             if !store.autoUpdateStatus.isEmpty && notice.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            Label(store.local("DMG có sẵn · giữ chữ ký · tự mở lại","Prebuilt DMG · preserve signing · relaunch"),systemImage:"checkmark.shield")
+            Label(store.local("Tự mở lại · giữ chữ ký · tự dọn bộ cài","Relaunch · preserve signing · clean up installer"),systemImage:"checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(12)
         .onAppear { if choices.isEmpty { check() } }
