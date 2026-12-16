@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "revision": "6b7df1a6174fcb994d15b5fcd49a46eece62d953",
+  "preview": {
+    "version": "0.2.31",
+    "sha256": "9057c33a3dc480c1563a1982269c8c004ff79395843fbd7d6ab5b9629de3d100",
+    "source_sha": "214663ff013ddfc5cecd33043e1a360e0c1399e0",
+    "run_id": 49720187502,
+    "run_attempt": 1,
+    "build": 95
+  }
+}
