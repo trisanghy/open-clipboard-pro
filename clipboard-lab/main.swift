@@ -3267,10 +3267,10 @@ struct SettingsView: View {
         if login != enabled { login = enabled }
     }
     @ClipboardViewState private var selectedTab = "General"
-    private let tabs=["General","Appearance","Sounds","Shortcuts","Privacy","Data","Updates"]
+    private let tabs=["General","Appearance","Sounds","Shortcuts","Privacy","Data","Updates","About"]
     var body: some View { VStack(alignment: .leading, spacing: 12) {
         HStack { Text(store.tr("Settings")).font(.title2.bold()); Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }
-        Picker("",selection:$selectedTab){ForEach(tabs,id:\.self){Text($0=="Updates" ? store.local("Cập nhật","Updates"):store.tr($0)).tag($0)}}.pickerStyle(.segmented).labelsHidden()
+        Picker("",selection:$selectedTab){ForEach(tabs,id:\.self){Text($0=="About" ? store.local("Giới thiệu","About") : $0=="Updates" ? store.local("Cập nhật","Updates"):store.tr($0)).tag($0)}}.pickerStyle(.segmented).labelsHidden()
         Group {
           switch selectedTab {
           case "General":
@@ -3322,6 +3322,8 @@ struct SettingsView: View {
             ScrollView { VStack(alignment: .leading, spacing: 10) { Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           case "Updates":
             OCPUpdateView(store:store)
+          case "About":
+            ScrollView { VStack(alignment:.leading,spacing:12) { Text("Open Clipboard Pro · "+BuildInfo.label).font(.headline); TrisanghyEcosystemCredits(vietnamese:store.language=="vi") }.padding(16) }
           default:
             ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
           }
@@ -3732,3 +3734,74 @@ let application = NSApplication.shared
 let controller = Controller()
 application.delegate = controller
 application.run()
+
+private struct TrisanghyEcosystemCredits: View {
+    let vietnamese: Bool
+    @State private var expanded = false
+    @State private var selected: String? = nil
+    @State private var copied = ""
+    private let apps: [(name:String, repo:String, icon:String, vi:String, en:String, mac:String?, win:String?, macArch:String, winArch:String?)] = [
+        (#"Open Media Player"#, #"open-media-player"#, #"music.note"#, #"Trình phát nhạc và quản lý thư viện"#, #"Media player and library"#, #"/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-mac-stable.sh -o "$p"; /bin/bash "$p"'"#, #"powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-windows-stable.ps1').Content))""#, #"Apple Silicon"#, #"x64"#),
+        (#"Open IPTV Pro"#, #"open-iptv-pro"#, #"tv"#, #"Xem truyền hình trực tuyến"#, #"Online television"#, #"/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-iptv-pro/main/scripts/install-mac-stable.sh -o "$p"; /bin/bash "$p" electron'"#, #"powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-iptv-pro/main/scripts/install-windows-stable.ps1').Content)) -Edition electron""#, #"Apple Silicon / Intel"#, #"x64"#),
+        (#"Keep Screen On"#, #"keep-screen-on-apps-schedule"#, #"display"#, #"Quản lý màn hình và lịch trình"#, #"Screen and schedule management"#, #"/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/keep-screen-on-apps-schedule/main/scripts/INSTALL_MAC_STABLE.sh -o "$p"; /bin/bash "$p"'"#, #"powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/keep-screen-on-apps-schedule/main/scripts/INSTALL_WINDOWS_STABLE.ps1').Content))""#, #"Apple Silicon / Intel"#, #"x64 / ARM64"#),
+        (#"UE BOOM Control"#, #"ue-boom-control"#, #"speaker.wave.2"#, #"Quản lý và điều khiển loa"#, #"Speaker control"#, #"/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/ue-boom-control/main/ue-boom-control/scripts/install-mac-stable.sh -o "$p"; /bin/bash "$p"'"#, nil, #"Apple Silicon"#, nil),
+        (#"Open Clipboard Pro"#, #"open-clipboard-pro"#, #"clipboard"#, #"Lịch sử và đồng bộ clipboard"#, #"Clipboard history and sync"#, #"/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p" --stable'"#, #"powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))""#, #"Apple Silicon / Intel"#, #"x64 / x86"#)
+    ]
+    private func t(_ vi:String,_ en:String)->String { vietnamese ? vi : en }
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Developed by Trisanghy").font(.caption).foregroundStyle(.secondary)
+                ForEach(apps.indices, id: \.self) { i in
+                    let app = apps[i]
+                    if i > 0 { Divider() }
+                    Button {
+                        selected = selected == app.repo ? nil : app.repo
+                        copied = ""
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: app.icon).frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.name).fontWeight(.medium)
+                                Text(t(app.vi,app.en)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: selected == app.repo ? "chevron.down" : "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 6).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if selected == app.repo {
+                        VStack(alignment: .leading, spacing: 8) {
+                            commandRow("macOS", app.macArch, app.mac)
+                            commandRow("Windows", app.winArch, app.win)
+                            Link("GitHub Releases", destination: URL(string:"https://github.com/trisanghy/"+app.repo+"/releases")!)
+                        }.padding(.leading, 32).padding(.bottom, 6)
+                    }
+                }
+            }.padding(.top, 7)
+        } label: {
+            Label(t("Credits & Khám phá ứng dụng","Credits & Discover apps"), systemImage:"info.circle")
+                .fontWeight(.medium)
+        }
+    }
+    private func commandRow(_ platform:String,_ arch:String?,_ command:String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(platform + (arch.map { " · " + $0 } ?? "")).font(.caption.weight(.medium))
+                Spacer(minLength: 2)
+                if let command = command {
+                    Button(copied == command ? t("Đã sao chép","Copied") : t("Sao chép lệnh","Copy command")) {
+                        let board = NSPasteboard.general
+                        board.clearContents()
+                        if board.setString(command, forType: .string) { copied = command }
+                    }.controlSize(.small)
+                }
+            }
+            if let command = command {
+                Text(command).font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal:false,vertical:true)
+            } else {
+                Text(t("Chưa phát hành trên nền tảng này","Not released on this platform")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
