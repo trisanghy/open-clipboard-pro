@@ -23,7 +23,7 @@ done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 echo "Building Open Clipboard Pro for $arch..."
 xcrun --sdk macosx clang++ -std=c++17 -O2 -isysroot "$sdk" -target "$target" -c lan/lan.cpp -o "$work/lan.o"
-xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
+xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 # Preserve the location of an existing installation.

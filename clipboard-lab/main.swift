@@ -35,7 +35,7 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.21"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.22"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1303,6 +1303,16 @@ final class Store: ObservableObject {
         status = clips[i].isPinned ? "Pinned to top" : "Unpinned"
         prune(); save()
     }
+    // QR management is scoped to explicitly shared plain-text clips.
+    var canManagePhoneClips: Bool { historyReadable && !updateInProgress && !queuePastePending }
+    func addPhoneText(_ text: String) -> UUID? {
+        guard canManagePhoneClips, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= 65536 else { return nil }
+        let clip = Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(text.utf8)])],app:"Open Clipboard Phone",bundle:"")
+        guard !clips.contains(where:{$0.fingerprint == clip.fingerprint}) else { return nil }
+        clips.insert(clip,at:0); rebuildIndex(); prune(); save(); flush()
+        return clip.id
+    }
     func editText(_ id: UUID, _ value: String) -> Bool {
         guard let i = clips.firstIndex(where: { $0.id == id }), clips[i].canEditText, !value.isEmpty else { return false }
         if clips[i].text == value { return true }
@@ -2059,7 +2069,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if result == noErr, let ref = ref { keys.append(ref) }
             else { registeredShortcutFailures.insert(name) }
         }
-        for (name,id) in [("window",UInt32(1)),("plain",UInt32(2)),("next",UInt32(3))] {
+        for (name,id) in [("window",UInt32(1)),("plain",UInt32(2)),("next",UInt32(3)),("pause",UInt32(4)),("settings",UInt32(5)),("note",UInt32(6)),("copyLatest",UInt32(7)),("pasteLatest",UInt32(8)),("pastePlainLatest",UInt32(9)),("queueMode",UInt32(30)),("phone",UInt32(31))] {
             if !store.disabledShortcuts.contains(name), let shortcut = store.globalShortcuts[name] { add(shortcut.code,shortcut.modifiers,id,name) }
         }
         if store.quickKeys {
@@ -2087,7 +2097,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         return true
     }
-    func handleKey(_ id: UInt32) { if id == 1 { toggle() } else if id == 2 { store.plain.toggle() } else if id == 3 { store.next() } else if (10...29).contains(id) { let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips; let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) } } }
+    func handleKey(_ id: UInt32) {
+        switch id {
+        case 1: toggle()
+        case 2: store.plain.toggle()
+        case 3: store.next()
+        case 4: store.paused.toggle()
+        case 5: showSettings()
+        case 6: newBlankNote()
+        case 7: if let clip=store.clips.first { _=store.copy(clip) }
+        case 8: if let clip=store.clips.first { store.paste(clip) }
+        case 9: if let clip=store.clips.first, !clip.text.isEmpty { store.paste(clip,forcePlain:true) }
+        case 30: if !store.queue.isEmpty { store.queuePasteMode.toggle() }
+        case 31:
+            show()
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .ocpOpenPhoneManager,object:nil) }
+        case 10...29:
+            let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips
+            let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) }
+        default: break
+        }
+    }
     func applicationWillTerminate(_ notification: Notification) { store.queuePasteMode=false;store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
@@ -2145,13 +2175,13 @@ struct OCPAdaptiveToolbar: Layout {
     static let cellHeight: CGFloat = 40
     static let minimumCellWidth: CGFloat = 92
     static func columns(_ available: CGFloat) -> Int {
-        available >= 7 * minimumCellWidth + 6 * spacing ? 7 : 4
+        available >= 8 * minimumCellWidth + 7 * spacing ? 8 : 4
     }
     static func cellWidth(_ available: CGFloat) -> CGFloat {
         let count = columns(available)
         return max(1, min(112, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count))))
     }
-    static func height(_ available: CGFloat, count: Int = 7) -> CGFloat {
+    static func height(_ available: CGFloat, count: Int = 8) -> CGFloat {
         let c = columns(available)
         let rows = (count + c - 1) / c
         return CGFloat(rows) * cellHeight + CGFloat(max(0, rows - 1)) * spacing
@@ -2190,6 +2220,7 @@ struct MainView: View {
     @ClipboardViewState private var explicitlyDeselected = false
     @ClipboardViewState private var preview: Clip? = nil
     @ClipboardViewState private var showNotes = false
+    @ClipboardViewState private var showPhoneManager = false
     @ClipboardViewState private var editingClip: Clip? = nil
     @ClipboardViewState private var rename = false
     @ClipboardViewState private var renameID: UUID? = nil
@@ -2309,6 +2340,7 @@ struct MainView: View {
                     action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue"), short: store.local("Hàng đợi","Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
                     action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note"), short: active?.isPinned == true ? store.local("Bỏ ghim","Unpin") : store.local("Ghim","Pin")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
                     action("macwindow", store.tr("Open floating window"), short: store.local("Cửa sổ nổi","Float")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
+                    action("qrcode",store.local("Quản lý qua điện thoại","Manage on phone"),short:"QR") { showPhoneManager=true }
             }.padding(.horizontal, 12).padding(.bottom, 4)
             if store.pasteAccessMissing || store.queueAccessMissing {
                 HStack(spacing: 8) {
@@ -2344,6 +2376,8 @@ struct MainView: View {
         .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
         .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
         .sheet(isPresented: $showNotes) { NoteListView(store: store) }
+        .sheet(isPresented: $showPhoneManager) { OCPPhoneManagerView(store:store) }
+        .onReceive(NotificationCenter.default.publisher(for:.ocpOpenPhoneManager)) { _ in showPhoneManager=true }
         .sheet(isPresented: $rename) { VStack(alignment: .leading, spacing: 14) { Text(store.tr("Rename clipping")).font(.headline); TextField(store.tr("Label"), text: $label); HStack { Spacer(); Button(store.tr("Cancel")) { rename = false }; Button(store.tr("Save")) { if let id = renameID { store.rename(id, label.trimmingCharacters(in:.whitespacesAndNewlines)) }; renameID=nil;rename = false }.keyboardShortcut(.defaultAction) } }.padding(24).frame(width: 340) }
         .sheet(isPresented:$bulkDelete){BulkDeleteView(store:store,items:bulkItems,initial:selection)}
         .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {deleteIDs=[]}; Button(store.tr("Delete"), role: .destructive) { store.delete(deleteIDs);selection.subtract(deleteIDs);deleteIDs=[] } } message: { Text(store.language=="vi" ? "Xóa \(deleteIDs.count) mục khỏi lịch sử cục bộ. Mục đã ghim hoặc yêu thích cũng bị xóa nếu được chọn." : "Remove \(deleteIDs.count) items from local history, including selected pinned or favorite items.") }
@@ -2742,7 +2776,7 @@ struct ShortcutSettings: View {
                     store.disabledShortcuts.insert(name)
                     store.controller?.registerKeys()
                 } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.borderless).disabled(store.disabledShortcuts.contains(name)).help(store.language == "vi" ? "Bỏ phím tắt" : "Remove shortcut")
+                    .buttonStyle(.borderless).disabled(store.disabledShortcuts.contains(name) || store.globalShortcuts[name] == nil).help(store.language == "vi" ? "Bỏ phím tắt" : "Remove shortcut")
             }
             if choosing == name { choiceEditor }
         }
@@ -2761,6 +2795,14 @@ struct ShortcutSettings: View {
                     row("window", store.language == "vi" ? "Mở / ẩn clipboard" : "Show / hide clipboard")
                     row("plain", store.language == "vi" ? "Bật / tắt văn bản thuần" : "Toggle plain text")
                     row("next", store.language == "vi" ? "Dán mục tiếp theo" : "Paste next item")
+                    row("pause",store.local("Tạm dừng / tiếp tục ghi","Pause / resume capture"))
+                    row("settings",store.local("Mở cài đặt","Open settings"))
+                    row("note",store.local("Tạo ghi chú nổi","New floating note"))
+                    row("copyLatest",store.local("Sao chép mục mới nhất","Copy newest item"))
+                    row("pasteLatest",store.local("Dán mục mới nhất","Paste newest item"))
+                    row("pastePlainLatest",store.local("Dán văn bản thuần mới nhất","Paste newest plain text"))
+                    row("queueMode",store.local("Bật / tắt dán hàng đợi","Toggle queue paste mode"))
+                    row("phone",store.local("Quản lý qua điện thoại (QR)","Phone manager (QR)"))
                     Divider()
                     Toggle(store.tr("Enable 20 quick-paste shortcuts"), isOn: $store.quickKeys).disabled(recording != nil)
                     if store.quickKeys {
@@ -2770,9 +2812,7 @@ struct ShortcutSettings: View {
                         Text(store.local("Mục yêu thích","Favorites")).font(.headline)
                         ForEach(0..<10, id: \.self) { i in row("favorite\(i)", store.language == "vi" ? "Dán mục yêu thích \(i+1)" : "Paste favorite \(i+1)") }
                     }
-                    Divider()
-                    Button(store.tr("Open Accessibility settings")) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") { NSWorkspace.shared.open(url) } }
-                    Text(store.tr("Accessibility is only required for direct paste.")).font(.caption).foregroundStyle(.secondary)
+
                 }.padding(.trailing, 6)
             }
         }.onDisappear { finish() }
@@ -2874,7 +2914,7 @@ enum OCPUpdater {
         NSError(domain:"OpenClipboardUpdater",code:1,userInfo:[NSLocalizedDescriptionKey:message])
     }
     static func json<T:Decodable>(_ url:URL, as type:T.Type) async throws -> T {
-        var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:30)
+        var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         let (data,response)=try await URLSession.shared.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200 else{throw fail("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0): \(url.host ?? "")")}
@@ -2956,12 +2996,16 @@ enum OCPUpdater {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
         do {
             let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=preview-builds&path=macos%2Flatest.json&per_page=\(max(1,min(limit,20)))")!,as:[Revision].self)
-            for revision in revisions where validHash(revision.sha,40) {
-                do {
-                    let choice=try await verifiedPreview(revision.sha)
-                    if !result.contains(where:{$0.digest==choice.digest}) { result.append(choice) }
-                } catch {errors.append("Build "+String(revision.sha.prefix(7))+": "+error.localizedDescription)}
+            let verified = await withTaskGroup(of: OCPUpdateChoice?.self, returning: [OCPUpdateChoice].self) { group in
+                for revision in revisions where validHash(revision.sha,40) {
+                    group.addTask { try? await verifiedPreview(revision.sha) }
+                }
+                var items:[OCPUpdateChoice]=[]
+                for await item in group { if let item=item { items.append(item) } }
+                return items
             }
+            for choice in verified where !result.contains(where:{$0.digest==choice.digest}) { result.append(choice) }
+            if result.isEmpty { errors.append("No completed verified DMG found. Check GitHub connection or rate limit.") }
         } catch {errors.append("DMG: "+error.localizedDescription)}
         result.sort {
             if $0.version != $1.version { return isNewer($0.version,than:$1.version) }
@@ -3271,6 +3315,7 @@ struct OCPUpdateView: View {
     @ClipboardViewState private var choices:[OCPUpdateChoice]=[]
     @ClipboardViewState private var selected:String=""
     @ClipboardViewState private var busy=false
+    @ClipboardViewState private var loadingList=false
     @ClipboardViewState private var notice=""
     @ClipboardViewState private var pendingChoice:OCPUpdateChoice? = nil
     @ClipboardViewState private var localDMG:URL? = nil
@@ -3278,15 +3323,18 @@ struct OCPUpdateView: View {
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
     private var locked:Bool { busy || store.updateInProgress }
     private func check(){
-        guard !locked else { return }
-        busy=true;notice=store.local("Đang tìm các DMG đã build…","Finding prebuilt DMGs…")
+        guard !loadingList else { return }
+        loadingList=true
         Task { @MainActor in
+            if let first = try? await OCPUpdater.latestPublishedCI(), !choices.contains(where:{$0.id==first.id}) {
+                choices.insert(first,at:0)
+                if selected.isEmpty { selected=first.id }
+            }
             let (items,errors)=await OCPUpdater.catalog()
-            choices=items
-            if !items.contains(where:{$0.id==selected}){selected=items.first?.id ?? ""}
-            notice=items.isEmpty ? (errors.first ?? store.local("Chưa có DMG hợp lệ.","No verified DMG available.")) :
-                store.local("Có \(items.count) bản đã build, sẵn sàng cài đặt.","\(items.count) prebuilt versions ready to install.")
-            busy=false
+            if !items.isEmpty { choices=items }
+            if !choices.contains(where:{$0.id==selected}){selected=choices.first?.id ?? ""}
+            if choices.isEmpty && !locked { notice=errors.first ?? store.local("Chưa có DMG hợp lệ.","No verified DMG available.") }
+            loadingList=false
         }
     }
     private func latest(){
@@ -3339,45 +3387,72 @@ struct OCPUpdateView: View {
             }
         }
     }
+    private func versionRow(_ c:OCPUpdateChoice,index:Int)->some View {
+        let installed=OCPUpdater.isInstalled(c)
+        return Button {
+            selected=c.id
+        } label: {
+            HStack(spacing:9) {
+                Image(systemName:selected==c.id ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected==c.id ? store.themeAccent : Color.secondary)
+                VStack(alignment:.leading,spacing:3) {
+                    Text("v"+c.version).font(.system(size:13,weight:.semibold))
+                    Text("Build "+c.build+" · "+c.commit).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Spacer(minLength:4)
+                if installed { Text(store.local("Đang dùng","Installed")).font(.caption).foregroundStyle(.green) }
+                else if index==0 { Text(store.local("Mới nhất","Latest")).font(.caption).foregroundStyle(store.themeAccent) }
+            }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
+                .background(Color.secondary.opacity(selected==c.id ? 0.18 : 0.07),in:RoundedRectangle(cornerRadius:8))
+        }.buttonStyle(.plain).disabled(locked)
+    }
     var body:some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:12){
-                Label(store.local("Cập nhật ứng dụng","App updates"),systemImage:"arrow.triangle.2.circlepath").font(.title2.bold())
-                Text(store.local("Đang sử dụng: ","Installed: ")+BuildInfo.label).font(.system(.caption,design:.monospaced))
-                Button { latest() } label: {
-                    Label(store.local("Cập nhật DMG mới nhất","Update to latest DMG"),systemImage:"arrow.down.circle.fill")
-                        .frame(maxWidth:.infinity)
-                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(locked)
-                Toggle(store.local("Tự động cập nhật DMG mới nhất","Automatically install latest DMG"),isOn:$store.automaticUpdates)
-                Text(store.local("Dùng trực tiếp DMG đã build và kiểm thử. Không build lại, không cần Release.","Installs an already built and tested DMG. No rebuild or Release required.")).font(.caption).foregroundStyle(.secondary)
-                if !store.autoUpdateStatus.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                Divider()
-                HStack {
-                    Text(store.local("Chọn phiên bản","Choose version")).font(.headline)
-                    Spacer()
-                    Button { check() } label: { Label(store.local("Làm mới","Refresh"),systemImage:"arrow.clockwise") }.disabled(locked)
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(store.local("Cập nhật","Updates")).font(.title2.bold())
+                    Text("v"+BuildInfo.version+" · build "+BuildInfo.build).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                if !choices.isEmpty {
-                    Picker("",selection:$selected){
-                        ForEach(choices){c in Text(c.label+(OCPUpdater.isInstalled(c) ? store.local(" • Đang dùng"," • Installed") : "")).tag(c.id)}
-                    }.labelsHidden().disabled(locked)
-                    if let c=choice{
-                        HStack {
-                            Button(store.local("Cài bản đã chọn","Install selected build")){selectForInstall(c,local:nil)}
-                                .buttonStyle(.borderedProminent)
-                            Button(store.local("Chọn DMG đã tải…","Choose downloaded DMG…")){
-                                let panel=NSOpenPanel();panel.allowedContentTypes=[UTType(filenameExtension:"dmg") ?? .data];panel.allowsMultipleSelection=false
-                                if panel.runModal() == .OK,let url=panel.url {selectForInstall(c,local:url)}
-                            }
-                        }.disabled(locked)
-                        Text("SHA-256: "+c.digest).font(.system(.caption2,design:.monospaced)).textSelection(.enabled)
+                Spacer()
+                Button { check() } label: { Image(systemName:"arrow.clockwise").font(.system(size:16)) }
+                    .help(store.local("Làm mới","Refresh")).disabled(loadingList || locked)
+            }
+            Button { latest() } label: {
+                Label(store.local("Cập nhật bản mới nhất","Update latest"),systemImage:"arrow.down.circle.fill")
+                    .frame(maxWidth:.infinity)
+            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(locked)
+            Toggle(store.local("Tự động cập nhật","Auto update"),isOn:$store.automaticUpdates)
+            Divider()
+            HStack {
+                Text(store.local("Các phiên bản","Versions")).font(.headline)
+                Spacer()
+                if loadingList { ProgressView().controlSize(.small); Text(store.local("Đang tải…","Loading…")).font(.caption).foregroundStyle(.secondary) }
+            }
+            ScrollView {
+                LazyVStack(spacing:6) {
+                    ForEach(Array(choices.enumerated()),id:\.element.id) { i,c in versionRow(c,index:i) }
+                    if choices.isEmpty && !loadingList {
+                        Text(store.local("Chưa có danh sách. Bấm làm mới.","No builds. Refresh to retry.")).font(.caption).foregroundStyle(.secondary)
                     }
+                }.padding(.trailing,2)
+            }.frame(minHeight:80,maxHeight:.infinity)
+            if let c=choice {
+                HStack {
+                    Button(store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
+                        .buttonStyle(.borderedProminent).disabled(locked)
+                    Spacer()
+                    Button(store.local("Mở DMG…","Open DMG…")){
+                        let panel=NSOpenPanel();panel.allowedContentTypes=[UTType(filenameExtension:"dmg") ?? .data];panel.allowsMultipleSelection=false
+                        if panel.runModal() == .OK,let url=panel.url {selectForInstall(c,local:url)}
+                    }.disabled(locked)
                 }
-                if busy || store.updateInProgress{ProgressView().controlSize(.small)}
-                if !notice.isEmpty{Text(notice).font(.caption).textSelection(.enabled)}
-                Text(store.local("Chỉ thoát sau khi DMG và chữ ký đã được xác minh. Nếu không giữ được chữ ký, dừng cập nhật và giữ nguyên app. Không xóa dữ liệu hoặc quyền đã cấp. Khi chọn bản cũ, nên sao lưu trước; tự cập nhật sẽ tạm tắt.","Quits only after verifying the DMG and signing identity. If identity cannot be preserved, the current app is retained. Data and permissions are not reset. Back up before downgrading; automatic updates will be disabled.")).font(.caption).foregroundStyle(.secondary)
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
-        }
+            }
+            if busy || store.updateInProgress { ProgressView().controlSize(.small) }
+            if !notice.isEmpty { Text(notice).font(.caption).textSelection(.enabled).lineLimit(4) }
+            if !store.autoUpdateStatus.isEmpty && notice.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            Label(store.local("DMG có sẵn · giữ chữ ký · tự mở lại","Prebuilt DMG · preserve signing · relaunch"),systemImage:"checkmark.shield")
+                .font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(12)
         .onAppear { if choices.isEmpty { check() } }
         .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
             Button(store.tr("Cancel"),role:.cancel){pendingChoice=nil;localDMG=nil}
@@ -3591,8 +3666,7 @@ struct SettingsView: View {
           case "Shortcuts":
             ShortcutSettings(store: store).padding(16)
           case "Privacy":
-            ScrollView { VStack(alignment: .leading, spacing: 10) {
- Toggle(store.tr("Ignore concealed, transient and Handoff data"), isOn: $store.skipPrivate); Text(store.tr("Ignored application bundle IDs (comma separated)")).font(.caption); TextEditor(text: $store.ignored).font(.system(.caption, design: .monospaced)).frame(height: 90).border(.secondary.opacity(0.3)); Text(store.tr("Clipboard history is saved locally in your user account. Sensitive data may not be marked by its source application; pause recording before copying secrets. Backups and sync files are not encrypted by this app.")).font(.caption).foregroundStyle(.secondary); }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+            OCPPrivacySettings(store:store)
           case "Updates":
             OCPUpdateView(store:store)
           default:
@@ -3844,8 +3918,8 @@ func runStorageSelfTest() throws {
     try verify(!Controller.startsHidden(arguments: ["--temporary"], loginEvent: false, hasLaunchEvent: false, loginEnabled: true), "temporary launch shows window")
     try verify(Controller.startsHidden(arguments: ["--start-hidden"], loginEvent: false, hasLaunchEvent: false, loginEnabled: false), "explicit background launch")
     try verify(Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace) && !Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces), "clipboard follows active Space")
-    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(679) == 4 && OCPAdaptiveToolbar.columns(680) == 7 && OCPAdaptiveToolbar.columns(700) == 7, "adaptive toolbar column breakpoints")
-    try verify(OCPAdaptiveToolbar.cellWidth(396) == 94 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 86 && OCPAdaptiveToolbar.height(680) == 40, "adaptive toolbar equal widths and row heights")
+    try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(777) == 4 && OCPAdaptiveToolbar.columns(778) == 8 && OCPAdaptiveToolbar.columns(800) == 8, "adaptive toolbar column breakpoints")
+    try verify(OCPAdaptiveToolbar.cellWidth(396) == 94 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 86 && OCPAdaptiveToolbar.height(778) == 40, "adaptive toolbar equal widths and row heights")
     try verify(ClipboardSound.themes.count == 50, "50 sound themes")
     var uniqueWaves = Set<Data>()
     for theme in ClipboardSound.themes.indices {
