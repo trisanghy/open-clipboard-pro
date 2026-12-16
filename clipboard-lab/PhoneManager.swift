@@ -227,13 +227,20 @@ private enum OCPQuickTunnel {
         try Task.checkCancellation()
         return executable
     }
-    static func failureReason(_ file:URL)->String{
-        guard let data=try? Data(contentsOf:file),let log=String(data:data.suffix(64000),encoding:.utf8) else{return "Tunnel đã ngắt / Tunnel disconnected."}
-        let lower=log.lowercased()
-        if lower.contains("429") || lower.contains("rate limit"){return "Cloudflare đang giới hạn yêu cầu. Thử lại sau hoặc dùng Nội bộ / Cloudflare rate limit."}
-        if lower.contains("timeout") || lower.contains("7844") || lower.contains("connection refused"){return "Không kết nối được Cloudflare qua TCP 7844. Kiểm tra mạng hoặc thử Nội bộ / Cloudflare connection failed."}
-        if lower.contains("certificate") || lower.contains("x509"){return "Lỗi chứng chỉ HTTPS. Kiểm tra ngày giờ và mạng / TLS certificate error."}
-        return "Tunnel đã ngắt. Thử lại Internet hoặc chọn Nội bộ / Tunnel disconnected."
+    static let readyTimeout:TimeInterval=60
+    static func healthPath(_ id:UUID)->String{"/ocp-health/"+id.uuidString}
+    static func healthBody(_ id:UUID)->Data{Data(("OCP ready "+id.uuidString).utf8)}
+    static func isReady(_ body:Data,_ response:URLResponse,expected:URL,id:UUID)->Bool{
+        (response as? HTTPURLResponse)?.statusCode==200 && response.url==expected && body==healthBody(id)
+    }
+    static func failureReason(_ file:URL,vietnamese:Bool,timedOut:Bool=false)->String{
+        func local(_ vi:String,_ en:String)->String{vietnamese ? vi : en}
+        let lower=(try? Data(contentsOf:file)).flatMap{String(data:$0.suffix(64000),encoding:.utf8)}?.lowercased() ?? ""
+        if lower.contains("429") || lower.contains("rate limit"){return local("Cloudflare đang giới hạn yêu cầu. Thử lại sau hoặc chọn Nội bộ.","Cloudflare rate limit. Try again later or use Local.")}
+        if lower.contains("x509") || lower.contains("certificate verify failed"){return local("Lỗi xác minh chứng chỉ HTTPS. Kiểm tra ngày giờ và mạng.","HTTPS certificate verification failed. Check time and network.")}
+        if lower.contains("connection refused") || lower.contains("failed to dial") || lower.contains("i/o timeout"){return local("Không kết nối được Cloudflare. Kiểm tra mạng và cổng TCP/UDP 7844, hoặc chọn Nội bộ.","Cannot reach Cloudflare. Check network and TCP/UDP port 7844, or use Local.")}
+        if timedOut{return local("HTTPS chưa sẵn sàng sau 60 giây. Thử lại Internet hoặc chọn Nội bộ.","HTTPS not ready after 60 seconds. Retry Internet or use Local.")}
+        return local("Kết nối Cloudflare đã ngắt. Thử lại Internet hoặc chọn Nội bộ.","Cloudflare disconnected. Retry Internet or use Local.")
     }
     static func publicURL(_ log:String)->URL? {
         guard let range=log.range(of:#"https://[a-z0-9-]+\.trycloudflare\.com\b"#,options:.regularExpression),
@@ -246,7 +253,7 @@ private enum OCPQuickTunnel {
     static let watchdog = #"""
 set -eu
 parent="$1"; exe="$2"; origin="$3"
-"$exe" tunnel --no-autoupdate --protocol http2 --url "$origin" &
+"$exe" tunnel --no-autoupdate --protocol auto --url "$origin" &
 child=$!
 cleanup() { kill -TERM "$child" 2>/dev/null || true; for i in 1 2 3 4 5; do kill -0 "$child" 2>/dev/null || break; sleep .2; done; kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -503,7 +510,7 @@ private final class OCPPhoneSession:ObservableObject {
         scope=Set(chosen.map(\.id));snapshots.removeAll()
         for clip in chosen {capture(clip)}
         self.store=store
-        expires=Date().addingTimeInterval(allowDownload ? 360 : 120)
+        expires=Date().addingTimeInterval(allowDownload ? 480 : 180)
         generation=UUID()
         let current=generation
         do {
@@ -585,41 +592,46 @@ private final class OCPPhoneSession:ObservableObject {
                     try? handle.close()
                     DispatchQueue.main.async {
                         guard let self=self,self.generation==current,self.active else{return}
-                        let reason=OCPQuickTunnel.failureReason(log)
+                        let reason=OCPQuickTunnel.failureReason(log,vietnamese:self.store?.language=="vi")
                         self.stop();self.notice=reason
                     }
                 }
                 try process.run();self.tunnel=process;self.cloudStage = .connecting
-                let readyDeadline=Date().addingTimeInterval(25)
-                self.notice="Đang tạo đường dẫn HTTPS… (tối đa 25 giây)"
+                let readyDeadline=Date().addingTimeInterval(OCPQuickTunnel.readyTimeout)
+                self.notice=self.store?.local("Đang tạo đường dẫn HTTPS…","Creating HTTPS link…") ?? "Creating HTTPS link…"
+                var discoveredURL:URL?
                 while Date()<readyDeadline {
                     try Task.checkCancellation()
                     guard self.generation==current,self.active,process.isRunning else{return}
-                    if let data=try? Data(contentsOf:log,options:.mappedIfSafe),data.count<1_000_000,
-                       let text=String(data:data,encoding:.utf8),let publicURL=OCPQuickTunnel.publicURL(text) {
-                        self.notice="Đã có đường dẫn. Đang kiểm tra HTTPS…"
-                        var request=URLRequest(url:publicURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:3)
+                    if discoveredURL==nil,let data=try? Data(contentsOf:log,options:.mappedIfSafe),
+                       let text=String(data:data.suffix(1_000_000),encoding:.utf8){
+                        discoveredURL=OCPQuickTunnel.publicURL(text)
+                    }
+                    if let publicURL=discoveredURL {
+                        self.notice=self.store?.local("Đang xác minh kết nối HTTPS…","Verifying HTTPS connection…") ?? "Verifying HTTPS connection…"
+                        let probe=publicURL.appendingPathComponent("ocp-health").appendingPathComponent(current.uuidString)
+                        var request=URLRequest(url:probe,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:5)
                         request.httpMethod="GET"
                         if let (body,response)=try? await URLSession.shared.data(for:request),
-                           (response as? HTTPURLResponse)?.statusCode==200,
-                           response.url?.host==publicURL.host,body==Data(Self.page.utf8) {
-                            guard self.generation==current,self.active else{return}
+                           OCPQuickTunnel.isReady(body,response,expected:probe,id:current) {
+                            guard self.generation==current,self.active,process.isRunning else{return}
                             self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
                             self.scheduleExpiry(current)
                             self.cloudStage=nil;self.notice="";return
                         }
                     }
-                    try await Task.sleep(nanoseconds:500_000_000)
+                    try await Task.sleep(nanoseconds:1_000_000_000)
                 }
-                throw OCPQuickTunnel.error("Cloudflare chưa sẵn sàng sau 25 giây. Thử lại Internet hoặc chọn Nội bộ. / HTTPS tunnel not ready. "+OCPQuickTunnel.failureReason(log))
+                throw OCPQuickTunnel.error(OCPQuickTunnel.failureReason(log,vietnamese:self.store?.language=="vi",timedOut:true))
             } catch {
                 if self.generation==current {self.stop();self.notice=error.localizedDescription}
                 else {try? FileManager.default.removeItem(at:directory)}
             }
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+(allowDownload ? 350 : 75)){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+(allowDownload ? 420 : 120)){[weak self] in
             guard let self=self,self.generation==current,self.address.isEmpty,self.active else{return}
-            self.stop();self.notice="Internet không phản hồi. Thử lại hoặc chọn Nội bộ."
+            let reason=self.store?.local("Internet không phản hồi. Thử lại hoặc chọn Nội bộ.","Internet did not respond. Retry or use Local.") ?? "Internet did not respond. Retry or use Local."
+            self.stop();self.notice=reason
         }
     }
     func stop() {
@@ -681,6 +693,10 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func route(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ body:Data) {
         guard active,isUnexpired,let store=store else {reply(c,id,403,"text/plain",Data());return}
+        // Probe only this session's origin. No clipboard data, token, or approval state is exposed.
+        if effectiveMode == .internet && method=="GET" && path==OCPQuickTunnel.healthPath(generation){
+            reply(c,id,200,"text/plain",OCPQuickTunnel.healthBody(generation));return
+        }
         if method=="GET" && path=="/" {reply(c,id,200,"text/html; charset=utf-8",Data(Self.page.utf8));return}
         guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
         if effectiveMode == .internet && !approved {
@@ -806,6 +822,19 @@ private struct OCPPhoneButton:ButtonStyle {
             .background(primary ? accent : surface,in:RoundedRectangle(cornerRadius:10,style:.continuous))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.42)
     }
+}
+func ocpPhoneTunnelSelfTest()->Bool{
+    let id=UUID(),other=UUID()
+    guard let base=URL(string:"https://example.trycloudflare.com"),
+          let probe=URL(string:OCPQuickTunnel.healthPath(id),relativeTo:base)?.absoluteURL,
+          let ok=HTTPURLResponse(url:probe,statusCode:200,httpVersion:nil,headerFields:nil),
+          let unavailable=HTTPURLResponse(url:probe,statusCode:503,httpVersion:nil,headerFields:nil),
+          let wrong=HTTPURLResponse(url:base,statusCode:200,httpVersion:nil,headerFields:nil) else{return false}
+    return probe==base.appendingPathComponent("ocp-health").appendingPathComponent(id.uuidString)
+        && OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),ok,expected:probe,id:id)
+        && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(other),ok,expected:probe,id:id)
+        && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),unavailable,expected:probe,id:id)
+        && !OCPQuickTunnel.isReady(OCPQuickTunnel.healthBody(id),wrong,expected:probe,id:id)
 }
 func ocpPhoneSelectionSelfTest()->Bool{
     let ids=(0..<120).map{_ in UUID()}
@@ -998,7 +1027,7 @@ struct OCPPhoneManagerView: View {
                 Button{dismiss()}label:{Label(store.local("Ẩn","Hide"),systemImage:"minus").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
             if session.active{activePanel}else{modePicker;selectionPanel;consentPanel}
-            if !session.notice.isEmpty{Text(session.notice).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)}
+            if !session.notice.isEmpty{Text(session.notice).font(.caption).foregroundStyle(session.active ? Color.secondary : Color.orange).fixedSize(horizontal:false,vertical:true)}
         }.padding(16).frame(width:480).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
             .alert(store.local("Tải và cài Cloudflared?","Download and install Cloudflared?"),isPresented:$confirmCloudDownload){
                 Button(store.local("Tải và cài đặt","Download and install")){session.start(store,allowDownload:true)}

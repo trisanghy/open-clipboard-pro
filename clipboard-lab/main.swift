@@ -92,7 +92,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.35"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.36"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1759,6 +1759,11 @@ private let handler: EventHandlerUPP = { _, event, userData in
     let controller = Unmanaged<Controller>.fromOpaque(userData).takeUnretainedValue(); let number = id.id
     DispatchQueue.main.async { controller.handleKey(number) }; return noErr
 }
+// A utility panel can appear alongside another application's full-screen window.
+private final class OCPHistoryPanel:NSPanel {
+    override var canBecomeKey:Bool {true}
+    override var canBecomeMain:Bool {true}
+}
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store: Store = {
         let env = ProcessInfo.processInfo.environment
@@ -1826,6 +1831,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func hideHistoryWindow() {
         if settingsWindow != nil { closeSettings() }
         window.orderOut(nil)
+        updateFloatingLevel()
         scheduleHistoryViewRelease()
     }
     func windowDidMiniaturize(_ notification: Notification) {
@@ -1834,11 +1840,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) {
         if (notification.object as? NSWindow) === window { ensureHistoryView() }
     }
-    // Move the utility window to the active Space instead of activating its previous Space.
-    static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    // Join the current full-screen Space before activating OCP. Do not combine
+    // canJoinAllSpaces and moveToActiveSpace; restore the normal policy on resign.
+    static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     static func historyLevel(floating:Bool)->NSWindow.Level {floating ? .floating : .normal}
     static func historySpaceBehavior(floating:Bool)->NSWindow.CollectionBehavior {
-        floating ? clipboardSpaceBehavior : [.moveToActiveSpace]
+        floating ? clipboardSpaceBehavior : [.moveToActiveSpace,.fullScreenAuxiliary]
     }
     static func hasUsableScreenArea(_ frame: NSRect, screens: [NSRect]) -> Bool {
         screens.contains { screen in
@@ -1847,19 +1854,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func revealOnActiveSpace(_ panel: NSWindow, moveToActiveSpace: Bool = true) {
-        let behavior = panel === window ? Self.historySpaceBehavior(floating:store.floating) : Self.clipboardSpaceBehavior
-        if moveToActiveSpace && panel.collectionBehavior != behavior {
-            panel.collectionBehavior = behavior
-        }
+        let history=panel === window
         if moveToActiveSpace && panel.isVisible && !panel.isOnActiveSpace { panel.orderOut(nil) }
+        if moveToActiveSpace { panel.collectionBehavior=Self.clipboardSpaceBehavior }
         if panel.isMiniaturized { panel.deminiaturize(nil) }
         if !Self.hasUsableScreenArea(panel.frame, screens: NSScreen.screens.map(\.visibleFrame)) {
             panel.center()
         }
         panel.ignoresMouseEvents = false
-        if panel === window { updateFloatingLevel() }
+        if history {
+            // Temporary foreground level for full screen even when Always on Top is off.
+            // applicationDidResignActive / hideHistoryWindow restore the saved preference.
+            panel.level = .floating
+            panel.attachedSheet?.level = .floating
+            panel.orderFrontRegardless()
+        }
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        if panel.level != .normal { panel.orderFrontRegardless() }
+        if !history && panel.level != .normal { panel.orderFrontRegardless() }
         panel.makeKeyAndOrderFront(nil)
         // Do not order an attached sheet as an independent window.
         panel.attachedSheet?.makeKey()
@@ -1968,7 +1979,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         let hidden = Self.startsHidden(arguments: ProcessInfo.processInfo.arguments, loginEvent: loginEvent, hasLaunchEvent: event != nil, loginEnabled: SMAppService.mainApp.status == .enabled)
         NSApp.setActivationPolicy(ProcessInfo.processInfo.arguments.contains("--temporary") ? .regular : .accessory); store.controller = self
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let historyPanel=OCPHistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        historyPanel.hidesOnDeactivate=false
+        window=historyPanel
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.isMovableByWindowBackground = true
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
         updateFloatingLevel()
@@ -3901,11 +3914,12 @@ func runStorageSelfTest() throws {
     let phoneRich=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("rich".utf8),NSPasteboard.PasteboardType.rtf.rawValue:Data("{\\rtf1 rich}".utf8)])],app:"Test",bundle:"")
     let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
     try verify(ocpPhoneSelectionSelfTest(),"phone selection cap 100, filtered scope and retained selections")
+    try verify(ocpPhoneTunnelSelfTest(),"phone HTTPS probe validates session, status and URL")
     try verify(OCPPhoneTransfer.eligible(phoneRich) && OCPPhoneTransfer.eligible(phoneCustom) && OCPPhoneTransfer.editable(phonePlain) && !OCPPhoneTransfer.editable(phoneRich),"phone multi-format scope and safe editing")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:10).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom,budget:1).omitted==1,"phone session limit")
     try verify(Controller.historyLevel(floating:false) == .normal && Controller.historyLevel(floating:true) == .floating,"history floating level")
-    try verify(!Controller.historySpaceBehavior(floating:false).contains(.fullScreenAuxiliary) && Controller.historySpaceBehavior(floating:true).contains(.fullScreenAuxiliary),"history normal window space policy")
+    try verify(Controller.historySpaceBehavior(floating:false).contains(.fullScreenAuxiliary) && Controller.historySpaceBehavior(floating:false).contains(.moveToActiveSpace) && Controller.historySpaceBehavior(floating:true).contains(.fullScreenAuxiliary),"history fullscreen support regardless of floating preference")
     let phoneFile=root.appendingPathComponent("fixture.bin")
     try Data([1,2,3]).write(to:phoneFile)
     let phoneFileClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(phoneFile.absoluteString.utf8)])],app:"Test",bundle:"")
@@ -4042,7 +4056,7 @@ func runStorageSelfTest() throws {
     try verify(!Controller.startsHidden(arguments: [], loginEvent: false, hasLaunchEvent: false, loginEnabled: false), "ordinary launch shows window")
     try verify(!Controller.startsHidden(arguments: ["--temporary"], loginEvent: false, hasLaunchEvent: false, loginEnabled: true), "temporary launch shows window")
     try verify(Controller.startsHidden(arguments: ["--start-hidden"], loginEvent: false, hasLaunchEvent: false, loginEnabled: false), "explicit background launch")
-    try verify(Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace) && !Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces), "clipboard follows active Space")
+    try verify(Controller.clipboardSpaceBehavior.contains(.canJoinAllSpaces) && Controller.clipboardSpaceBehavior.contains(.fullScreenAuxiliary) && !Controller.clipboardSpaceBehavior.contains(.moveToActiveSpace), "clipboard presentation joins active fullscreen Space")
     try verify(OCPAdaptiveToolbar.columns(396) == 4 && OCPAdaptiveToolbar.columns(777) == 4 && OCPAdaptiveToolbar.columns(778) == 8 && OCPAdaptiveToolbar.columns(800) == 8, "adaptive toolbar column breakpoints")
     try verify(OCPAdaptiveToolbar.cellWidth(396) == 94 && OCPAdaptiveToolbar.cellWidth(496) == 112 && OCPAdaptiveToolbar.height(396) == 86 && OCPAdaptiveToolbar.height(778) == 40, "adaptive toolbar equal widths and row heights")
     try verify(ClipboardSound.themes.count == 50, "50 sound themes")
