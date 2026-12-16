@@ -81,6 +81,8 @@ jobs:
               f.write(script);f.flush()
               subprocess.run(['node','--check',f.name],check=True)
           PY
+      - name: Test phone upload chunk retry and byte integrity
+        run: node tools/ci/test-phone-upload.cjs
       - name: Prepare pinned Cloudflared archives (source first)
         id: cloud_vendor
         working-directory: clipboard-lab
@@ -281,3 +283,4 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'build: retain verified OCP resources [skip ci]'
           git push origin HEAD:refs/heads/main
+

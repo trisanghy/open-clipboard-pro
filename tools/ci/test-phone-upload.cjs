@@ -1,0 +1,24 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert'),crypto=require('crypto');
+const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
+const page=source.split('static let page = #"""')[1].split('"""#')[0];
+const script=page.split('<script>')[1].split('</script>')[0];
+new vm.Script(script);
+assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
+const uploadScript=script.slice(script.indexOf('function uploadChunk('),script.indexOf('setInterval(()=>{if(ended'));
+const content=crypto.randomBytes(3*1024*1024+123); let received=Buffer.alloc(0), pending=null, dropped=false, calls=0, messages=[];
+const nodes={files:{files:[],value:''},cancelupload:{}};
+class FakeXHR {
+ constructor(){this.upload={};this.status=0}
+ open(method,path){this.path=path} setRequestHeader(){}
+ send(buffer){calls++;const offset=Number(this.path.split('/').pop()), data=Buffer.from(buffer); assert(data.length<=256*1024); this.upload.onprogress?.({loaded:data.length});
+  if(offset===received.length){pending={offset,data};received=Buffer.concat([received,data])}else assert(pending && offset===pending.offset && pending.data.equals(data));
+  if(!dropped && offset===256*1024){dropped=true;return queueMicrotask(()=>this.onerror())}
+  this.status=200;this.responseText=String(received.length);queueMicrotask(()=>this.onload());
+ }
+ abort(){this.onabort()}
+}
+const fakeFile={name:'ảnh thử.jpeg',size:content.length,slice:(a,b)=>({arrayBuffer:async()=>Uint8Array.from(content.subarray(a,b)).buffer})};
+nodes.files.files=[fakeFile];
+const ctx={console,XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
+vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
+(async()=>{await nodes.files.onchange();assert(received.equals(content));assert(dropped);assert(calls>12);assert(messages.some(x=>x.includes('Đang thử lại')));assert(!ctx.uploading);console.log('PASS: JS syntax, mobile zoom configuration, >3 MB upload, lost response and retry; bytes match')})().catch(e=>{console.error(e);process.exitCode=1});
