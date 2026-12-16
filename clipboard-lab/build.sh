@@ -16,11 +16,16 @@ echo "macOS SDK: $sdk"
 app="$work/Open Clipboard Pro.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/AppIcon.iconset"
 cp Info.plist "$app/Contents/Info.plist"
+icon_key="$(shasum -a 256 AppIcon.png | awk '{print $1}')"
+if [[ -s AppIcon.icns && "$(cat AppIcon.icns.source-sha256 2>/dev/null || true)" == "$icon_key" ]]; then
+  cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+else
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}.png" >/dev/null
   sips -z "$((n*2))" "$((n*2))" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
+fi
 echo "Building Open Clipboard Pro for $arch..."
 xcrun --sdk macosx clang++ -std=c++17 -O2 -isysroot "$sdk" -target "$target" -c lan/lan.cpp -o "$work/lan.o"
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement

@@ -89,6 +89,14 @@ jobs:
               f.write(script);f.flush()
               subprocess.run(['node','--check',f.name],check=True)
           PY
+      - name: Identify native bridge toolchain
+        id: toolchain
+        run: |
+          echo "key=$({ xcrun clang++ --version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: clipboard-lab/.ci-bridge
+          key: ocp-bridge-${{ steps.toolchain.outputs.key }}-${{ hashFiles('clipboard-lab/lan/**', '.github/workflows/clipboard-lab.yml') }}
       - name: Compile Universal app and sign ad hoc
         working-directory: clipboard-lab
         shell: bash
@@ -99,13 +107,25 @@ jobs:
           cp Info.plist "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :OpenClipboardCommit ${GITHUB_SHA:0:7}" "$app/Contents/Info.plist"
+          icon_key="$(shasum -a 256 AppIcon.png | awk '{print $1}')"
+          if [[ -s AppIcon.icns && "$(cat AppIcon.icns.source-sha256 2>/dev/null || true)" == "$icon_key" ]]; then
+            cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+          else
           for n in 16 32 128 256 512; do
             sips -z "$n" "$n" AppIcon.png --out "../dist/icon.iconset/icon_${n}x${n}.png" >/dev/null
             sips -z "$((n*2))" "$((n*2))" AppIcon.png --out "../dist/icon.iconset/icon_${n}x${n}@2x.png" >/dev/null
           done
           iconutil -c icns ../dist/icon.iconset -o "$app/Contents/Resources/AppIcon.icns"
+          cp "$app/Contents/Resources/AppIcon.icns" AppIcon.icns
+          printf '%s\n' "$icon_key" > AppIcon.icns.source-sha256
+          fi
           for arch in arm64 x86_64; do
-            xcrun clang++ -std=c++17 -O2 -target "$arch-apple-macos13.0" -c lan/lan.cpp -o "../dist/lan-$arch.o"
+            mkdir -p .ci-bridge
+            obj=".ci-bridge/lan-$arch.o"
+            if ! lipo "$obj" -verify_arch "$arch" 2>/dev/null; then
+              xcrun clang++ -std=c++17 -O2 -target "$arch-apple-macos13.0" -c lan/lan.cpp -o "$obj"
+            fi
+            cp "$obj" "../dist/lan-$arch.o"
             xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -import-objc-header lan/lan.h "../dist/lan-$arch.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "../dist/clipboard-$arch" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
           done
           lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
@@ -143,26 +163,6 @@ jobs:
                   time.sleep(.5)
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
-          cat > /tmp/ocp-window.swift <<'SWIFT'
-          import Foundation
-          import CoreGraphics
-          let pid = Int(CommandLine.arguments[1])!
-          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
-          for w in windows {
-            if (w[kCGWindowOwnerPID as String] as? Int) == pid,
-               let b = w[kCGWindowBounds as String] as? [String:Any],
-               (b["Width"] as? Double ?? 0) >= 300,
-               (b["Height"] as? Double ?? 0) >= 300,
-               let number = w[kCGWindowNumber as String] as? Int { print(number); break }
-          }
-          SWIFT
-          wid=$(swift /tmp/ocp-window.swift "$pid" || true)
-          if [[ "$wid" =~ ^[0-9]+$ ]] && screencapture -x -l "$wid" dist/screenshot.png && test -s dist/screenshot.png; then
-            echo 'Real window capture; visual review required.'
-          else
-            rm -f dist/screenshot.png
-            echo '::warning::No actual macOS window screenshot available.'
-          fi
           echo "Native app survived launch for 10 seconds."
       - name: Build and verify disk image
         shell: bash
@@ -176,12 +176,12 @@ jobs:
         if: always()
         with:
           name: clipboard-lab-macos
+          compression-level: 0
           path: |
             dist/OpenClipboardPro-universal.dmg
             dist/OpenClipboardPro-universal.dmg.sha256
             dist/launch.log
             dist/self-test.log
-            dist/screenshot.png
       - name: Publish tested DMG to preview branch before release
         shell: bash
         run: |
@@ -201,7 +201,6 @@ jobs:
           mkdir -p "$tmp/macos"
           cp dist/OpenClipboardPro-universal.dmg "$tmp/macos/"
           cp dist/OpenClipboardPro-universal.dmg.sha256 "$tmp/macos/"
-          if [[ -s dist/screenshot.png ]]; then cp dist/screenshot.png "$tmp/macos/screenshot.png"; else rm -f "$tmp/macos/screenshot.png"; fi
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'dist/stage/Open Clipboard Pro.app/Contents/Info.plist')"
           digest="$(awk '{print $1}' dist/OpenClipboardPro-universal.dmg.sha256)"
           python3 - "$tmp/macos/latest.json" "$version" "$digest" <<'PY'
@@ -215,3 +214,16 @@ jobs:
           git -C "$tmp" add macos
           git -C "$tmp" commit -m "Clipboard macOS preview $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
           git -C "$tmp" push origin "HEAD:refs/heads/$branch"
+      - name: Retain generated icon in source for future builds
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256
+          git diff --cached --quiet && exit 0
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'build: retain generated OCP icon [skip ci]'
+          git push origin HEAD:refs/heads/main
