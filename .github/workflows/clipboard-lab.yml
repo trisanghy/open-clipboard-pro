@@ -27,6 +27,7 @@ jobs:
           set -euo pipefail
           bash -n clipboard-lab/build.sh
           bash -n clipboard-lab/build-lan.sh
+          bash -n clipboard-lab/build-swift.sh
           bash -n install/macos.sh
           python3 - <<'PY'
           from pathlib import Path
@@ -44,41 +45,29 @@ jobs:
               return s.split('# Match only the executable inside this installation, owned by the current user.',1)[1].split('\n  return 1\n}',1)[0]
           assert stop(helper)==stop(Path('clipboard-lab/build.sh').read_text())==stop(Path('install/macos.sh').read_text())
           PY
-      - name: Test force-stop scope on real processes
+      - name: Test updater force-stop only when its verified fingerprint changes
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import tempfile, subprocess
-          source=Path('install/macos.sh').read_text()
-          block=source.split('# Match only the executable inside this installation, owned by the current user.',1)[1].split('\n  return 1\n}',1)[0]+'\n  return 1\n}\n'
-          with tempfile.TemporaryDirectory() as d:
-              root=Path(d)
-              targets=[root/'Installed App.app', root/'Other App.app']
-              source=root/'fixture.c'
-              source.write_text('#include <signal.h>\n#include <unistd.h>\nint main(){signal(SIGTERM,SIG_IGN);for(;;)pause();}\n')
-              procs=[]
-              try:
-                  for target in targets:
-                      exe=target/'Contents/MacOS/OpenClipboardPro'
-                      exe.parent.mkdir(parents=True)
-                      subprocess.run(['cc',str(source),'-o',str(exe)],check=True)
-                      procs.append(subprocess.Popen([str(exe)]))
-                  import time
-                  time.sleep(.3)
-                  script=root/'stop.sh'
-                  script.write_text('set -euo pipefail\n'+block+'\nocp_stop_for_update "$1" "$2"\n')
-                  subprocess.run(['/bin/bash',str(script),str(targets[0]),str(procs[0].pid)],check=True,timeout=30)
-                  procs[0].wait(timeout=3)
-                  assert procs[0].returncode == -9
-                  assert procs[1].poll() is None
-                  print('PASS: only matching installed process force-stopped')
-              finally:
-                  for proc in procs:
-                      if proc.poll() is None: proc.kill()
-                      proc.wait()
+          key="$(python3 - <<'PY'
+          import hashlib,pathlib,platform,subprocess
+          source=pathlib.Path('install/macos.sh').read_text()
+          block=source.split('# Match only the executable inside this installation, owned by the current user.',1)[1].split('\n  return 1\n}',1)[0]
+          h=hashlib.sha256()
+          for value in (block,platform.machine(),platform.mac_ver()[0].split('.')[0],subprocess.check_output(['xcrun','clang','--version']).decode()):
+              h.update(value.encode());h.update(b'\0')
+          h.update(pathlib.Path('tools/ci/test-macos-updater-stop.py').read_bytes())
+          print(h.hexdigest())
           PY
+          )"
+          marker=clipboard-lab/build-reuse/updater-stop.sha256
+          if [[ "$(cat "$marker" 2>/dev/null || true)" == "$key" ]]; then
+            echo "SOURCE HIT: verified updater force-stop test"
+          else
+            python3 tools/ci/test-macos-updater-stop.py
+            mkdir -p "$(dirname "$marker")"
+            printf '%s\n' "$key" > "$marker"
+          fi
       - name: Check phone web script syntax
         shell: bash
         run: |
@@ -95,6 +84,20 @@ jobs:
         id: cloud_vendor
         working-directory: clipboard-lab
         run: bash prepare-cloudflared.sh
+      - name: Identify Swift toolchain for incremental cache
+        id: swift_toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$({ xcrun swiftc --version; xcrun --sdk macosx --show-sdk-path; xcrun --sdk macosx --show-sdk-build-version; shasum -a 256 clipboard-lab/build-swift.sh clipboard-lab/lan/lan.h; } | shasum -a 256 | awk '{print $1}')"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: swift_cache
+        with:
+          path: clipboard-lab/.swift-build-cache
+          key: ocp-swift-${{ runner.arch }}-${{ steps.swift_toolchain.outputs.key }}-${{ hashFiles('clipboard-lab/main.swift','clipboard-lab/PhoneManager.swift','clipboard-lab/lan/lan.cpp') }}
+          restore-keys: |
+            ocp-swift-${{ runner.arch }}-${{ steps.swift_toolchain.outputs.key }}-
       - name: Compile Universal app and sign ad hoc
         working-directory: clipboard-lab
         shell: bash
@@ -117,10 +120,29 @@ jobs:
           cp "$app/Contents/Resources/AppIcon.icns" AppIcon.icns
           printf '%s\n' "$icon_key" > AppIcon.icns.source-sha256
           fi
-          for arch in arm64 x86_64; do
-            OCP_STAGE_REUSE=1 bash build-lan.sh "$arch" "../dist/lan-$arch.o"
-            xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -import-objc-header lan/lan.h "../dist/lan-$arch.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "../dist/clipboard-$arch" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
-          done
+          export OCP_STAGE_REUSE=1 OCP_SWIFT_WORK="$PWD/.swift-build-cache"
+          cpu="$(sysctl -n hw.logicalcpu)"
+          export OCP_SWIFT_JOBS=2
+          echo "Runner logical CPUs: $cpu; concurrent ARM64 and Intel compile"
+          build_arch() {
+            local arch="$1" start
+            start="$(date +%s)"
+            bash build-lan.sh "$arch" "../dist/lan-$arch.o"
+            bash build-swift.sh "$arch" "../dist/lan-$arch.o" "../dist/clipboard-$arch"
+            echo "Swift+LAN $arch elapsed: $(($(date +%s)-start)) seconds"
+          }
+          if ((cpu >= 2)); then
+            (set -e; build_arch arm64) >../dist/swift-arm64.log 2>&1 & arm=$!
+            (set -e; build_arch x86_64) >../dist/swift-x86_64.log 2>&1 & intel=$!
+            status=0
+            wait "$arm" || status=1
+            wait "$intel" || status=1
+            cat ../dist/swift-arm64.log ../dist/swift-x86_64.log
+            ((status==0))
+          else
+            build_arch arm64
+            build_arch x86_64
+          fi
           lipo -create ../dist/clipboard-arm64 ../dist/clipboard-x86_64 -output "$app/Contents/MacOS/OpenClipboardPro"
           lipo "$app/Contents/MacOS/OpenClipboardPro" -verify_arch arm64 x86_64
           mkdir -p "$app/Contents/Resources/cloudflared"
@@ -185,7 +207,7 @@ jobs:
           rmdir "$tmp"
           trap 'git worktree remove --force "$tmp" 2>/dev/null || true' EXIT
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            git fetch origin "refs/heads/$branch"
+            git fetch --depth=1 --no-tags origin "refs/heads/$branch"
             git worktree add --detach "$tmp" FETCH_HEAD
           else
             git worktree add --detach "$tmp" HEAD
@@ -216,12 +238,19 @@ jobs:
             dist/launch.log
             dist/self-test.log
           if-no-files-found: ignore
-      - name: Retain generated icon and exact native bridge in source
+      - name: Save incremental Swift cache after DMG publication
+        if: success() && steps.swift_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: clipboard-lab/.swift-build-cache
+          key: ${{ steps.swift_cache.outputs.cache-primary-key }}
+      - name: Retain generated icons, native bridge, exact Swift executables and verified updater test in source
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256 clipboard-lab/build-reuse/lan clipboard-lab/vendor/cloudflared/2026.12.0
+          git add -f clipboard-lab/AppIcon.icns clipboard-lab/AppIcon.icns.source-sha256 clipboard-lab/build-reuse/lan clipboard-lab/build-reuse/swift clipboard-lab/build-reuse/updater-stop.sha256 clipboard-lab/vendor/cloudflared/2026.12.0
           git diff --cached --quiet && exit 0
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || exit 0

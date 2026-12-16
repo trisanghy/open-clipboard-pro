@@ -33,7 +33,7 @@ if [[ -d vendor/cloudflared/2026.12.0 ]] && (cd vendor/cloudflared/2026.12.0 && 
 fi
 echo "Building Open Clipboard Pro for $arch..."
 bash build-lan.sh "$arch" "$work/lan.o"
-xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$target" -import-objc-header lan/lan.h "$work/lan.o" -Xlinker -lc++ main.swift PhoneManager.swift -o "$app/Contents/MacOS/OpenClipboardPro" -framework AppKit -framework SwiftUI -framework Carbon -framework ApplicationServices -framework ServiceManagement
+bash build-swift.sh "$arch" "$work/lan.o" "$app/Contents/MacOS/OpenClipboardPro"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 # Preserve the location of an existing installation.
