@@ -29,15 +29,14 @@ git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 # Build a Git tree from exact bytes, without checking out binary history.
 export GIT_INDEX_FILE="$tmp/index"
 publish() {
-  local branch="$1" manifest="$2" rel="$3" parent="" tree commit prev attempt
+  local branch="$1" manifest="$2" rel="$3" parent="" tree commit object
   shift 3
-  for attempt in 1 2 3; do
     rm -f "$GIT_INDEX_FILE"
     parent=""
     if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-      git fetch --depth=1 --no-tags origin "refs/heads/$branch" >&2
-      parent="$(git rev-parse FETCH_HEAD)"
-      git read-tree "$parent"
+      git fetch --depth=1 --no-tags origin "refs/heads/$branch" >&2 || return 1
+      parent="$(git rev-parse FETCH_HEAD)" || return 1
+      git read-tree "$parent" || return 1
       if git show "$parent:$rel" > "$tmp/previous.json" 2>/dev/null; then
         if ! python3 - "$tmp/previous.json" "$manifest" <<'PY'
 import json,sys
@@ -48,20 +47,21 @@ PY
         then echo "Newer ARM64 update already exists" >&2; return 1; fi
       fi
     else
-      git read-tree --empty
+      git read-tree --empty || return 1
     fi
     while (( $# )); do
-      git update-index --add --cacheinfo "100644,$(git hash-object -w "$1"),$2"
+      object="$(git hash-object -w "$1")" || return 1
+      git update-index --add --cacheinfo "100644,$object,$2" || return 1
       shift 2
     done
-    git update-index --add --cacheinfo "100644,$(git hash-object -w "$manifest"),$rel"
-    tree="$(git write-tree)"
-    if [[ -n "$parent" ]]; then commit="$(printf '%s\n' "Verified ARM64 $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | git commit-tree "$tree" -p "$parent")"
-    else commit="$(printf '%s\n' "Verified ARM64 $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | git commit-tree "$tree")"; fi
+    object="$(git hash-object -w "$manifest")" || return 1
+    git update-index --add --cacheinfo "100644,$object,$rel" || return 1
+    tree="$(git write-tree)" || return 1
+    if [[ -n "$parent" ]]; then commit="$(printf '%s\n' "Verified ARM64 $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | git commit-tree "$tree" -p "$parent")" || return 1
+    else commit="$(printf '%s\n' "Verified ARM64 $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | git commit-tree "$tree")" || return 1; fi
     git push origin "$commit:refs/heads/$branch" >&2 || return 1
-    test "$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')" = "$commit"
+    test "$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')" = "$commit" || return 1
     printf '%s\n' "$commit"; return 0
-  done
 }
 revision="$(publish preview-arm64 "$tmp/latest.json" macos-arm64/latest.json "$dmg" macos-arm64/OpenClipboardPro-arm64.dmg "$dmg.sha256" macos-arm64/OpenClipboardPro-arm64.dmg.sha256)"
 python3 - "$tmp/latest.json" "$tmp/pointer.json" "$revision" <<'PY'

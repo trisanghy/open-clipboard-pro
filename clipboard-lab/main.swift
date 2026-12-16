@@ -3184,7 +3184,7 @@ enum OCPUpdater {
     static func arm64Choice(_ p:Preview,revision:String)->OCPUpdateChoice? {
         #if arch(arm64)
         guard p.architecture=="arm64",validHash(revision,40),validHash(p.source_sha,40),validHash(p.sha256),
-              p.build>0,p.version.range(of:"^[0-9]+\\\\.[0-9]+\\\\.[0-9]+$",options:.regularExpression) != nil,
+              p.build>0,p.version.range(of:"^[0-9]+\\.[0-9]+\\.[0-9]+$",options:.regularExpression) != nil,
               let url=URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos-arm64/OpenClipboardPro-arm64.dmg") else{return nil}
         return OCPUpdateChoice(id:revision,label:"v\(p.version) • ARM64 • build \(p.build)",version:p.version,build:String(p.build),commit:String(p.source_sha.prefix(7)),digest:p.sha256,url:url)
         #else
@@ -4327,6 +4327,14 @@ func runStorageSelfTest() throws {
     let pinned=OCPUpdater.previewChoice(updatePreview,revision:String(repeating:"c",count:40))
     try verify(pinned?.build=="60" && pinned?.url.absoluteString.contains(String(repeating:"c",count:40))==true, "updater immutable preview selection")
     try verify(OCPUpdater.previewChoice(updatePreview,revision:"preview-builds")==nil, "updater refuses mutable preview reference")
+    var armPreview=updatePreview
+    armPreview.architecture="arm64"
+    #if arch(arm64)
+    try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))?.url.lastPathComponent=="OpenClipboardPro-arm64.dmg","ARM64 update selects native DMG")
+    #else
+    try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))==nil,"Intel rejects ARM64 update")
+    #endif
+    try verify(OCPUpdater.arm64Choice(updatePreview,revision:String(repeating:"c",count:40))==nil,"ARM64 channel rejects missing architecture")
     let screen=NSRect(x:0,y:0,width:1440,height:900)
     try verify(Controller.hasUsableScreenArea(NSRect(x:50,y:50,width:560,height:460),screens:[screen]), "visible utility window")
     try verify(!Controller.hasUsableScreenArea(NSRect(x:2000,y:50,width:560,height:460),screens:[screen]), "recover offscreen utility window")

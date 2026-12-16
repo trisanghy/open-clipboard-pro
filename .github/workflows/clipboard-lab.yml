@@ -135,10 +135,7 @@ jobs:
           resource="$app/Contents/Resources/cloudflared/2026.12.0"
           mkdir -p "$resource"
           cp vendor/cloudflared/2026.12.0/{cloudflared-darwin-arm64.tgz,LICENSE,SOURCE.txt} "$resource/"
-          grep 'cloudflared-darwin-arm64.tgz
-          codesign --force --sign - "$app"
-          codesign --verify --deep --strict "$app"
- vendor/cloudflared/2026.12.0/SHA256SUMS.txt > "$resource/SHA256SUMS.txt"
+          grep 'cloudflared-darwin-arm64.tgz$' vendor/cloudflared/2026.12.0/SHA256SUMS.txt > "$resource/SHA256SUMS.txt"
           codesign --force --sign - "$app"
           codesign --verify --deep --strict "$app"
       - name: Create and verify lightweight ARM64 DMG
