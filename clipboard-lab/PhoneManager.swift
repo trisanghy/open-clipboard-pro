@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Network
 import CoreImage
+import CryptoKit
 import Security
 import Darwin
 import Combine
@@ -82,17 +83,116 @@ struct OCPPrivacySettings: View {
     }
 }
 
-// Explicit, short-lived, local-only HTTP session. No history is exposed by
-// default; only user-selected plain text and newly added text are in scope.
-// HTTP on LAN is not encrypted: the UI requires explicit trusted-network consent.
+// No history is exposed by default. Only explicit selections and new text
+// are in scope. LAN HTTP needs trusted-network consent; the Internet mode
+// uses a temporary HTTPS tunnel, a random bearer and explicit Mac approval.
+private enum OCPPhoneMode: String, CaseIterable, Identifiable {
+    case auto, local, internet
+    var id:String { rawValue }
+    static func resolve(_ mode:Self,localIP:String?)->Self {
+        if mode != .auto {return mode}
+        return localIP == nil ? .internet : .local
+    }
+}
+private enum OCPQuickTunnel {
+    static let version="2026.12.0"
+    #if arch(arm64)
+    static let architecture="arm64"
+    static let digest="95b34a85e06aa1d11e3b62fc305fa41078f33db0774f9c6ef5a298f52b1ba9dc"
+    #else
+    static let architecture="amd64"
+    static let digest="0a36e20797f48bf8db09baa95a99a5f1293ebdc027b46ad9bc82b3166e0d791b"
+    #endif
+    static func error(_ text:String)->NSError {
+        NSError(domain:"OCPQuickTunnel",code:1,userInfo:[NSLocalizedDescriptionKey:text])
+    }
+    static func prepare(_ directory:URL) async throws -> URL {
+        let fm=FileManager.default
+        let cache=fm.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("Open Clipboard Pro/Tunnel",isDirectory:true)
+        try fm.createDirectory(at:cache,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let name="cloudflared-darwin-\(architecture).tgz"
+        let archive=cache.appendingPathComponent("\(version)-\(name)")
+        func valid(_ url:URL)->Bool {
+            guard let values=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+                  values.isRegularFile==true,values.isSymbolicLink != true,
+                  let size=values.fileSize,size>0,size<80_000_000,
+                  let data=try? Data(contentsOf:url,options:.mappedIfSafe) else{return false}
+            return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()==digest
+        }
+        // Copy the verified archive into a private session directory, then
+        // verify that copy again before extracting the executable.
+        if !valid(archive) {
+            let remote=URL(string:"https://github.com/cloudflare/cloudflared/releases/download/\(version)/\(name)")!
+            var request=URLRequest(url:remote,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:45)
+            request.setValue("application/octet-stream",forHTTPHeaderField:"Accept")
+            let (temp,response)=try await URLSession.shared.download(for:request)
+            defer{try? fm.removeItem(at:temp)}
+            try Task.checkCancellation()
+            guard (response as? HTTPURLResponse)?.statusCode==200,valid(temp) else {throw error("Cloudflared download/checksum failed.")}
+            let data=try Data(contentsOf:temp)
+            try data.write(to:archive,options:.atomic)
+        }
+        try Task.checkCancellation()
+        let copy=directory.appendingPathComponent("verified.tgz")
+        try fm.copyItem(at:archive,to:copy)
+        guard valid(copy) else {throw error("Cloudflared SHA-256 verification failed.")}
+        let executable=directory.appendingPathComponent("cloudflared")
+        guard fm.createFile(atPath:executable.path,contents:nil,attributes:[.posixPermissions:0o700]) else {throw error("Cannot stage Cloudflared.")}
+        let output=try FileHandle(forWritingTo:executable)
+        defer{try? output.close();try? fm.removeItem(at:copy)}
+        let extract=Process()
+        extract.executableURL=URL(fileURLWithPath:"/usr/bin/tar")
+        extract.arguments=["-xOf",copy.path,"cloudflared"]
+        extract.standardOutput=output;extract.standardError=FileHandle.nullDevice
+        try extract.run();extract.waitUntilExit()
+        try output.synchronize()
+        guard extract.terminationStatus==0,
+              (try executable.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)>100000 else {throw error("Cannot extract verified Cloudflared.")}
+        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:executable.path)
+        try Task.checkCancellation()
+        return executable
+    }
+    static func publicURL(_ log:String)->URL? {
+        guard let range=log.range(of:#"https://[a-z0-9-]+\.trycloudflare\.com\b"#,options:.regularExpression),
+              let url=URL(string:String(log[range])),url.scheme=="https",
+              let host=url.host,host.hasSuffix(".trycloudflare.com"),url.user==nil,url.password==nil,url.port==nil else{return nil}
+        return url
+    }
+    // A bounded child, never a background service. If the app is force-quit,
+    // the watchdog closes this child when its parent disappears.
+    static let watchdog = #"""
+set -eu
+parent="$1"; exe="$2"; origin="$3"
+"$exe" tunnel --no-autoupdate --url "$origin" &
+child=$!
+cleanup() { kill -TERM "$child" 2>/dev/null || true; for i in 1 2 3 4 5; do kill -0 "$child" 2>/dev/null || break; sleep .2; done; kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; }
+trap cleanup EXIT
+trap 'exit 0' TERM INT HUP
+while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null && (( SECONDS < 300 )); do sleep 1; done
+"""#
+}
+
 private final class OCPPhoneSession:ObservableObject {
     @Published var selected=Set<UUID>()
     @Published var search=""
     @Published var consent=false
+    private var consentMode:OCPPhoneMode?
+    func setConsent(_ value:Bool) {consent=value;consentMode=value ? suggestedMode : nil}
+    @Published var mode:OCPPhoneMode = .auto
+    @Published private(set) var effectiveMode:OCPPhoneMode = .local
+    @Published private(set) var awaitingApproval=false
+    @Published private(set) var approved=false
+    @Published private(set) var connected=false
+    @Published private(set) var networkAvailable=false
     @Published private(set) var address=""
     @Published private(set) var active=false
     @Published private(set) var notice=""
     private var listener:NWListener?
+    private var tunnel:Process?
+    private var tunnelDirectory:URL?
+    private var tunnelTask:Task<Void,Never>?
+    private var monitor:NWPathMonitor?
+    private var terminateObserver:Any?
     private var connections:[UUID:NWConnection]=[:]
     private var scope=Set<UUID>()
     private var token=""
@@ -139,13 +239,43 @@ private final class OCPPhoneSession:ObservableObject {
         }
         return choices.sorted{$0.0<$1.0}.first?.1
     }
+    var suggestedMode:OCPPhoneMode { OCPPhoneMode.resolve(mode,localIP:Self.privateIP()) }
+    func observeNetwork() {
+        guard monitor==nil else{return}
+        let pathMonitor=NWPathMonitor()
+        pathMonitor.pathUpdateHandler={ [weak self] path in
+            DispatchQueue.main.async {self?.networkAvailable = path.status == .satisfied}
+        }
+        monitor=pathMonitor;pathMonitor.start(queue:DispatchQueue(label:"OCPPhoneNetwork"))
+        terminateObserver=NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main){[weak self] _ in self?.stop()}
+    }
+    func finish() {
+        stop();monitor?.cancel();monitor=nil
+        if let observer=terminateObserver {NotificationCenter.default.removeObserver(observer)}
+        terminateObserver=nil
+    }
+    func chooseMode(_ value:OCPPhoneMode) {
+        if active {stop()}
+        mode=value;setConsent(false);notice=""
+    }
+    func approvePhone() {
+        guard active,effectiveMode == .internet,awaitingApproval,Date()<expires else{return}
+        approved=true;awaitingApproval=false
+    }
     func choose(_ id:UUID,_ value:Bool) {
         if value && selected.count<maxItems { selected.insert(id) }
         if !value { selected.remove(id) }
     }
     func start(_ store:Store) {
         guard consent,!active,store.canManagePhoneClips else { return }
-        guard let ip=Self.privateIP() else { notice="Không tìm thấy IP mạng Wi-Fi/LAN riêng. / No private LAN address.";return }
+        let localIP=Self.privateIP()
+        let resolved=OCPPhoneMode.resolve(mode,localIP:localIP)
+        if resolved == .local && localIP==nil {notice="Chưa có mạng nội bộ. Kết nối Wi-Fi/hotspot hoặc chọn Internet.";return}
+        // Do not silently switch between consent categories when the network changes.
+        guard resolved==consentMode else {setConsent(false);notice="Kết nối đã thay đổi. Xác nhận lại phương thức chia sẻ.";return}
+        effectiveMode=resolved
+        let ip=resolved == .internet ? "127.0.0.1" : (localIP ?? "")
+        approved=resolved == .local;awaitingApproval=false;connected=false
         var bytes=[UInt8](repeating:0,count:32)
         guard bytes.withUnsafeMutableBytes({SecRandomCopyBytes(kSecRandomDefault,32,$0.baseAddress!)})==errSecSuccess else { notice="Cannot generate session key.";return }
         token=bytes.map{String(format:"%02x",$0)}.joined()
@@ -163,7 +293,10 @@ private final class OCPPhoneSession:ObservableObject {
                 guard let self=self,self.generation==current else {return}
                 switch state {
                 case .ready:
-                    if let port=server?.port {self.address="http://\(ip):\(port.rawValue)/#\(self.token)"}
+                    if let port=server?.port {
+                        if self.effectiveMode == .internet { self.startTunnel(port:port.rawValue,current:current) }
+                        else {self.address="http://\(ip):\(port.rawValue)/#\(self.token)"}
+                    }
                 case .failed(let error):self.stop();self.notice=error.localizedDescription
                 default:break
                 }
@@ -181,10 +314,84 @@ private final class OCPPhoneSession:ObservableObject {
             }
         } catch {stop();notice=error.localizedDescription}
     }
+    private func startTunnel(port:UInt16,current:UUID) {
+        notice="Đang chuẩn bị kết nối Internet…"
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ocp-tunnel-"+UUID().uuidString,isDirectory:true)
+        do {try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
+        catch {stop();notice=error.localizedDescription;return}
+        tunnelDirectory=directory
+        tunnelTask=Task { @MainActor [weak self] in
+            guard let self=self else{return}
+            do {
+                let executable=try await OCPQuickTunnel.prepare(directory)
+                try Task.checkCancellation()
+                guard self.active,self.generation==current else{return}
+                let log=directory.appendingPathComponent("tunnel.log")
+                guard FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600]) else {throw OCPQuickTunnel.error("Cannot create tunnel log.")}
+                let handle=try FileHandle(forWritingTo:log)
+                let process=Process()
+                process.executableURL=URL(fileURLWithPath:"/bin/bash")
+                process.arguments=["-c",OCPQuickTunnel.watchdog,"ocp-tunnel",String(ProcessInfo.processInfo.processIdentifier),executable.path,"http://127.0.0.1:\(port)"]
+                process.currentDirectoryURL=directory
+                // Do not reuse or modify the user's Cloudflare configuration.
+                var env=ProcessInfo.processInfo.environment
+                for key in Array(env.keys) where key.hasPrefix("TUNNEL_") || key.hasPrefix("CLOUDFLARED_") {env.removeValue(forKey:key)}
+                env["HOME"]=directory.path;env["XDG_CONFIG_HOME"]=directory.path
+                process.environment=env
+                process.standardOutput=handle;process.standardError=handle
+                process.terminationHandler={ [weak self] _ in
+                    try? handle.close()
+                    DispatchQueue.main.async {
+                        guard let self=self,self.generation==current,self.active else{return}
+                        self.stop();self.notice="Tunnel đã ngắt. Chọn Nội bộ hoặc thử lại Internet."
+                    }
+                }
+                try process.run();self.tunnel=process
+                self.notice="Đang tạo đường dẫn HTTPS…"
+                for _ in 0..<40 {
+                    try Task.checkCancellation()
+                    guard self.generation==current,self.active,process.isRunning else{return}
+                    if let data=try? Data(contentsOf:log,options:.mappedIfSafe),data.count<1_000_000,
+                       let text=String(data:data,encoding:.utf8),let publicURL=OCPQuickTunnel.publicURL(text) {
+                        var request=URLRequest(url:publicURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:3)
+                        request.httpMethod="GET"
+                        if let (body,response)=try? await URLSession.shared.data(for:request),
+                           (response as? HTTPURLResponse)?.statusCode==200,
+                           response.url?.host==publicURL.host,body==Data(Self.page.utf8) {
+                            guard self.generation==current,self.active else{return}
+                            self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
+                            self.notice="";return
+                        }
+                    }
+                    try await Task.sleep(nanoseconds:500_000_000)
+                }
+                throw OCPQuickTunnel.error("Không tạo được HTTPS. Kiểm tra Internet hoặc chọn Nội bộ.")
+            } catch {
+                if self.generation==current {self.stop();self.notice=error.localizedDescription}
+                else {try? FileManager.default.removeItem(at:directory)}
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+90){[weak self] in
+            guard let self=self,self.generation==current,self.address.isEmpty,self.active else{return}
+            self.stop();self.notice="Internet không phản hồi. Thử lại hoặc chọn Nội bộ."
+        }
+    }
     func stop() {
-        generation=UUID();listener?.cancel();listener=nil
+        generation=UUID()
+        listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
         connections.removeAll();scope.removeAll();token="";address="";active=false;store=nil
+        approved=false;awaitingApproval=false;connected=false
+        tunnelTask?.cancel();tunnelTask=nil
+        if let process=tunnel {
+            if process.isRunning {process.terminate()}
+            let directory=tunnelDirectory
+            DispatchQueue.global(qos:.utility).async {
+                process.waitUntilExit()
+                if let directory=directory {try? FileManager.default.removeItem(at:directory)}
+            }
+        } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
+        tunnel=nil;tunnelDirectory=nil
     }
     private func close(_ id:UUID) { connections.removeValue(forKey:id)?.cancel() }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
@@ -224,6 +431,11 @@ private final class OCPPhoneSession:ObservableObject {
         guard active,Date()<expires,let store=store else {reply(c,id,403,"text/plain",Data());return}
         if method=="GET" && path=="/" {reply(c,id,200,"text/html; charset=utf-8",Data(Self.page.utf8));return}
         guard path=="/api",headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
+        if effectiveMode == .internet && !approved {
+            if method=="GET" {awaitingApproval=true}
+            reply(c,id,423,"text/plain",Data());return
+        }
+        connected=true
         if method=="POST" {
             guard store.canManagePhoneClips,let change=try? JSONDecoder().decode(Change.self,from:body) else {reply(c,id,400,"text/plain",Data());return}
             switch change.action {
@@ -259,7 +471,7 @@ let busy=false;
 async function run(change){if(busy)return;busy=true;status.textContent='Đang xử lý…';try{
 const opts={headers:{Authorization:'Bearer '+key},cache:'no-store'};
 if(change){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(change)}
-const res=await fetch('/api',opts);if(!res.ok)throw Error(res.status===403?'Phiên hết hạn. Quét QR mới.':'Không thể lưu. Làm mới hoặc kiểm tra trùng nội dung.');
+const res=await fetch('/api',opts);if(res.status===423){status.textContent='Hãy bấm Cho phép điện thoại trên Mac…';setTimeout(()=>run(),1800);return;}if(!res.ok)throw Error(res.status===403?'Phiên hết hạn. Quét QR mới.':'Không thể lưu. Làm mới hoặc kiểm tra trùng nội dung.');
 const list=await res.json();items.replaceChildren();for(const item of list){
 const card=document.createElement('article'),text=document.createElement('textarea');text.value=item.text;
 const save=document.createElement('button');save.textContent='Lưu';save.onclick=()=>run({action:'edit',id:item.id,text:text.value,revision:item.revision});
@@ -276,6 +488,29 @@ struct OCPPhoneManagerView: View {
     @ObservedObject var store:Store
     @StateObject private var session=OCPPhoneSession()
     @Environment(\.dismiss) private var dismiss
+    private func modeTitle(_ mode:OCPPhoneMode)->String {
+        switch mode {
+        case .auto:return store.local("Tự động","Auto")
+        case .local:return store.local("Nội bộ / Offline","LAN / Offline")
+        case .internet:return "Internet"
+        }
+    }
+    private var modePicker:some View {
+        VStack(alignment:.leading,spacing:6) {
+            Picker(store.local("Kết nối","Connection"),selection:Binding(get:{session.mode},set:{session.chooseMode($0)})) {
+                ForEach(OCPPhoneMode.allCases) { Text(modeTitle($0)).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            if session.mode == .auto {
+                Label(store.local("Gợi ý: ","Suggested: ")+modeTitle(session.suggestedMode),systemImage:"sparkles").font(.caption.weight(.medium))
+            }
+            if session.suggestedMode == .local {
+                Text(store.local("Cùng Wi-Fi hoặc điểm phát Wi-Fi, kể cả không có Internet. Nếu điện thoại ở xa, chọn Internet.","Same Wi-Fi or hotspot, even offline. If the phone is elsewhere, choose Internet.")).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(store.local("Dùng 4G/5G hoặc Wi-Fi khác. Hai thiết bị cần Internet. Không cần tài khoản; tự chuẩn bị Cloudflared.","Use cellular or another Wi-Fi. Both devices need Internet. No account; Cloudflared is prepared automatically.")).font(.caption).foregroundStyle(.secondary)
+                if !session.networkAvailable {Text(store.local("Chưa phát hiện kết nối mạng. Nếu ở gần, hãy kết nối cùng Wi-Fi hoặc hotspot.","No network route detected. If nearby, connect to the same Wi-Fi or hotspot.")).font(.caption).foregroundStyle(.orange)}
+            }
+        }
+    }
     private func qr(_ address:String)->NSImage? {
         guard let filter=CIFilter(name:"CIQRCodeGenerator") else{return nil}
         filter.setValue(Data(address.utf8),forKey:"inputMessage")
@@ -293,10 +528,24 @@ struct OCPPhoneManagerView: View {
             if session.active {
                 if let image=qr(session.address),!session.address.isEmpty {
                     HStack {Spacer();Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(12).background(Color.white);Spacer()}
-                    Text(store.local("Quét bằng camera điện thoại. Cùng Wi-Fi; phiên tự hết hạn sau 5 phút.","Scan with your phone camera on the same Wi-Fi. Session expires in five minutes.")).font(.caption)
-                } else {ProgressView()}
-                Button(store.local("Dừng chia sẻ","Stop sharing")){session.stop()}.buttonStyle(.borderedProminent)
+                    Text(session.effectiveMode == .internet ? store.local("Quét bằng camera từ bất kỳ mạng Internet nào. Xác nhận trên Mac khi điện thoại kết nối.","Scan from any Internet connection. Approve the phone on the Mac.") : store.local("Quét bằng camera khi hai máy cùng Wi-Fi/hotspot. Không cần Internet.","Scan on the same Wi-Fi/hotspot. No Internet required.")).font(.caption)
+                } else { HStack {ProgressView().controlSize(.small);Text(store.local("Đang tạo QR…","Preparing QR…")).font(.caption)} }
+                if session.awaitingApproval {
+                    Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(.borderedProminent)
+                }
+                if session.connected {Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
+                Text(store.local("Phiên chia sẻ tối đa 5 phút.","Session lasts up to five minutes.")).font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button(store.local("Dừng chia sẻ","Stop sharing")){session.stop()}.buttonStyle(.borderedProminent)
+                    if session.effectiveMode == .local {
+                        Button(store.local("Khác Wi-Fi? Dùng Internet","Different Wi-Fi? Use Internet")){session.chooseMode(.internet)}
+                    } else {
+                        Button(store.local("Dùng nội bộ","Use LAN")){session.chooseMode(.local)}
+                    }
+                }
             } else {
+                modePicker
+                Divider()
                 Text(store.local("Chọn văn bản muốn quản lý (tối đa 30 mục). Không chọn mục nào nếu chỉ muốn thêm mới.","Select text to manage (up to 30 items). Leave empty to add new text only.")).font(.caption)
                 TextField(store.local("Tìm văn bản…","Find text…"),text:$session.search).textFieldStyle(.roundedBorder)
                 ScrollView {
@@ -309,10 +558,11 @@ struct OCPPhoneManagerView: View {
                     }
                 }.frame(height:145)
                 Text(store.local("Đã chọn \(session.selected.count)/30","Selected \(session.selected.count)/30")).font(.caption)
-                Toggle(store.local("Tôi tin cậy mạng Wi-Fi này và cho phép thêm, sửa, xóa mục đã chia sẻ. Kết nối nội bộ HTTP không mã hóa.","I trust this Wi-Fi and allow adding, editing and deleting shared items. Local HTTP is not encrypted."),isOn:$session.consent).toggleStyle(.checkbox).font(.caption)
+                Toggle(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ các mục đã chọn qua Cloudflare HTTPS. Cloudflare là bên trung gian; không chia sẻ mật khẩu/API key.","Allow selected items via Cloudflare HTTPS. Cloudflare is an intermediary; do not share passwords/API keys.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa mục đã chia sẻ. HTTP nội bộ không mã hóa.","I trust this network and allow changes to shared items. Local HTTP is not encrypted."),isOn:Binding(get:{session.consent},set:{session.setConsent($0)})).toggleStyle(.checkbox).font(.caption)
                 Button(store.local("Tạo QR","Create QR")){session.start(store)}.buttonStyle(.borderedProminent).disabled(!session.consent || !store.canManagePhoneClips)
             }
             if !session.notice.isEmpty {Text(session.notice).font(.caption).foregroundStyle(.orange)}
-        }.padding(16).frame(width:420).onDisappear{session.stop()}
+        }.padding(16).frame(width:440).onAppear{session.observeNetwork()}.onDisappear{session.finish()}
+        .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
     }
 }
