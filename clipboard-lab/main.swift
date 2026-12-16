@@ -3821,38 +3821,51 @@ struct SettingsView: View {
         ("Data","externaldrive"),
         ("Updates","arrow.triangle.2.circlepath")
     ]
-    private var settingsNavigation: some View {
-        HStack(spacing: 5) {
-            ForEach(tabs.indices,id:\.self){index in
-                let tab=tabs[index]
-                let active=selectedTab==tab.0
-                let title=tab.0=="Updates" ? store.local("Cập nhật","Updates"):store.tr(tab.0)
-                Button {
-                    if selectedTab != tab.0 {selectedTab=tab.0;themeExpanded=false}
-                } label: {
-                    VStack(spacing:5){
-                        Image(systemName:tab.1).font(.system(size:17,weight:.medium))
-                        Text(title).font(.system(size:11,weight:active ? .semibold:.medium))
-                            .lineLimit(1).minimumScaleFactor(0.72)
-                    }.frame(maxWidth:.infinity).frame(height:48)
-                    .foregroundStyle(active ? store.themeAccent:Color.secondary)
-                    .background(active ? store.themeAccent.opacity(0.17):Color.clear,in:RoundedRectangle(cornerRadius:10))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).help(title)
-                    .accessibilityLabel(title)
-                    .accessibilityAddTraits(active ? .isSelected:[])
-            }
-        }.padding(5)
-            .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:13))
+    private func tabTitle(_ key:String)->String {
+        key=="Updates" ? store.local("Cập nhật","Updates"):store.tr(key)
     }
-    var body: some View { VStack(alignment: .leading, spacing: 12) {
+    private var settingsNavigation: some View {
+        ScrollView(.vertical,showsIndicators:false){
+            VStack(alignment:.leading,spacing:5) {
+                ForEach(tabs.indices,id:\.self){index in
+                    let tab=tabs[index]
+                    let active=selectedTab==tab.0
+                    let title=tabTitle(tab.0)
+                    Button {
+                        if selectedTab != tab.0 {selectedTab=tab.0;themeExpanded=false}
+                    } label: {
+                        HStack(spacing:10){
+                            Image(systemName:tab.1).font(.system(size:15,weight:.medium)).frame(width:20)
+                            Text(title).font(.system(size:13,weight:active ? .semibold:.medium))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                            Spacer(minLength:0)
+                        }.padding(.horizontal,10).frame(height:38)
+                        .foregroundStyle(active ? store.themeAccent:Color.primary)
+                        .background(active ? store.themeAccent.opacity(0.19):Color.clear,in:RoundedRectangle(cornerRadius:8))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(title)
+                        .accessibilityLabel(title)
+                        .accessibilityAddTraits(active ? .isSelected:[])
+                }
+            }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(width:206)
+            .frame(maxHeight:.infinity,alignment:.top)
+            .background(Color.primary.opacity(0.035))
+    }
+    var body: some View { VStack(alignment: .leading, spacing: 0) {
         HStack {
             Image(systemName:"gearshape").font(.title2).foregroundStyle(store.themeAccent)
             Text(store.tr("Settings")).font(.title2.bold())
             Spacer()
             Button(store.tr("Done")) { onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
-        }
-        settingsNavigation
+        }.padding(18)
+        Divider()
+        HStack(spacing:0){
+            settingsNavigation
+            Divider()
+            VStack(alignment:.leading,spacing:0){
+                Text(tabTitle(selectedTab)).font(.title2.bold())
+                    .padding(.horizontal,16).padding(.top,16).padding(.bottom,4)
         Group {
           switch selectedTab {
           case "General":
@@ -3925,8 +3938,12 @@ struct SettingsView: View {
             ScrollView { VStack(alignment: .leading, spacing: 12) { LANPairView(store:store); Divider(); Text(store.tr("Backup & optional folder sync")).font(.headline); HStack { Button(store.tr("Export backup")) { store.exportArchive() }; Button(store.tr("Import backup")) { store.importArchive() } }; Divider(); Text(store.tr("Select a folder in iCloud Drive or another trusted file-sync service on each Mac. Favorites only by default. No automatic upload without choosing a folder.")).font(.caption); Text(store.syncPath.isEmpty ? store.tr("Sync disabled") : store.syncPath).font(.caption).textSelection(.enabled); Toggle(store.tr("Sync entire history (including potentially sensitive contents)"), isOn: $store.syncAll); HStack { Button(store.tr("Choose folder…")) { store.chooseSync() }; Button(store.tr("Sync now")) { store.sync(force:true) }.disabled(store.syncPath.isEmpty); Button(store.tr("Disable")) { store.syncPath = "" }.disabled(store.syncPath.isEmpty) }; }.frame(maxWidth: .infinity, alignment: .leading).padding(16) }.ocpSoftScrollEdges()
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        Divider()
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-    }.padding(16).frame(minWidth: 680, idealWidth: 760, maxWidth: .infinity, minHeight: 360, idealHeight: 500, maxHeight: .infinity, alignment: .topLeading).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
+            .padding(.horizontal,18).padding(.vertical,9)
+    }.frame(minWidth: 680, idealWidth: 760, maxWidth: .infinity, minHeight: 360, idealHeight: 500, maxHeight: .infinity, alignment: .topLeading).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
 }
 
 // Platform crypto bridge for shared LAN transport. No private key or code is persisted.
