@@ -1313,7 +1313,7 @@ final class Store: ObservableObject {
         if let id = fingerprints[fp], let i = clips.firstIndex(where: { $0.id == id }) { c = clips.remove(at: i); c.date = Date(); c.updated = Date(); c.app = front?.localizedName ?? c.app; c.bundle = bundle }
         clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy); offerLive(c)
     }
-    func prune() { if limit > 0 { let queued = protectedQueueIDs; var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned || queued.contains(c.id) { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
+    func prune() { if limit > 0 { let queued = protectedQueueIDs.union(phoneSharedIDs); var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned || queued.contains(c.id) { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
     func save() {
         guard historyReadable else { return }
         saveGeneration &+= 1
@@ -1361,12 +1361,25 @@ final class Store: ObservableObject {
         prune(); save()
     }
     // QR management is scoped to explicitly shared clipboard items.
-    var canManagePhoneClips: Bool { historyReadable && !updateInProgress && !queuePastePending }
+    var phoneSharedIDs=Set<UUID>()
+    var phoneSharingActive=false
+    var phoneWriteIssue:String? {
+        if !historyReadable{return "history_unavailable"}
+        if updateInProgress{return "updating"}
+        if queuePastePending{return "paste_busy"}
+        return nil
+    }
+    var canManagePhoneClips: Bool {phoneWriteIssue==nil}
     func addPhoneText(_ text: String) -> UUID? {
         guard canManagePhoneClips, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               text.utf8.count <= 65536 else { return nil }
         let clip = Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data(text.utf8)])],app:"Open Clipboard Phone",bundle:"")
-        guard !clips.contains(where:{$0.fingerprint == clip.fingerprint}) else { return nil }
+        // Resubmitting the exact plain text is a successful import, not a conflict.
+        if let existing=clips.first(where:{$0.items.count==1 && $0.items[0].formats==clip.items[0].formats}){
+            if phoneSharingActive{phoneSharedIDs.insert(existing.id)}
+            return existing.id
+        }
+        if phoneSharingActive{phoneSharedIDs.insert(clip.id)}
         clips.insert(clip,at:0); rebuildIndex(); prune(); save(); flush()
         return clip.id
     }
@@ -1381,6 +1394,7 @@ final class Store: ObservableObject {
             try fm.moveItem(at:staged,to:url)
             try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
             let clip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(url.absoluteString.utf8)])],app:"Open Clipboard Phone",bundle:"")
+            if phoneSharingActive{phoneSharedIDs.insert(clip.id)}
             clips.insert(clip,at:0);rebuildIndex();prune();save();flush()
             return clip.id
         }catch{try? fm.removeItem(at:folder);self.error=error.localizedDescription;return nil}
@@ -1777,7 +1791,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var updateTimer: Timer?
     private var lastAutomaticCheck = Date.distantPast
     private var canAutoUpdate: Bool {
-        store.automaticUpdates && !window.isVisible && settingsWindow?.isVisible != true && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
+        store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && settingsWindow?.isVisible != true && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
         guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
@@ -4088,6 +4102,17 @@ func runStorageSelfTest() throws {
     try verify((try? PortableSync.open(tampered,key:testKey)) == nil, "portable tamper rejection")
     let store = Store(directory: root)
     defer { store.timer?.invalidate(); store.syncTimer?.invalidate() }
+    let priorLimit=store.limit
+    store.limit=1;store.phoneSharingActive=true
+    let phoneID=store.addPhoneText("Ako regression")
+    let samePhoneID=store.addPhoneText("Ako regression")
+    let otherPhoneID=store.addPhoneText("Second phone import")
+    try verify(phoneID != nil && phoneID==samePhoneID && otherPhoneID != nil && store.clips.count==2,"phone duplicate text succeeds and shared items survive history pruning")
+    let stagedPhoneFile=root.appendingPathComponent("phone-import-regression.bin")
+    try Data([1,2,3]).write(to:stagedPhoneFile)
+    let phoneImportID=store.addPhoneFile("phone-import.bin",staged:stagedPhoneFile)
+    try verify(phoneImportID != nil && store.clips.count==3 && store.phoneSharedIDs.count==3,"phone file import survives history limit")
+    store.phoneSharingActive=false;store.phoneSharedIDs.removeAll();store.clips=[];store.rebuildIndex();store.limit=priorLimit;store.save();store.flush()
     try verify(Store.initialLanguage(nil) == "vi" && Store.initialLanguage("invalid") == "vi" && Store.initialLanguage("en") == "en", "Vietnamese default and saved language")
     let prefsName = "ocp-test-prefs-" + UUID().uuidString
     guard let prefs = UserDefaults(suiteName:prefsName) else { throw CocoaError(.fileReadCorruptFile) }

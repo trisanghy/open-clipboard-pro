@@ -616,7 +616,7 @@ private final class OCPPhoneSession:ObservableObject {
         let chosen=store.clips.filter{selected.contains($0.id) && Self.eligible($0)}
         scope=Set(chosen.map(\.id));snapshots.removeAll()
         for clip in chosen {capture(clip)}
-        self.store=store
+        self.store=store;store.phoneSharingActive=true;store.phoneSharedIDs=scope
         expires=Date().addingTimeInterval(allowDownload ? 480 : 180)
         generation=UUID()
         let current=generation
@@ -751,6 +751,7 @@ private final class OCPPhoneSession:ObservableObject {
         expiryTimer?.invalidate();expiryTimer=nil;expires=Date.distantPast
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
+        store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         connections.removeAll();lastActivity.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         approved=false;awaitingApproval=false;connected=false
         tunnelTask?.cancel();tunnelTask=nil
@@ -808,6 +809,10 @@ private final class OCPPhoneSession:ObservableObject {
             }
             return Item(id:clip.id,title:String(clip.summary.prefix(180)),kind:clip.kind,app:clip.app,text:String(clip.text.prefix(maxText)),revision:snapshot.revision,editable:OCPPhoneTransfer.editable(clip),assets:assets,omitted:snapshot.omitted)
         }
+    }
+    private func problem(_ c:NWConnection,_ id:UUID,_ status:Int,_ code:String){
+        let data=(try? JSONEncoder().encode(["code":code])) ?? Data()
+        reply(c,id,status,"application/json",data)
     }
     private func route(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ body:Data) {
         guard active,isUnexpired,let store=store else {reply(c,id,403,"text/plain",Data());return}
@@ -877,10 +882,11 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="start" {
-                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300{upload=nil}
-                guard upload==nil,store.canManagePhoneClips,
-                      let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
-                      let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{reply(c,id,409,"text/plain",Data());return}
+                if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
+                guard let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
+                      let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{problem(c,id,400,"invalid_file");return}
+                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}
+                guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
                     let pending=try OCPPhoneUpload(name:name,size:size);upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
@@ -889,21 +895,26 @@ private final class OCPPhoneSession:ObservableObject {
             guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
             if parts[2]=="finish" {
-                guard body.isEmpty,store.canManagePhoneClips else{upload=nil;reply(c,id,409,"text/plain",Data());return}
+                if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
+                guard body.isEmpty,pending.received==pending.size else{problem(c,id,409,"incomplete_file");return}
                 do{
                     try pending.finish()
                     guard let key=store.addPhoneFile(pending.name,staged:pending.file),let clip=store.clips.first(where:{$0.id==key}) else{upload=nil;reply(c,id,507,"text/plain",Data());return}
                     upload=nil;scope.insert(key);capture(clip)
                 }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
             }else{
-                guard let offset=Int64(parts[2]),offset==pending.received else{reply(c,id,409,"text/plain",Data());return}
+                guard let offset=Int64(parts[2]),offset>=0 else{problem(c,id,400,"invalid_offset");return}
+                // If the response was lost, acknowledge an already committed chunk.
+                if offset<pending.received,Int64(body.count)==pending.received-offset{reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return}
+                guard offset==pending.received else{problem(c,id,409,"invalid_offset");return}
                 do{try pending.append(body,offset:offset);reply(c,id,200,"text/plain",Data(String(pending.received).utf8))}
                 catch{upload=nil;reply(c,id,507,"text/plain",Data())};return
             }
         } else {
             guard path=="/api" else{reply(c,id,404,"text/plain",Data());return}
             if method=="POST" {
-                guard body.count<=262144,store.canManagePhoneClips,let change=try? JSONDecoder().decode(Change.self,from:body) else {reply(c,id,400,"text/plain",Data());return}
+                guard body.count<=262144,let change=try? JSONDecoder().decode(Change.self,from:body) else {problem(c,id,400,"invalid_request");return}
+                if change.action != "duration" && change.action != "stop",let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 switch change.action {
                 case "duration":
                     guard let value=change.text,setDuration(value) else {reply(c,id,400,"text/plain",Data());return}
@@ -913,17 +924,18 @@ private final class OCPPhoneSession:ObservableObject {
                         guard let self,self.generation==current else{return};self.stop()
                     };return
                 case "add":
-                    guard let text=change.text,text.utf8.count<=maxText,let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else {reply(c,id,409,"text/plain",Data());return}
+                    guard let text=change.text,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.utf8.count<=maxText else{problem(c,id,400,"invalid_text");return}
+                    guard let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else{problem(c,id,409,"save_failed");return}
                     scope.insert(key);capture(clip)
                 case "edit","delete","rename":
                     guard let key=change.id,scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),
-                          let snapshot=snapshots[key],snapshot.updated==clip.updated,change.revision==snapshot.revision else {reply(c,id,409,"text/plain",Data());return}
+                          let snapshot=snapshots[key],snapshot.updated==clip.updated,change.revision==snapshot.revision else {problem(c,id,409,"stale_item");return}
                     if change.action=="edit" {
                         guard OCPPhoneTransfer.editable(clip),let text=change.text,!text.isEmpty,text.utf8.count<=maxText,store.editText(key,text) else {reply(c,id,409,"text/plain",Data());return}
                     } else if change.action=="rename" {
                         guard let title=change.text,title.utf8.count<=800 else{reply(c,id,400,"text/plain",Data());return}
                         store.rename(key,title)
-                    } else {store.delete([key]);scope.remove(key);snapshots.removeValue(forKey:key)}
+                    } else {store.phoneSharedIDs.remove(key);store.delete([key]);scope.remove(key);snapshots.removeValue(forKey:key)}
                     if let updated=store.clips.first(where:{$0.id==key}),let prior=snapshots[key] {
                         if change.action=="rename" {
                             snapshots[key]=OCPPhoneTransfer.Snapshot(updated:updated.updated,revision:"\(updated.updated.timeIntervalSince1970):\(updated.fingerprint)",assets:prior.assets,omitted:prior.omitted)
@@ -1006,7 +1018,7 @@ function msg(txt,error=false){status.textContent=txt;status.className="status"+(
 function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
 function setBusy(v){busy=v;for(const id of ["add","upload","refresh","duration","unlimited","stop"])$(id).disabled=v||ended||(!ready&&["duration","unlimited","stop"].includes(id))}
-async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const r=await fetch(path,{...opts,headers,cache:"no-store"});if(r.status===423)throw Error("APPROVAL");if(!r.ok)throw Error(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):r.status===409?tr("Không thể lưu: mục đã đổi, trùng lặp hoặc phiên đang bận.","Cannot save: changed, duplicate or session busy."):tr("Không thể truyền dữ liệu. Thử lại.","Transfer failed. Retry."));return r}
+async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const r=await fetch(path,{...opts,headers,cache:"no-store"});if(r.status===423)throw Error("APPROVAL");if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;throw error}return r}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
 function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
 function endSession(){ended=true;ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
@@ -1025,7 +1037,7 @@ if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập đư�
 const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),async()=>{try{if(!navigator.clipboard)throw Error();await navigator.clipboard.writeText(x.text);msg(tr("Đã sao chép","Copied"))}catch{const area=node("textarea");area.value=x.text;card.append(area);area.select();msg(tr("Chọn Sao chép trên điện thoại.","Use your phone's Copy command."))}}));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
 $("duration").onclick=()=>{const v=$("minutes").value.trim();if(!/^[0-9]+$/.test(v)||/^0+$/.test(v)){msg(tr("Nhập số phút lớn hơn 0.","Enter positive minutes."),true);return}run({action:"duration",text:v})};$("minutes").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();$("duration").click()}};$("unlimited").onclick=()=>run({action:"duration",text:"0"});$("stop").onclick=()=>{if(confirm(tr("Dừng chia sẻ trên Mac?","Stop sharing on Mac?")))run({action:"stop"})};
 $("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>$("files").click();
-$("files").onchange=async()=>{if(busy)return;const files=Array.from($("files").files);setBusy(true);let upload=null;try{for(const f of files){upload=await (await request("/upload/start",{method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}})).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");const path="/upload/"+upload;const chunk=4*1024*1024;for(let offset=0;offset<f.size;){const end=Math.min(offset+chunk,f.size);msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+Math.floor(offset/f.size*100)+"%");const next=Number(await (await request(path+"/"+offset,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:f.slice(offset,end)})).text());if(next!==end)throw Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));offset=next}update(await (await request(path+"/finish",{method:"POST"})).json());upload=null}}catch(e){if(upload&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}msg(e.message,true)}finally{$("files").value="";setBusy(false)}};
+$("files").onchange=async()=>{if(busy)return;const files=Array.from($("files").files);setBusy(true);let upload=null;try{for(const f of files){const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");const path="/upload/"+upload;const chunk=4*1024*1024;for(let offset=0;offset<f.size;){const end=Math.min(offset+chunk,f.size);msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+Math.floor(offset/f.size*100)+"%");const next=Number(await (await request(path+"/"+offset,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:f.slice(offset,end)})).text());if(next!==end)throw Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));offset=next}update(await (await request(path+"/finish",{method:"POST"})).json());upload=null}}catch(e){if(upload&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}msg(e.message,true)}finally{$("files").value="";setBusy(false)}};
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
 setInterval(async()=>{if(!ready||busy||ended)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok&&!busy)sessionStatus(await r.json())}catch{}},5000);setBusy(false);run();
 </script></body></html>
