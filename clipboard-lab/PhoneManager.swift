@@ -95,6 +95,63 @@ private enum OCPPhoneMode: String, CaseIterable, Identifiable {
         return localIP == nil ? .internet : .local
     }
 }
+private enum OCPCloudStage { case checking, downloading, verifying, installing, connecting }
+
+// A dedicated download delegate reports real transferred bytes. The download
+// is cancellable, never installed until the pinned archive hash is verified.
+private final class OCPCloudDownload:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
+    private let destination:URL
+    private let progress:@Sendable (Int64,Int64)->Void
+    private let lock=NSLock()
+    private var cancelled=false
+    private var task:URLSessionDownloadTask?
+    private var continuation:CheckedContinuation<HTTPURLResponse,Error>?
+    // The session's serial delegate queue owns this result.
+    private var result:Result<HTTPURLResponse,Error>?
+    init(destination:URL,progress:@escaping @Sendable (Int64,Int64)->Void){
+        self.destination=destination;self.progress=progress
+    }
+    func run(_ request:URLRequest) async throws -> HTTPURLResponse {
+        try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation{continuation in
+                let config=URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest=45
+                config.timeoutIntervalForResource=300
+                let session=URLSession(configuration:config,delegate:self,delegateQueue:nil)
+                let task=session.downloadTask(with:request)
+                self.lock.lock()
+                if self.cancelled {
+                    self.lock.unlock();session.invalidateAndCancel()
+                    continuation.resume(throwing:CancellationError());return
+                }
+                self.continuation=continuation;self.task=task
+                self.lock.unlock();task.resume()
+            }
+        },onCancel:{
+            self.lock.lock();self.cancelled=true;let task=self.task;self.lock.unlock()
+            task?.cancel()
+        })
+    }
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didWriteData bytesWritten:Int64,totalBytesWritten:Int64,totalBytesExpectedToWrite:Int64){
+        progress(totalBytesWritten,totalBytesExpectedToWrite)
+    }
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL){
+        do {
+            guard let response=downloadTask.response as? HTTPURLResponse,response.statusCode==200 else{
+                throw OCPQuickTunnel.error("Cloudflared download failed (HTTP \((downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0)).")
+            }
+            try FileManager.default.moveItem(at:location,to:destination)
+            result = .success(response)
+        }catch{result = .failure(error)}
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
+        lock.lock();let pending=continuation;continuation=nil;self.task=nil;lock.unlock()
+        let outcome:Result<HTTPURLResponse,Error> = error.map{.failure($0)} ?? result ?? .failure(OCPQuickTunnel.error("Cloudflared download did not complete."))
+        pending?.resume(with:outcome)
+        session.finishTasksAndInvalidate()
+    }
+}
+
 private enum OCPQuickTunnel {
     static let version="2026.12.0"
     #if arch(arm64)
@@ -107,37 +164,53 @@ private enum OCPQuickTunnel {
     static func error(_ text:String)->NSError {
         NSError(domain:"OCPQuickTunnel",code:1,userInfo:[NSLocalizedDescriptionKey:text])
     }
-    static func prepare(_ directory:URL) async throws -> URL {
+    static var archiveName:String {"cloudflared-darwin-\(architecture).tgz"}
+    static var downloadSizeLabel:String {architecture=="arm64" ? "20 MB" : "22 MB"}
+    static var cacheDirectory:URL {
+        FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("Open Clipboard Pro/Tunnel",isDirectory:true)
+    }
+    static var archiveURL:URL {cacheDirectory.appendingPathComponent("\(version)-\(archiveName)")}
+    static func valid(_ url:URL)->Bool {
+        guard let values=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+              values.isRegularFile==true,values.isSymbolicLink != true,
+              let size=values.fileSize,size>0,size<80_000_000,
+              let data=try? Data(contentsOf:url,options:.mappedIfSafe) else{return false}
+        return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()==digest
+    }
+    static func hasVerifiedArchive()->Bool {valid(archiveURL)}
+    static func prepare(_ directory:URL,allowDownload:Bool,
+                        stage:@escaping @MainActor (OCPCloudStage)->Void,
+                        progress:@escaping @Sendable (Int64,Int64)->Void) async throws -> URL {
         let fm=FileManager.default
-        let cache=fm.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("Open Clipboard Pro/Tunnel",isDirectory:true)
+        let cache=cacheDirectory
         try fm.createDirectory(at:cache,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        let name="cloudflared-darwin-\(architecture).tgz"
-        let archive=cache.appendingPathComponent("\(version)-\(name)")
-        func valid(_ url:URL)->Bool {
-            guard let values=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
-                  values.isRegularFile==true,values.isSymbolicLink != true,
-                  let size=values.fileSize,size>0,size<80_000_000,
-                  let data=try? Data(contentsOf:url,options:.mappedIfSafe) else{return false}
-            return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()==digest
-        }
+        let name=archiveName
+        let archive=archiveURL
+        await stage(.checking)
         // Copy the verified archive into a private session directory, then
         // verify that copy again before extracting the executable.
         if !valid(archive) {
+            guard allowDownload else{throw error("Cần tải Cloudflared. Nhấn Tạo mã QR để xác nhận tải. / Download requires approval.")}
+            await stage(.downloading)
             let remote=URL(string:"https://github.com/cloudflare/cloudflared/releases/download/\(version)/\(name)")!
             var request=URLRequest(url:remote,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:45)
             request.setValue("application/octet-stream",forHTTPHeaderField:"Accept")
-            let (temp,response)=try await URLSession.shared.download(for:request)
+            let temp=directory.appendingPathComponent("download.tgz")
             defer{try? fm.removeItem(at:temp)}
+            _ = try await OCPCloudDownload(destination:temp,progress:progress).run(request)
             try Task.checkCancellation()
-            guard let http=response as? HTTPURLResponse,http.statusCode==200 else {throw error("Cloudflared download failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)).")}
+            await stage(.verifying)
             guard valid(temp) else {throw error("Cloudflared SHA-256 mismatch. Download rejected.")}
             let data=try Data(contentsOf:temp)
             try data.write(to:archive,options:.atomic)
         }
         try Task.checkCancellation()
+        await stage(.verifying)
         let copy=directory.appendingPathComponent("verified.tgz")
         try fm.copyItem(at:archive,to:copy)
         guard valid(copy) else {throw error("Cloudflared SHA-256 verification failed.")}
+        try Task.checkCancellation()
+        await stage(.installing)
         let executable=directory.appendingPathComponent("cloudflared")
         guard fm.createFile(atPath:executable.path,contents:nil,attributes:[.posixPermissions:0o700]) else {throw error("Cannot stage Cloudflared.")}
         let output=try FileHandle(forWritingTo:executable)
@@ -287,6 +360,9 @@ private final class OCPPhoneSession:ObservableObject {
     @Published private(set) var address=""
     @Published private(set) var active=false
     @Published private(set) var notice=""
+    @Published private(set) var cloudStage:OCPCloudStage?
+    @Published private(set) var downloadedBytes:Int64=0
+    @Published private(set) var downloadTotal:Int64=0
     private var listener:NWListener?
     private var tunnel:Process?
     private var tunnelDirectory:URL?
@@ -399,7 +475,7 @@ private final class OCPPhoneSession:ObservableObject {
         if value && selected.count<maxItems { selected.insert(id) }
         if !value { selected.remove(id) }
     }
-    func start(_ store:Store) {
+    func start(_ store:Store,allowDownload:Bool=false) {
         guard consent,!active,store.canManagePhoneClips else { return }
         let localIP=Self.privateIP()
         let resolved=OCPPhoneMode.resolve(mode,localIP:localIP)
@@ -416,7 +492,7 @@ private final class OCPPhoneSession:ObservableObject {
         scope=Set(chosen.map(\.id));snapshots.removeAll()
         for clip in chosen {capture(clip)}
         self.store=store
-        expires=Date().addingTimeInterval(120)
+        expires=Date().addingTimeInterval(allowDownload ? 360 : 120)
         generation=UUID()
         let current=generation
         do {
@@ -429,7 +505,7 @@ private final class OCPPhoneSession:ObservableObject {
                 switch state {
                 case .ready:
                     if let port=server?.port {
-                        if self.effectiveMode == .internet { self.startTunnel(port:port.rawValue,current:current) }
+                        if self.effectiveMode == .internet { self.startTunnel(port:port.rawValue,current:current,allowDownload:allowDownload) }
                         else {self.address="http://\(ip):\(port.rawValue)/#\(self.token)";self.scheduleExpiry(current)}
                     }
                 case .failed(let error):self.stop();self.notice=error.localizedDescription
@@ -461,8 +537,8 @@ private final class OCPPhoneSession:ObservableObject {
         expires=durationMinutes==0 ? nil : Date().addingTimeInterval(Double(durationMinutes)*60)
         startExpiryTimer(current)
     }
-    private func startTunnel(port:UInt16,current:UUID) {
-        notice="Đang chuẩn bị Cloudflared (lần đầu có thể cần tải xuống)…"
+    private func startTunnel(port:UInt16,current:UUID,allowDownload:Bool) {
+        notice="";cloudStage = .checking;downloadedBytes=0;downloadTotal=0
         let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ocp-tunnel-"+UUID().uuidString,isDirectory:true)
         do {try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}
         catch {stop();notice=error.localizedDescription;return}
@@ -470,7 +546,15 @@ private final class OCPPhoneSession:ObservableObject {
         tunnelTask=Task { @MainActor [weak self] in
             guard let self=self else{return}
             do {
-                let executable=try await OCPQuickTunnel.prepare(directory)
+                let executable=try await OCPQuickTunnel.prepare(directory,allowDownload:allowDownload,stage:{[weak self] stage in
+                    guard let self,self.generation==current,self.active else{return}
+                    self.cloudStage=stage
+                },progress:{[weak self] received,total in
+                    DispatchQueue.main.async{
+                        guard let self,self.generation==current,self.active,self.cloudStage == .downloading else{return}
+                        self.downloadedBytes=received;self.downloadTotal=total
+                    }
+                })
                 try Task.checkCancellation()
                 guard self.active,self.generation==current else{return}
                 let log=directory.appendingPathComponent("tunnel.log")
@@ -494,7 +578,7 @@ private final class OCPPhoneSession:ObservableObject {
                         self.stop();self.notice=reason
                     }
                 }
-                try process.run();self.tunnel=process
+                try process.run();self.tunnel=process;self.cloudStage = .connecting
                 let readyDeadline=Date().addingTimeInterval(25)
                 self.notice="Đang tạo đường dẫn HTTPS… (tối đa 25 giây)"
                 while Date()<readyDeadline {
@@ -511,7 +595,7 @@ private final class OCPPhoneSession:ObservableObject {
                             guard self.generation==current,self.active else{return}
                             self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
                             self.scheduleExpiry(current)
-                            self.notice="";return
+                            self.cloudStage=nil;self.notice="";return
                         }
                     }
                     try await Task.sleep(nanoseconds:500_000_000)
@@ -522,13 +606,13 @@ private final class OCPPhoneSession:ObservableObject {
                 else {try? FileManager.default.removeItem(at:directory)}
             }
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+75){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+(allowDownload ? 350 : 75)){[weak self] in
             guard let self=self,self.generation==current,self.address.isEmpty,self.active else{return}
             self.stop();self.notice="Internet không phản hồi. Thử lại hoặc chọn Nội bộ."
         }
     }
     func stop() {
-        generation=UUID()
+        generation=UUID();cloudStage=nil;downloadedBytes=0;downloadTotal=0
         expiryTimer?.invalidate();expiryTimer=nil;expires=Date.distantPast
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
@@ -716,6 +800,7 @@ struct OCPPhoneManagerView: View {
     @ObservedObject var store:Store
     @ObservedObject private var session=OCPPhoneSession.shared
     @State private var minutesDraft="5"
+    @State private var confirmCloudDownload=false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var typeFilter="All types"
@@ -822,16 +907,43 @@ struct OCPPhoneManagerView: View {
                 Text(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ qua Cloudflare HTTPS, thêm/sửa/xóa các mục đã chọn. Không chia sẻ thông tin bí mật.","Allow selected items through Cloudflare HTTPS, including add/edit/delete. Never share secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm/sửa/xóa. HTTP nội bộ không mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
             }.toggleStyle(.checkbox)
             Text(store.local("Tối đa 30 mục · 96 MB mỗi phiên · tệp tải lên tối đa 16 MB. Chỉ tệp thường còn tồn tại; không truyền thư mục.","Up to 30 items · 96 MB per session · uploads up to 16 MB. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            Button{session.start(store)}label:{Label(store.local("Tạo mã QR","Create QR"),systemImage:"qrcode").frame(maxWidth:.infinity)}
+            Button{
+                if session.suggestedMode == .internet && !OCPQuickTunnel.hasVerifiedArchive(){confirmCloudDownload=true}
+                else{session.start(store)}
+            }label:{Label(store.local("Tạo mã QR","Create QR"),systemImage:"qrcode").frame(maxWidth:.infinity)}
                 .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true)).disabled(!session.consent || !store.canManagePhoneClips)
         }.padding(12).background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+    }
+    private var cloudSetupPanel:some View{
+        VStack(spacing:9){
+            switch session.cloudStage {
+            case .downloading:
+                Text(store.local("Đang tải Cloudflared…","Downloading Cloudflared…")).font(.caption.weight(.semibold))
+                if session.downloadTotal>0 {
+                    let fraction=min(1,max(0,Double(session.downloadedBytes)/Double(session.downloadTotal)))
+                    ProgressView(value:fraction).frame(maxWidth:290)
+                    Text("\(Int(fraction*100))% · "+ByteCountFormatter.string(fromByteCount:session.downloadedBytes,countStyle:.file)+" / "+ByteCountFormatter.string(fromByteCount:session.downloadTotal,countStyle:.file)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }else{
+                    ProgressView().controlSize(.small)
+                    Text(ByteCountFormatter.string(fromByteCount:session.downloadedBytes,countStyle:.file)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            case .verifying:
+                ProgressView().controlSize(.small);Text(store.local("Đang xác minh SHA-256…","Verifying SHA-256…")).font(.caption)
+            case .installing:
+                ProgressView().controlSize(.small);Text(store.local("Đang giải nén và cài Cloudflared…","Extracting and installing Cloudflared…")).font(.caption)
+            case .checking:
+                ProgressView().controlSize(.small);Text(store.local("Đang kiểm tra Cloudflared…","Checking Cloudflared…")).font(.caption)
+            default:
+                ProgressView().controlSize(.small);Text(session.effectiveMode == .internet ? store.local("Đang kết nối Internet…","Connecting to Internet…") : store.local("Đang tạo QR nội bộ…","Preparing local QR…")).font(.caption)
+            }
+        }
     }
     private var activePanel:some View{
         VStack(spacing:12){
             if let image=qr(session.address),!session.address.isEmpty{
                 Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(13).background(Color.white,in:RoundedRectangle(cornerRadius:15))
                 Text(session.effectiveMode == .internet ? store.local("Quét QR và xác nhận kết nối trên Mac.","Scan QR and approve on Mac.") : store.local("Quét QR khi hai máy cùng Wi-Fi / hotspot.","Scan QR on the same Wi-Fi / hotspot.")).font(.caption).multilineTextAlignment(.center)
-            }else{ProgressView().controlSize(.small);Text(session.effectiveMode == .internet ? store.local("Đang kết nối Internet…","Connecting to Internet…") : store.local("Đang tạo QR nội bộ…","Preparing local QR…")).font(.caption)}
+            }else{cloudSetupPanel}
             if session.awaitingApproval{Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))}
             if session.connected{Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
             TimelineView(.periodic(from:Date(),by:1)){_ in
@@ -859,6 +971,10 @@ struct OCPPhoneManagerView: View {
             if session.active{activePanel}else{modePicker;selectionPanel;consentPanel}
             if !session.notice.isEmpty{Text(session.notice).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)}
         }.padding(16).frame(width:480).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
+            .alert(store.local("Tải và cài Cloudflared?","Download and install Cloudflared?"),isPresented:$confirmCloudDownload){
+                Button(store.local("Tải và cài đặt","Download and install")){session.start(store,allowDownload:true)}
+                Button(store.local("Hủy","Cancel"),role:.cancel){}
+            }message:{Text(store.local("Chia sẻ Internet cần Cloudflared (khoảng ","Internet sharing requires Cloudflared (about ")+OCPQuickTunnel.downloadSizeLabel+store.local("). Chỉ tải khi bạn đồng ý, xác minh SHA-256 và lưu bộ nhớ đệm để dùng lại. Không cần quyền quản trị.","). Downloads only with your approval, verifies SHA-256 and caches it for reuse. No administrator access required."))}
             .onAppear{session.observeNetwork();minutesDraft=String(session.durationMinutes)}
             .onChange(of:session.durationMinutes){minutesDraft=String($0)}
             .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
