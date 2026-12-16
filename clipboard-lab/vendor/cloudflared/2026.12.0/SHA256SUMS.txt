@@ -1,0 +1,2 @@
+898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60  cloudflared-darwin-arm64.tgz
+09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7  cloudflared-darwin-amd64.tgz
