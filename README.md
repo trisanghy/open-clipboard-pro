@@ -176,3 +176,31 @@ Nguồn mã ban đầu: [8fb2b0a](https://github.com/trisanghy/keep-screen-on-ap
 
 ### macOS: nhiều Desktop (Spaces)
 Phím tắt mở clipboard sử dụng Desktop đang hoạt động thay vì chuyển về Desktop cũ. Bấm lại khi cửa sổ đang được chọn để ẩn. Cửa sổ ghi chú nổi giữ hành vi riêng. Cần xác minh thực tế với Mission Control và ứng dụng toàn màn hình.
+
+## Cài đặt Stable mới nhất — macOS / Windows
+
+Chỉ cài bản phát hành Stable công khai; không chọn Lab, Preview hoặc artifact CI. Các trình cài kiểm tra SHA-256 trước khi thay thế ứng dụng. Thoát ứng dụng trước khi cài.
+
+**macOS · Apple Silicon / Intel**
+
+```bash
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p" --stable'
+```
+
+**Windows · x64 / x86 (CMD / PowerShell)**
+
+```powershell
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+```
+
+[GitHub Releases](https://github.com/trisanghy/open-clipboard-pro/releases)
+
+## Hệ sinh thái Trisanghy
+
+- [Open Media Player](https://github.com/trisanghy/open-media-player) — Trình phát nhạc và quản lý thư viện
+- [Open IPTV Pro](https://github.com/trisanghy/open-iptv-pro) — Xem truyền hình trực tuyến
+- [Keep Screen On](https://github.com/trisanghy/keep-screen-on-apps-schedule) — Quản lý màn hình và lịch trình
+- [UE BOOM Control](https://github.com/trisanghy/ue-boom-control) — Quản lý và điều khiển loa
+- [Open Clipboard Pro](https://github.com/trisanghy/open-clipboard-pro) — Lịch sử và đồng bộ clipboard
+
+[Danh mục lệnh cài Stable dùng chung](https://github.com/trisanghy/open-clipboard-pro/blob/main/docs/ecosystem-credits.json)
