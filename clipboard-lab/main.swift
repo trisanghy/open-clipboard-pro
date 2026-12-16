@@ -1889,12 +1889,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.attachedSheet?.makeKey()
             return
         }
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 460), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = store.tr("Settings")
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.closeSettings() }))
-        panel.contentMinSize = NSSize(width: 440, height: 300)
+        panel.contentMinSize = NSSize(width: 680, height: 360)
         // A sheet inherits the parent's Space and window level.
         settingsWindow = panel
         window.beginSheet(panel) { [weak self, weak panel] _ in
@@ -3798,10 +3798,47 @@ struct SettingsView: View {
     @ClipboardViewState private var login = SMAppService.mainApp.status == .enabled
     @ClipboardViewState private var selectedTab = "General"
     @ClipboardViewState private var themeExpanded = false
-    private let tabs=["General","Appearance","Sounds","Shortcuts","Privacy","Data","Updates"]
+    private let tabs:[(String,String)]=[
+        ("General","slider.horizontal.3"),
+        ("Appearance","paintpalette"),
+        ("Sounds","speaker.wave.2"),
+        ("Shortcuts","keyboard"),
+        ("Privacy","lock.shield"),
+        ("Data","externaldrive"),
+        ("Updates","arrow.triangle.2.circlepath")
+    ]
+    private var settingsNavigation: some View {
+        HStack(spacing: 5) {
+            ForEach(tabs.indices,id:\.self){index in
+                let tab=tabs[index]
+                let active=selectedTab==tab.0
+                let title=tab.0=="Updates" ? store.local("Cập nhật","Updates"):store.tr(tab.0)
+                Button {
+                    if selectedTab != tab.0 {selectedTab=tab.0;themeExpanded=false}
+                } label: {
+                    VStack(spacing:5){
+                        Image(systemName:tab.1).font(.system(size:17,weight:.medium))
+                        Text(title).font(.system(size:11,weight:active ? .semibold:.medium))
+                            .lineLimit(1).minimumScaleFactor(0.72)
+                    }.frame(maxWidth:.infinity).frame(height:48)
+                    .foregroundStyle(active ? store.themeAccent:Color.secondary)
+                    .background(active ? store.themeAccent.opacity(0.17):Color.clear,in:RoundedRectangle(cornerRadius:10))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).help(title)
+                    .accessibilityLabel(title)
+                    .accessibilityAddTraits(active ? .isSelected:[])
+            }
+        }.padding(5)
+            .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:13))
+    }
     var body: some View { VStack(alignment: .leading, spacing: 12) {
-        HStack { Text(store.tr("Settings")).font(.title2.bold()); Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }
-        Picker("",selection:$selectedTab){ForEach(tabs,id:\.self){Text($0=="Updates" ? store.local("Cập nhật","Updates"):store.tr($0)).tag($0)}}.pickerStyle(.segmented).labelsHidden().onChange(of: selectedTab) { _ in themeExpanded = false }
+        HStack {
+            Image(systemName:"gearshape").font(.title2).foregroundStyle(store.themeAccent)
+            Text(store.tr("Settings")).font(.title2.bold())
+            Spacer()
+            Button(store.tr("Done")) { onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
+        }
+        settingsNavigation
         Group {
           switch selectedTab {
           case "General":
@@ -3875,7 +3912,7 @@ struct SettingsView: View {
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Text("Open Clipboard Pro " + BuildInfo.label + " • Native macOS").font(.caption).foregroundStyle(.secondary)
-    }.padding(16).frame(minWidth: 440, minHeight: 300, maxHeight: .infinity, alignment: .topLeading).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
+    }.padding(16).frame(minWidth: 680, idealWidth: 760, maxWidth: .infinity, minHeight: 360, idealHeight: 500, maxHeight: .infinity, alignment: .topLeading).background(OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua).canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(store.themeAccent) }
 }
 
 // Platform crypto bridge for shared LAN transport. No private key or code is persisted.
