@@ -36,9 +36,42 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 
 // Shared scroll presentation for all native OCP windows and sheets.
 // Leave scrolling, selection, keyboard navigation and lazy list virtualization native.
+// Remove residual native scrollbar rails as well as SwiftUI indicators.
+// Scope to OCP windows that contain a probe; never modify system scroll preferences.
+final class OCPNativeScrollChrome:NSView {
+    private static let pendingWindows=NSHashTable<NSWindow>.weakObjects()
+    static func strip(in view:NSView) {
+        if let scroll=view as? NSScrollView {
+            if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+            if scroll.hasVerticalScroller { scroll.hasVerticalScroller=false }
+            if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller=false }
+            if !scroll.autohidesScrollers { scroll.autohidesScrollers=true }
+            if scroll.borderType != .noBorder { scroll.borderType = .noBorder }
+        }
+        for child in view.subviews { strip(in:child) }
+    }
+    func refresh() {
+        guard let window, !Self.pendingWindows.contains(window) else{return}
+        Self.pendingWindows.add(window)
+        DispatchQueue.main.async { [weak window] in
+            guard let window else{return}
+            if let root=window.contentView { Self.strip(in:root) }
+            Self.pendingWindows.remove(window)
+        }
+    }
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();refresh()}
+    override func layout(){super.layout();refresh()}
+    override func hitTest(_ point:NSPoint)->NSView?{nil}
+}
+struct OCPScrollChromeProbe:NSViewRepresentable {
+    func makeNSView(context:Context)->OCPNativeScrollChrome{OCPNativeScrollChrome(frame:.zero)}
+    func updateNSView(_ view:OCPNativeScrollChrome,context:Context){view.refresh()}
+}
+
 extension View {
     func ocpSoftScrollEdges(_ fade:CGFloat=10)->some View {
         self.scrollIndicators(.hidden)
+            .background(OCPScrollChromeProbe().allowsHitTesting(false))
             .safeAreaInset(edge:.top,spacing:0){Color.clear.frame(height:fade).allowsHitTesting(false)}
             .safeAreaInset(edge:.bottom,spacing:0){Color.clear.frame(height:fade).allowsHitTesting(false)}
             .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
@@ -53,12 +86,13 @@ extension View {
     // Do not fade editable text, caret or selection at the viewport boundaries.
     func ocpSoftEditorEdges()->some View {
         self.scrollIndicators(.hidden)
+            .background(OCPScrollChromeProbe().allowsHitTesting(false))
             .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
     }
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.25"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.26"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
