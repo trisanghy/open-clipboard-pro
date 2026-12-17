@@ -142,7 +142,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.54"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.63"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -644,6 +644,22 @@ struct OCPTheme {
     static func scheme(_ name: String) -> ColorScheme? {
         name == "System" ? nil : (lightNames.contains(name) ? .light : .dark)
     }
+    static func systemIsLight() -> Bool {
+        NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua
+    }
+}
+// All independent utility windows share the same palette and control tint.
+private struct OCPThemedPanel<Content:View>:View {
+    @ObservedObject var store:Store
+    let content:Content
+    @Environment(\.colorScheme) private var systemScheme
+    var body:some View {
+        content.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(OCPTheme.palette(store.theme,light:systemScheme == .light).canvas)
+            .tint(store.themeAccent)
+            .preferredColorScheme(OCPTheme.scheme(store.theme))
+            .environment(\.locale,Locale(identifier:store.language))
+    }
 }
 struct OCPSoftButton: ButtonStyle {
     let accent: Color
@@ -683,20 +699,27 @@ struct OCPThemeGrid: View {
                     store.theme = name
                     store.accentName = "Theme"
                 } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 5) {
-                            Circle().fill(p.canvas).frame(width: 18, height: 18)
-                            Circle().fill(p.surface).frame(width: 18, height: 18)
-                            Circle().fill(p.accent).frame(width: 18, height: 18)
-                            Spacer(minLength: 0)
-                            if store.theme == name { Image(systemName: "checkmark.circle.fill").foregroundStyle(p.accent) }
-                        }
+                    VStack(alignment:.leading,spacing:7) {
+                        HStack(spacing:5) {
+                            VStack(alignment:.leading,spacing:4) {
+                                Capsule().fill(p.accent).frame(width:24,height:4)
+                                RoundedRectangle(cornerRadius:3).fill(p.surface).frame(height:8)
+                                RoundedRectangle(cornerRadius:3).fill(p.surface).frame(height:8)
+                            }
+                            Spacer(minLength:3)
+                            Image(systemName:store.theme==name ? "checkmark.circle.fill":"circle")
+                                .foregroundStyle(p.accent).font(.system(size:14))
+                        }.padding(7).frame(height:43)
+                            .background(p.canvas,in:RoundedRectangle(cornerRadius:6))
                         Text(store.tr(name)).font(.caption.weight(.medium))
                             .foregroundStyle(OCPTheme.lightNames.contains(name) || (name == "System" && systemScheme == .light) ? Color.black : Color.white)
                             .lineLimit(1)
-                    }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+                    }.padding(7).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(p.surface,in:RoundedRectangle(cornerRadius:9))
+                    .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(p.accent.opacity(store.theme==name ? 0.95:0),lineWidth:1.5))
+                    .contentShape(RoundedRectangle(cornerRadius:9))
                 }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
+                    .accessibilityAddTraits(store.theme==name ? .isSelected:[])
             }
         }
     }
@@ -1869,7 +1892,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let window = window else { return }
         let systemLight = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
         let palette = OCPTheme.palette(store.theme, light: systemLight)
-        for panel in [window]+Array(auxiliaryWindows.values) {
+        for panel in [window]+Array(auxiliaryWindows.values)+noteWindows.values.map({$0 as NSWindow}) {
             panel.backgroundColor = NSColor(palette.canvas)
             panel.titlebarAppearsTransparent = true
             panel.titleVisibility = .hidden
@@ -2014,7 +2037,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.standardWindowButton(.closeButton)?.isHidden=true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
         panel.standardWindowButton(.zoomButton)?.isHidden=true
-        panel.contentView=OCPWindowHostingView(rootView:content({[weak self] in self?.closeAuxiliary(key)}))
+        panel.contentView=OCPWindowHostingView(rootView:OCPThemedPanel(store:store,content:content({[weak self] in self?.closeAuxiliary(key)})))
         panel.setContentSize(size)
         let savedName=frameName ?? "OpenClipboardIndependent-"+key
         panel.setFrameAutosaveName(savedName)
@@ -2164,10 +2187,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.minSize = NSSize(width:240,height:190); panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
             panel.setFrameAutosaveName("OpenClipboardNote-" + id.uuidString)
             if !panel.setFrameUsingName("OpenClipboardNote-" + id.uuidString) { panel.center(); panel.cascadeTopLeft(from: NSPoint(x: panel.frame.minX + CGFloat(noteWindows.count % 8)*22, y: panel.frame.maxY - CGFloat(noteWindows.count % 8)*22)) }
-            panel.contentView = OCPWindowHostingView(rootView: PinnedNoteView(store:store,id:id))
+            panel.contentView = OCPWindowHostingView(rootView: OCPThemedPanel(store:store,content:PinnedNoteView(store:store,id:id)))
             noteWindows[id] = panel
         }
         panel.level = note.floating ? .floating : .normal
+        applyWindowTheme()
         if !note.visible { store.editNote(id) { $0.visible = true } }
         if activate { revealOnActiveSpace(panel) } else { panel.orderFrontRegardless() }
     }
@@ -4208,7 +4232,7 @@ private struct OCPAboutSettings: View {
 }
 private struct OCPAppearanceSettings: View {
     @ObservedObject var store: Store
-    @ClipboardViewState private var themeExpanded=false
+    @ClipboardViewState private var themeExpanded=true
     var body: some View {
         ScrollView { VStack(alignment:.leading,spacing:12) {
                 Button {
@@ -4225,10 +4249,10 @@ private struct OCPAppearanceSettings: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    .background(OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).surface,in:RoundedRectangle(cornerRadius:8))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                if themeExpanded { OCPThemeGrid(store: store) }
+                if themeExpanded { OCPThemeGrid(store:store) }
                 Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
                 SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
                 Divider()

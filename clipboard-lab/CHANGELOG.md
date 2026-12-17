@@ -1,3 +1,8 @@
+# macOS 0.2.63 — theme consistency, updater catalog and fullscreen dismissal
+- Show theme previews expanded by default with miniature palette previews and clear selection. Apply the selected canvas, scheme and tint to independent utility panels and notes as well as history and settings.
+- Deduplicate verified macOS builds across ARM64/Universal, prefer newest compatible build and disable reinstall of the currently installed identity.
+- Dismiss clipboard history on external clicks even in a nonactivating fullscreen Space; retain separately opened notes and auxiliary windows. Add regression tests for dismissal and Windows queue initialization. Preview only; interactive macOS verification pending.
+
 # macOS 0.2.62 — small borderless overlay scrollbars
 - Restore visible native scroll thumbs throughout OCP instead of hiding indicators; use small AppKit overlay scrollers without legacy rails or scroll-view borders. Preserve enabled axes, native dragging, wheel and trackpad behavior, and normal transient indicator visibility. Keep lazy history rows, current window behavior and approved QR layout unchanged. Preview only; native appearance/drag testing pending. Windows unchanged.
 
