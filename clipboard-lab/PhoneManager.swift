@@ -1679,19 +1679,19 @@ struct OCPPhoneManagerView: View {
     private var activePanel:some View{
         VStack(alignment:.leading,spacing:14){
             if !session.address.isEmpty,let image=qr(session.address){
-                HStack(alignment:.center,spacing:16){
+                VStack(spacing:10){
                     Image(nsImage:image).interpolation(.none).resizable().scaledToFit()
-                        .frame(width:176,height:176).padding(12)
+                        .frame(width:360,height:360).padding(12)
                         .background(Color.white,in:RoundedRectangle(cornerRadius:14,style:.continuous))
                         .accessibilityLabel(store.local("Mã QR chia sẻ","Sharing QR code"))
-                    VStack(alignment:.leading,spacing:10){
+                    HStack(alignment:.center,spacing:10){
                         Label(session.effectiveMode == .internet ? "Internet" : store.local("Nội bộ","Local"),systemImage:session.effectiveMode == .internet ? "globe" : "wifi")
                             .font(.headline).foregroundStyle(accent)
                         Text(session.effectiveMode == .internet ? store.local("Quét mã QR để kết nối ngay.","Scan QR to connect directly.") : store.local("Kết nối điện thoại và Mac cùng mạng Wi-Fi, rồi quét mã QR.","Scan QR on the same Wi-Fi / hotspot."))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         sharingStatus
-                    }.frame(maxWidth:.infinity,alignment:.leading)
-                }
+                    }.frame(maxWidth:.infinity,alignment:.center)
+                }.frame(maxWidth:.infinity,alignment:.center)
             }else{
                 cloudSetupPanel.padding(14).frame(maxWidth:.infinity,alignment:.leading)
                     .background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))

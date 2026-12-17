@@ -47,6 +47,8 @@ final class OCPNativeScrollChrome:NSView {
             if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller=false }
             if !scroll.autohidesScrollers { scroll.autohidesScrollers=true }
             if scroll.borderType != .noBorder { scroll.borderType = .noBorder }
+            if scroll.drawsBackground { scroll.drawsBackground=false }
+            if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground=false }
         }
         for child in view.subviews { strip(in:child) }
     }
@@ -1910,19 +1912,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if moveToActiveSpace && panel.isVisible && !panel.isOnActiveSpace { panel.orderOut(nil) }
         if moveToActiveSpace { panel.collectionBehavior=Self.clipboardSpaceBehavior }
         if panel.isMiniaturized { panel.deminiaturize(nil) }
-        if !Self.hasUsableScreenArea(panel.frame, screens: NSScreen.screens.map(\.visibleFrame)) {
+        if !history && moveToActiveSpace, let source=window, source.isVisible,
+           source.isOnActiveSpace, let screen=source.screen,
+           !Self.hasUsableScreenArea(panel.frame,screens:[screen.visibleFrame]) {
+            let bounds=screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x:bounds.midX-panel.frame.width/2,y:bounds.midY-panel.frame.height/2))
+        } else if !Self.hasUsableScreenArea(panel.frame, screens: NSScreen.screens.map(\.visibleFrame)) {
             panel.center()
         }
         panel.ignoresMouseEvents = false
-        if history {
-            // Temporary foreground level for full screen even when Always on Top is off.
-            // applicationDidResignActive / hideHistoryWindow restore the saved preference.
+        // Order utility panels in the current full-screen Space before app activation.
+        // Restore the user's normal level on resign; this is not permanent Always on Top.
+        if moveToActiveSpace || history {
             panel.level = .floating
             panel.attachedSheet?.level = .floating
-            panel.orderFrontRegardless()
         }
+        if history || panel.level != .normal { panel.orderFrontRegardless() }
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        if !history && panel.level != .normal { panel.orderFrontRegardless() }
         panel.makeKeyAndOrderFront(nil)
         // Do not order an attached sheet as an independent window.
         panel.attachedSheet?.makeKey()
@@ -2025,20 +2031,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         action()
     }
-    func updateFloatingLevel() {
+    func updateFloatingLevel(preserveActiveAuxiliary:Bool=true) {
         guard let window else{return}
         let level=Self.historyLevel(floating:store.floating)
         window.level=level
         window.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
         if let sheet=window.attachedSheet{sheet.level=level}
         for panel in auxiliaryWindows.values {
-            panel.level=level
-            panel.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
+            if preserveActiveAuxiliary && NSApp.isActive && panel.isVisible {
+                panel.level = .floating
+                panel.collectionBehavior=Self.clipboardSpaceBehavior
+            } else {
+                panel.level=level
+                panel.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
+            }
         }
     }
     func applicationDidResignActive(_ notification:Notification){
         guard !store.floating,!rowMenuTracking else{return}
-        updateFloatingLevel()
+        updateFloatingLevel(preserveActiveAuxiliary:false)
         // Accessory apps can keep their normal windows above the newly active
         // application after a sheet was raised. Lower this window without
         // closing it or changing separately pinned notes.
@@ -4268,7 +4279,7 @@ func runStorageSelfTest() throws {
     scrollFixture.hasHorizontalScroller=true
     scrollFixture.documentView=NSView(frame:NSRect(x:0,y:0,width:400,height:400))
     OCPNativeScrollChrome.strip(in:scrollFixture)
-    try verify(scrollFixture.borderType == .noBorder && scrollFixture.scrollerStyle == .overlay && !scrollFixture.hasVerticalScroller && !scrollFixture.hasHorizontalScroller,"settings native scrollbar chrome removed")
+    try verify(scrollFixture.borderType == .noBorder && scrollFixture.scrollerStyle == .overlay && !scrollFixture.hasVerticalScroller && !scrollFixture.hasHorizontalScroller && !scrollFixture.drawsBackground && !scrollFixture.contentView.drawsBackground,"settings native scrollbar chrome removed")
     scrollFixture.contentView.scroll(to:NSPoint(x:0,y:50))
     try verify(scrollFixture.contentView.bounds.origin.y > 0,"settings borderless scroll remains functional")
     let phonePlain=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("phone".utf8)])],app:"Test",bundle:"")

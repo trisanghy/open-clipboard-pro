@@ -1,3 +1,6 @@
+# macOS 0.2.60 — centered large QR and current-Space utility panels
+- Center the 360 pt QR with its white quiet zone; place connection status below it. Keep existing button styles and the duration/action rows unchanged. Remove native scroll-view and clip-view background chrome in addition to the existing scrollbar/border suppression. Order QR/settings utility panels in the current Space before activation, keep them above history while OCP is active, restore the normal level on resign and recover off-screen saved positions on the history display. Preview only; macOS Full Screen and scroll visuals require device verification. Windows unchanged.
+
 # macOS 0.2.59 — independent windows and full-screen row context menu
 - Settings, QR, preview, editor, notes, rename, bulk-delete selection and queue name dialogs use independent movable native panels with restored positions. Closing history does not close them; QR sharing remains active when its panel is hidden. Retain modal destructive confirmations. Remove competing SwiftUI row context menu and preserve Space/level during native context-menu tracking; support Control-click. Native full-screen and dragging verification pending. Preview only; Windows unchanged (macOS-specific sheet/Space behavior).
 

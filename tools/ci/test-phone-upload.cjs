@@ -10,6 +10,13 @@ assert(desktop.includes('guard !store.floating,!rowMenuTracking else{return}'));
 assert(desktop.includes('controller.trackRowMenu {NSMenu.popUpContextMenu'));
 assert(desktop.includes('!auxiliaryWindows.values.contains(where:{$0.isVisible})'));
 assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(geo.size)'));
+const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
+assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:360,height:360).padding(12)'));
+assert(activePanel.includes('HStack(alignment:.center,spacing:10)'));
+assert(desktop.includes('scroll.contentView.drawsBackground=false'));
+assert(desktop.includes('updateFloatingLevel(preserveActiveAuxiliary:false)'));
+const reveal=desktop.split('private func revealOnActiveSpace')[1].split('static var auxiliaryWindowStyle')[0];
+assert(reveal.indexOf('panel.orderFrontRegardless()') < reveal.indexOf('NSApp.activate(ignoringOtherApps: true)'));
 // Source contract checks: direct QR connection must retain initial consent,
 // session and token gates, and not leave a stale approval prompt in either UI.
 assert(source.includes('guard consent,!active,store.canManagePhoneClips'));
