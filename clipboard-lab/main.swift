@@ -3604,16 +3604,19 @@ enum OCPUpdater {
         let (nativeScan,universalScan) = await (arm,universal)
         let scans = [nativeScan,universalScan]
         var candidates=scans.compactMap { $0.choice }
-        let warnings=scans.compactMap { $0.warning }
+        var warnings=scans.compactMap { $0.warning }
         if let first=normalizedCatalog(candidates).first { return UpdateScan(choice:first,warnings:warnings) }
         // Fallback is still verified, but it cannot prove that a failed channel is current.
         do {
             let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
             candidates.append(try await verifiedPreview(branch.commit.sha))
         } catch {
-            throw fail((warnings+[error.localizedDescription]).joined(separator:"; "))
+            warnings.append(error.localizedDescription)
+            let (items,errors)=await catalog(limit:5)
+            candidates.append(contentsOf:items)
+            warnings.append(contentsOf:errors)
         }
-        guard let first=normalizedCatalog(candidates).first else { throw fail("No verified DMG available") }
+        guard let first=normalizedCatalog(candidates).first else { throw fail((warnings+["No verified DMG available"]).joined(separator:"; ")) }
         return UpdateScan(choice:first,warnings:warnings)
     }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
@@ -3989,7 +3992,7 @@ struct OCPUpdateView: View {
                 scanWarning=scan.warnings.joined(separator:"; ")
                 lastScan=Date()
                 mergeChoices([scan.choice],preserveExisting:!refreshHistory)
-                selected=choices.first?.id ?? ""
+                if refreshHistory || selected.isEmpty { selected=choices.first?.id ?? "" }
                 notice=""
                 loadingList=false
                 // History is supplemental: do not block the newest verified update.
@@ -4021,7 +4024,7 @@ struct OCPUpdateView: View {
                 if OCPUpdater.isInstalled(c) || OCPUpdater.isDowngrade(c) {
                     notice=scanWarning.isEmpty ? store.local("Bạn đang dùng bản mới nhất hoặc mới hơn DMG hiện có.","You are already on the latest available build or newer.") : store.local("Chưa xác minh được tất cả kênh cập nhật. Bấm làm mới để thử lại.","Not all update channels were verified. Refresh to retry.")
                 } else { selectForInstall(c,local:nil) }
-            } catch { notice=error.localizedDescription;busy=false }
+            } catch { scanWarning=error.localizedDescription;lastScan=Date();notice="";busy=false }
         }
     }
     private func selectForInstall(_ c:OCPUpdateChoice,local:URL?){
@@ -4127,7 +4130,7 @@ struct OCPUpdateView: View {
             if !Task.isCancelled { check() }
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { break }
-                if !Task.isCancelled { check(refreshHistory:false) }
+                if !Task.isCancelled,notice.isEmpty,!confirm { check(refreshHistory:false) }
             }
         }
         .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
