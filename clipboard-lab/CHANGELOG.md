@@ -1,3 +1,6 @@
+# macOS 0.2.59 — independent windows and full-screen row context menu
+- Settings, QR, preview, editor, notes, rename, bulk-delete selection and queue name dialogs use independent movable native panels with restored positions. Closing history does not close them; QR sharing remains active when its panel is hidden. Retain modal destructive confirmations. Remove competing SwiftUI row context menu and preserve Space/level during native context-menu tracking; support Control-click. Native full-screen and dragging verification pending. Preview only; Windows unchanged (macOS-specific sheet/Space behavior).
+
 # macOS 0.2.58 — connect directly using the private QR
 - Initial explicit sharing consent authorizes the current session; remove the duplicate phone approval button and wait state. The fresh 256-bit bearer, active/expiry checks, mode consent, selected scope, one-time download tickets and stop revocation remain. Keep QR private: a device possessing it can access this session without a second prompt. Borderless controls from 0.2.57 retained. Preview only; real two-device verification pending.
 

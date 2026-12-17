@@ -1479,7 +1479,8 @@ struct OCPPhoneManagerView: View {
     @State private var minutesDraft="5"
     @FocusState private var minutesFocused:Bool
     @State private var confirmCloudDownload=false
-    @Environment(\.dismiss) private var dismiss
+    let onClose:()->Void
+    let onSizeChange:(CGSize)->Void
     @Environment(\.colorScheme) private var scheme
     @State private var typeFilter="All types"
     private var palette:OCPTheme{OCPTheme.palette(store.theme,light:scheme == .light)}
@@ -1727,7 +1728,7 @@ struct OCPPhoneManagerView: View {
                 Image(systemName:"qrcode").font(.system(size:23,weight:.medium)).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:12))
                 VStack(alignment:.leading,spacing:3){Text(store.local("Quản lý trên điện thoại","Manage on phone")).font(.system(size:18,weight:.bold));Text("Open Clipboard Pro").font(.caption).foregroundStyle(.secondary)}
                 Spacer()
-                Button{dismiss()}label:{Label(store.local("Ẩn","Hide"),systemImage:"minus").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
+                Button{onClose()}label:{Label(store.local("Ẩn","Hide"),systemImage:"minus").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
             if session.active || session.connectionFailed{activePanel}else{modePicker;selectionPanel;consentPanel}
             if !session.notice.isEmpty{
@@ -1736,7 +1737,9 @@ struct OCPPhoneManagerView: View {
                     Text(session.notice).font(.caption).foregroundStyle(session.connectionFailed ? Color.orange : Color.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
-        }.padding(16).frame(width:session.active || session.connectionFailed ? 460 : 560).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
+        }.padding(16).frame(width:session.active || session.connectionFailed ? 460 : 560).fixedSize(horizontal:false,vertical:true)
+            .background(GeometryReader{geo in Color.clear.onAppear{onSizeChange(geo.size)}.onChange(of:geo.size){onSizeChange($0)}})
+            .background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
             .alert(store.local("Tải và cài Cloudflared?","Download and install Cloudflared?"),isPresented:$confirmCloudDownload){
                 Button(store.local("Tải và cài đặt","Download and install")){session.start(store,allowDownload:true)}
                 Button(store.local("Hủy","Cancel"),role:.cancel){}

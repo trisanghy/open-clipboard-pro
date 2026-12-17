@@ -1823,11 +1823,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return Store()
     }()
     var window: NSWindow!
-    private var settingsWindow: NSWindow?
+    private var auxiliaryWindows: [String:NSWindow] = [:]
+    private var rowMenuTracking=false
     private var updateTimer: Timer?
     private var lastAutomaticCheck = Date.distantPast
     private var canAutoUpdate: Bool {
-        store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && settingsWindow?.isVisible != true && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
+        store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && !auxiliaryWindows.values.contains(where:{$0.isVisible}) && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
         guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
@@ -1852,11 +1853,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let window = window else { return }
         let systemLight = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
         let palette = OCPTheme.palette(store.theme, light: systemLight)
-        window.backgroundColor = NSColor(palette.canvas)
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.titlebarSeparatorStyle = .none
-        window.appearance = store.theme == "System" ? nil : NSAppearance(named: OCPTheme.lightNames.contains(store.theme) ? .aqua : .darkAqua)
+        for panel in [window]+Array(auxiliaryWindows.values) {
+            panel.backgroundColor = NSColor(palette.canvas)
+            panel.titlebarAppearsTransparent = true
+            panel.titleVisibility = .hidden
+            panel.titlebarSeparatorStyle = .none
+            panel.appearance = store.theme == "System" ? nil : NSAppearance(named: OCPTheme.lightNames.contains(store.theme) ? .aqua : .darkAqua)
+        }
     }
     private var releaseHistoryView: DispatchWorkItem?
     private func ensureHistoryView() {
@@ -1879,7 +1882,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
     }
     private func hideHistoryWindow() {
-        if settingsWindow != nil { closeSettings() }
         window.orderOut(nil)
         updateFloatingLevel()
         scheduleHistoryViewRelease()
@@ -1925,55 +1927,117 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Do not order an attached sheet as an independent window.
         panel.attachedSheet?.makeKey()
     }
-    // Settings is a document-modal sheet of the history window. It has no
-    // independently activated Space or restored desktop position.
-    @objc func showSettings() {
-        if !window.isVisible || !window.isOnActiveSpace || window.isMiniaturized {
-            show()
-        }
-        if let panel = settingsWindow {
-            if window.attachedSheet === panel { panel.makeKey() }
+    // Independent functional windows; no sheet or child-window relationship.
+    static var auxiliaryWindowStyle:NSWindow.StyleMask { [.titled,.closable,.fullSizeContentView] }
+    func showAuxiliary<Content:View>(_ key:String,title:String,size:NSSize,frameName:String?=nil,
+                                     @ViewBuilder content:(_ close:@escaping ()->Void)->Content) {
+        if let existing=auxiliaryWindows[key] {
+            existing.level = .floating
+            revealOnActiveSpace(existing)
             return
         }
-        guard window.attachedSheet == nil else {
-            window.attachedSheet?.makeKey()
-            return
-        }
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = store.tr("Settings")
-        panel.isReleasedWhenClosed = false
-        panel.delegate = self
-        panel.contentView = NSHostingView(rootView: SettingsView(store: store, onClose: { [weak self] in self?.closeSettings() }))
-        panel.contentMinSize = NSSize(width: 760, height: 500)
-        panel.animationBehavior = .none
-        // A sheet inherits the parent's Space and window level.
-        settingsWindow = panel
-        window.beginSheet(panel) { [weak self, weak panel] _ in
-            guard let self = self, let panel = panel else { return }
-            panel.orderOut(nil)
-            panel.delegate = nil
-            panel.contentView = nil
-            if self.settingsWindow === panel { self.settingsWindow = nil }
-            self.registerKeys()
-            self.updateFloatingLevel()
-        }
-        updateFloatingLevel()
+        let panel=OCPHistoryPanel(contentRect:NSRect(origin:.zero,size:size),styleMask:Self.auxiliaryWindowStyle,backing:.buffered,defer:false)
+        panel.title=title;panel.isReleasedWhenClosed=false;panel.delegate=self;panel.hidesOnDeactivate=false
+        panel.titleVisibility = .hidden;panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
+        panel.isMovableByWindowBackground=true;panel.isRestorable=false;panel.animationBehavior = .none
+        panel.collectionBehavior=Self.clipboardSpaceBehavior
+        panel.standardWindowButton(.closeButton)?.isHidden=true
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
+        panel.standardWindowButton(.zoomButton)?.isHidden=true
+        panel.contentView=NSHostingView(rootView:content({[weak self] in self?.closeAuxiliary(key)}))
+        panel.setContentSize(size)
+        let savedName=frameName ?? "OpenClipboardIndependent-"+key
+        panel.setFrameAutosaveName(savedName)
+        if !panel.setFrameUsingName(savedName) {panel.center()}
+        resizeAuxiliary(panel,to:size)
+        auxiliaryWindows[key]=panel
+        applyWindowTheme()
+        panel.level = .floating
+        revealOnActiveSpace(panel)
     }
-    private func closeSettings() {
-        guard let panel = settingsWindow, window.attachedSheet === panel else { return }
-        window.endSheet(panel)
+    private func resizeAuxiliary(_ panel:NSWindow,to size:NSSize) {
+        guard size.width.isFinite,size.height.isFinite,size.width>0,size.height>0 else{return}
+        let old=panel.frame
+        let wanted=panel.frameRect(forContentRect:NSRect(origin:.zero,size:size)).size
+        guard abs(old.width-wanted.width)>1 || abs(old.height-wanted.height)>1 else{return}
+        var frame=NSRect(x:old.minX,y:old.maxY-wanted.height,width:wanted.width,height:wanted.height)
+        if let screen=panel.screen?.visibleFrame {
+            if frame.width<=screen.width {frame.origin.x=min(max(frame.minX,screen.minX),screen.maxX-frame.width)}
+            if frame.height<=screen.height {frame.origin.y=min(max(frame.minY,screen.minY),screen.maxY-frame.height)}
+        }
+        panel.setFrame(frame,display:true,animate:false)
+    }
+    private func closeAuxiliary(_ key:String) {
+        guard let panel=auxiliaryWindows.removeValue(forKey:key) else{return}
+        panel.orderOut(nil);panel.delegate=nil;panel.contentView=nil;panel.close()
+        if key=="settings" {registerKeys()}
+    }
+    @objc func showSettings() {
+        showAuxiliary("settings",title:store.tr("Settings"),size:NSSize(width:760,height:500)){close in
+            SettingsView(store:self.store,onClose:close)
+        }
+    }
+    func showPhoneManager() {
+        showAuxiliary("phone",title:store.local("Quản lý trên điện thoại","Manage on phone"),size:NSSize(width:560,height:620)){close in
+            OCPPhoneManagerView(store:self.store,onClose:close,onSizeChange:{[weak self] size in
+                DispatchQueue.main.async {
+                    guard let self,let panel=self.auxiliaryWindows["phone"] else{return}
+                    self.resizeAuxiliary(panel,to:size)
+                }
+            })
+        }
+    }
+    func showPreview(_ clip:Clip) {
+        showAuxiliary("preview-"+clip.id.uuidString,title:store.tr("Preview"),size:NSSize(width:560,height:420)){close in
+            PreviewView(clip:clip,store:self.store,onClose:close)
+        }
+    }
+    func showClipEditor(_ clip:Clip) {
+        showAuxiliary("edit-"+clip.id.uuidString,title:store.tr("Edit clipping"),size:NSSize(width:500,height:380)){close in
+            ClipEditView(clip:clip,store:self.store,onClose:close)
+        }
+    }
+    func showNotes() {
+        showAuxiliary("notes",title:store.tr("Notes"),size:NSSize(width:470,height:360)){close in
+            NoteListView(store:self.store,onClose:close)
+        }
+    }
+    func showBulkDelete(_ items:[Clip],initial:Set<UUID>) {
+        showAuxiliary("bulk-delete",title:store.local("Chọn nhiều mục để xóa","Select multiple to delete"),size:NSSize(width:480,height:460)){close in
+            BulkDeleteView(store:self.store,items:items,initial:initial,onClose:close)
+        }
+    }
+    func showRename(_ clip:Clip) {
+        showNameEditor(key:"rename-"+clip.id.uuidString,title:store.tr("Rename clipping"),value:clip.title,allowEmpty:true){[weak self] value in
+            self?.store.rename(clip.id,value.trimmingCharacters(in:.whitespacesAndNewlines))
+        }
+    }
+    func showNameEditor(key:String,title:String,value:String,allowEmpty:Bool,onSave:@escaping(String)->Void) {
+        showAuxiliary(key,title:title,size:NSSize(width:340,height:160)){close in
+            OCPNameEditor(store:self.store,title:title,value:value,allowEmpty:allowEmpty,onSave:onSave,onClose:close)
+        }
+    }
+    func trackRowMenu(_ action:()->Void) {
+        rowMenuTracking=true
+        defer {
+            rowMenuTracking=false
+            if !NSApp.isActive {updateFloatingLevel()}
+        }
+        action()
     }
     func updateFloatingLevel() {
         guard let window else{return}
         let level=Self.historyLevel(floating:store.floating)
         window.level=level
         window.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
-        // A visible settings/QR sheet must not retain a prior floating level.
         if let sheet=window.attachedSheet{sheet.level=level}
-        if let settingsWindow,settingsWindow !== window.attachedSheet{settingsWindow.level=level}
+        for panel in auxiliaryWindows.values {
+            panel.level=level
+            panel.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
+        }
     }
     func applicationDidResignActive(_ notification:Notification){
-        guard !store.floating else{return}
+        guard !store.floating,!rowMenuTracking else{return}
         updateFloatingLevel()
         // Accessory apps can keep their normal windows above the newly active
         // application after a sheet was raised. Lower this window without
@@ -2065,13 +2129,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         revealOnActiveSpace(window)
         store.refreshStorageUsage()
         offerPasteAccessOnShow()
-        // Settings follows the parent; never activate a separate desktop.
     }
     func toggle() {
         if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { hideHistoryWindow() }
         else { show() }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === settingsWindow { closeSettings(); return false }; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; hideHistoryWindow(); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { if let key=auxiliaryWindows.first(where:{$0.value === sender})?.key {closeAuxiliary(key);return false}; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; hideHistoryWindow(); return false }
     private var queueTap: CFMachPort?
     private var queueTapSource: CFRunLoopSource?
     private var queuePasteKeyHeld = false
@@ -2267,9 +2330,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case 8: if let clip=store.clips.first { store.paste(clip) }
         case 9: if let clip=store.clips.first, !clip.text.isEmpty { store.paste(clip,forcePlain:true) }
         case 30: if !store.queue.isEmpty { store.queuePasteMode.toggle() }
-        case 31:
-            show()
-            DispatchQueue.main.async { NotificationCenter.default.post(name: .ocpOpenPhoneManager,object:nil) }
+        case 31: showPhoneManager()
         case 10...29:
             let all = id >= 20 ? store.clips.filter(\.favorite) : store.clips
             let i = Int(id % 10); if all.indices.contains(i) { store.paste(all[i]) }
@@ -2376,17 +2437,8 @@ struct MainView: View {
     @ClipboardViewState private var selection = Set<UUID>()
     @ClipboardViewState private var selectionAnchor: UUID? = nil
     @ClipboardViewState private var explicitlyDeselected = false
-    @ClipboardViewState private var preview: Clip? = nil
-    @ClipboardViewState private var showNotes = false
-    @ClipboardViewState private var showPhoneManager = false
-    @ClipboardViewState private var editingClip: Clip? = nil
-    @ClipboardViewState private var rename = false
-    @ClipboardViewState private var renameID: UUID? = nil
-    @ClipboardViewState private var label = ""
     @ClipboardViewState private var confirm = false
     @ClipboardViewState private var deleteIDs=Set<UUID>()
-    @ClipboardViewState private var bulkDelete=false
-    @ClipboardViewState private var bulkItems:[Clip]=[]
     @ClipboardViewState private var clearHistory = false
     @FocusState private var searchFocused: Bool
     var results: [Clip] {
@@ -2447,7 +2499,7 @@ struct MainView: View {
         guard !ids.isEmpty else{return};deleteIDs=ids;confirm=true
     }
     private func openBulkDelete(){
-        bulkItems=results;bulkDelete=true
+        store.controller?.showBulkDelete(results,initial:selection)
     }
     var accent: Color { store.themeAccent }
     var scheme: ColorScheme? { OCPTheme.scheme(store.theme) }
@@ -2488,13 +2540,13 @@ struct MainView: View {
             .init(store.tr("Copy trimmed text"),enabled:!c.text.isEmpty){store.copyTransformed(c.text.trimmingCharacters(in:.whitespacesAndNewlines))},
             .init(store.tr("Copy uppercase"),enabled:!c.text.isEmpty){store.copyTransformed(c.text.uppercased())},
             .init(store.tr("Copy lowercase"),enabled:!c.text.isEmpty){store.copyTransformed(c.text.lowercased())},
-            .init(store.tr("Preview")){preview=c},
-            .init(store.tr("Edit content"),enabled:c.canEditText){editingClip=c},
+            .init(store.tr("Preview")){store.controller?.showPreview(c)},
+            .init(store.tr("Edit content"),enabled:c.canEditText){store.controller?.showClipEditor(c)},
             .init(store.tr(c.isPinned ? "Unpin":"Pin note")){store.togglePin(c.id)},
             .init(store.tr("Open floating window")){store.newNote(c)},
             .separator,
             .init(store.tr(c.favorite ? "Remove favorite":"Add favorite")){store.favorite([c.id])},
-            .init(store.local("Đổi tên gợi nhớ","Rename clipping")){renameID=c.id;label=c.title;rename=true},
+            .init(store.local("Đổi tên gợi nhớ","Rename clipping")){store.controller?.showRename(c)},
             .init(store.tr("Add to serial queue")){store.addQueue([c.id])},
             .separator,
             .init(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()},
@@ -2529,18 +2581,18 @@ struct MainView: View {
                 VStack(alignment: .leading, spacing: 2) { Text("Open Clipboard").font(.system(size: 19, weight: .bold)); Text(BuildInfo.label).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary) }
                 Spacer()
                 Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
-                Button { showNotes = true } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
+                Button { store.controller?.showNotes() } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
                 Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
             }.padding(.horizontal, 15).padding(.top, 8).padding(.bottom, 10)
             OCPAdaptiveToolbar {
                     action("doc.on.doc", store.tr("Copy"), short: store.local("Sao chép","Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
                     action("clipboard", store.tr("Paste"), short: store.local("Dán","Paste")) { _=store.copyBatch(selected,direct:true) }.disabled(active == nil)
-                    action("eye", store.tr("Preview"), short: store.local("Xem trước","Preview")) { preview = current }.disabled(active == nil)
+                    action("eye", store.tr("Preview"), short: store.local("Xem trước","Preview")) { if let c=current {store.controller?.showPreview(c)} }.disabled(active == nil)
                     action("star", store.tr("Favorite"), short: store.local("Yêu thích","Favorite")) { store.favorite(Set(selected.map(\.id))) }.disabled(active == nil)
                     action("text.badge.plus", store.local("Thêm vào hàng đợi","Add to queue"), short: store.local("Hàng đợi","Queue")) { store.addQueue(selected.reversed().map(\.id)) }.disabled(active == nil || tab == "Queue")
                     action(active?.isPinned == true ? "pin.slash" : "pin", store.tr(active?.isPinned == true ? "Unpin" : "Pin note"), short: active?.isPinned == true ? store.local("Bỏ ghim","Unpin") : store.local("Ghim","Pin")) { if let c = current { store.togglePin(c.id) } }.disabled(active == nil)
                     action("macwindow", store.tr("Open floating window"), short: store.local("Cửa sổ nổi","Float")) { if let c = current { store.newNote(c) } }.disabled(active == nil)
-                    action("qrcode",store.local("Quản lý qua điện thoại","Manage on phone"),short:"QR") { showPhoneManager=true }
+                    action("qrcode",store.local("Quản lý qua điện thoại","Manage on phone"),short:"QR") { store.controller?.showPhoneManager() }
             }.padding(.horizontal, 12).padding(.bottom, 4)
             if store.pasteAccessMissing || store.queueAccessMissing {
                 HStack(spacing: 8) {
@@ -2565,28 +2617,14 @@ struct MainView: View {
                 ClipInteractiveRow(clip:c,store:store,onClick:{flags,clicks in rowClick(c,modifiers:flags,clicks:clicks)},commands:{rowCommands(c)})
                     .listRowSeparator(.hidden)
                     .listRowBackground(RoundedRectangle(cornerRadius:12).fill(selection.contains(c.id) ? accent.opacity(0.22):panelColor.opacity(0.68)).padding(.vertical,3))
-                    .contextMenu {
-                        ForEach(Array(rowCommands(c).enumerated()),id:\.offset){_,command in
-                            if let title=command.title{
-                                Button(title,role:command.destructive ? .destructive:nil,action:command.action).disabled(!command.enabled)
-                            }else{Divider()}
-                        }
-                    }
             } }.listStyle(.inset).scrollContentBackground(.hidden).ocpSoftScrollEdges().onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
-            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { renameID=c.id;label = c.title; rename = true } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
+            HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { store.controller?.showRename(c) } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped().ignoresSafeArea(.container, edges: .top) }.onAppear{store.loadWallpaper();store.controller?.applyWindowTheme()}.onChange(of: systemScheme){ _ in store.controller?.applyWindowTheme() }.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
         .background(Button("") { if !searchFocused { explicitlyDeselected=false;selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
 
         .background(Button("") { deselectAll() }.keyboardShortcut("d",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
-        .sheet(item: $preview) { c in PreviewView(clip: c, store: store) }
-        .sheet(item: $editingClip) { c in ClipEditView(clip: c, store: store) }
-        .sheet(isPresented: $showNotes) { NoteListView(store: store) }
-        .sheet(isPresented: $showPhoneManager) { OCPPhoneManagerView(store:store) }
-        .onReceive(NotificationCenter.default.publisher(for:.ocpOpenPhoneManager)) { _ in showPhoneManager=true }
-        .sheet(isPresented: $rename) { VStack(alignment: .leading, spacing: 14) { Text(store.tr("Rename clipping")).font(.headline); TextField(store.tr("Label"), text: $label); HStack { Spacer(); Button(store.tr("Cancel")) { rename = false }; Button(store.tr("Save")) { if let id = renameID { store.rename(id, label.trimmingCharacters(in:.whitespacesAndNewlines)) }; renameID=nil;rename = false }.keyboardShortcut(.defaultAction) } }.padding(24).frame(width: 340) }
-        .sheet(isPresented:$bulkDelete){BulkDeleteView(store:store,items:bulkItems,initial:selection)}
         .alert(store.tr("Delete selected clippings?"), isPresented: $confirm) { Button(store.tr("Cancel"), role: .cancel) {deleteIDs=[]}; Button(store.tr("Delete"), role: .destructive) { store.delete(deleteIDs);selection.subtract(deleteIDs);deleteIDs=[] } } message: { Text(store.language=="vi" ? "Xóa \(deleteIDs.count) mục khỏi lịch sử cục bộ. Mục đã ghim hoặc yêu thích cũng bị xóa nếu được chọn." : "Remove \(deleteIDs.count) items from local history, including selected pinned or favorite items.") }
         .alert(store.tr("Clear non-favorite history?"), isPresented: $clearHistory) { Button(store.tr("Cancel"), role: .cancel) {}; Button(store.tr("Clear"), role: .destructive) { store.delete(Set(store.clips.filter { !$0.favorite && !$0.isPinned }.map(\.id))) } }
         .alert("Open Clipboard Pro", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
@@ -2595,10 +2633,6 @@ struct MainView: View {
 }
 struct PasteQueueView: View {
     @ObservedObject var store: Store
-    @ClipboardViewState private var name = ""
-    @ClipboardViewState private var naming = false
-    @ClipboardViewState private var renameClip: UUID? = nil
-    @ClipboardViewState private var renameSet: UUID? = nil
     @ClipboardViewState private var selectedSet: UUID? = nil
     @ClipboardViewState private var confirmLoad = false
     @ClipboardViewState private var confirmClear = false
@@ -2622,10 +2656,17 @@ struct PasteQueueView: View {
                     Text(store.local("Chọn bộ…","Choose set…")).tag(nil as UUID?)
                     ForEach(store.savedQueues){set in Text(set.name+" ("+String(set.items.count)+")").tag(Optional(set.id))}
                 }.labelsHidden()
-                Button(store.local("Lưu bộ","Save set")){renameClip=nil;renameSet=nil;name="";naming=true}.disabled(store.queue.isEmpty || store.queuePastePending)
+                Button(store.local("Lưu bộ","Save set")){
+                    store.controller?.showNameEditor(key:"queue-save",title:store.local("Tên bộ hàng đợi","Queue set name"),value:"",allowEmpty:false){value in
+                        store.saveQueueSet(value)
+                        selectedSet=store.savedQueues.first(where:{$0.name==value.trimmingCharacters(in:.whitespacesAndNewlines)})?.id
+                    }
+                }.disabled(store.queue.isEmpty || store.queuePastePending)
                 Menu {
                     Button(store.local("Nạp bộ","Load set")){if store.queue.isEmpty {if let id=selectedSet{store.restoreQueueSet(id)}} else{confirmLoad=true}}
-                    Button(store.local("Đổi tên bộ","Rename set")){if let set=store.savedQueues.first(where:{$0.id==selectedSet}){renameClip=nil;renameSet=set.id;name=set.name;naming=true}}
+                    Button(store.local("Đổi tên bộ","Rename set")){if let set=store.savedQueues.first(where:{$0.id==selectedSet}){
+                        store.controller?.showNameEditor(key:"queue-rename-"+set.id.uuidString,title:store.local("Tên bộ hàng đợi","Queue set name"),value:set.name,allowEmpty:false){value in store.renameQueueSet(set.id,value)}
+                    }}
                     Button(store.local("Xóa bộ","Delete set"),role:.destructive){confirmDeleteSet=true}
                 } label:{Image(systemName:"ellipsis.circle")}.disabled(selectedSet==nil || store.queuePastePending)
             }
@@ -2638,38 +2679,46 @@ struct PasteQueueView: View {
                             Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
                             Text(String((store.queue.firstIndex(of:clip.id) ?? 0)+1)).monospacedDigit().foregroundStyle(.secondary)
                             ClipRow(clip:clip,size:store.rowSize,fontSize:store.fontSize,kindLabel:store.tr(clip.kind),language:store.language)
-                            Button{renameClip=clip.id;renameSet=nil;name=clip.title;naming=true}label:{Image(systemName:"pencil")}.buttonStyle(.borderless).help(store.local("Đổi tên gợi nhớ","Rename clipping"))
+                            Button{store.controller?.showRename(clip)}label:{Image(systemName:"pencil")}.buttonStyle(.borderless).help(store.local("Đổi tên gợi nhớ","Rename clipping"))
                             Button{store.removeFromQueue([clip.id])}label:{Image(systemName:"minus.circle")}.buttonStyle(.borderless).help(store.local("Chỉ bỏ khỏi hàng đợi","Remove from queue only"))
                         }.disabled(store.queuePastePending)
                     }.onMove{store.moveQueue(from:$0,to:$1)}
                 }.listStyle(.inset).scrollContentBackground(.hidden).ocpSoftScrollEdges()
             }
         }.padding(.horizontal,14).padding(.vertical,8)
-        .sheet(isPresented:$naming){
-            VStack(alignment:.leading,spacing:12){
-                Text(renameClip != nil ? store.local("Tên gợi nhớ của mục","Clipping label") : store.local("Tên bộ hàng đợi","Queue set name")).font(.headline)
-                TextField(store.tr("Label"),text:$name)
-                HStack{Spacer();Button(store.tr("Cancel")){naming=false};Button(store.tr("Save")){
-                    if let id=renameClip {store.rename(id,name.trimmingCharacters(in:.whitespacesAndNewlines))}
-                    else if let id=renameSet{store.renameQueueSet(id,name)}
-                    else{store.saveQueueSet(name);selectedSet=store.savedQueues.first(where:{$0.name==name.trimmingCharacters(in:.whitespacesAndNewlines)})?.id}
-                    naming=false
-                }.keyboardShortcut(.defaultAction).disabled(renameClip==nil && name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
-            }.padding(24).frame(width:340)
-        }
         .alert(store.local("Thay hàng đợi hiện tại?","Replace the current queue?"),isPresented:$confirmLoad){Button(store.tr("Cancel"),role:.cancel){};Button(store.local("Nạp bộ","Load set")){if let id=selectedSet{store.restoreQueueSet(id)}}}
         .alert(store.local("Xóa hàng đợi hiện tại?","Clear current queue?"),isPresented:$confirmClear){Button(store.tr("Cancel"),role:.cancel){};Button(store.tr("Clear"),role:.destructive){store.clearQueue()}}
         .alert(store.local("Xóa bộ đã lưu?","Delete saved set?"),isPresented:$confirmDeleteSet){Button(store.tr("Cancel"),role:.cancel){};Button(store.tr("Delete"),role:.destructive){if let id=selectedSet{store.deleteQueueSet(id);selectedSet=nil}}}
     }
 }
+private struct OCPNameEditor:View {
+    @ObservedObject var store:Store
+    let title:String
+    @State var value:String
+    let allowEmpty:Bool
+    let onSave:(String)->Void
+    let onClose:()->Void
+    var body:some View {
+        VStack(alignment:.leading,spacing:12){
+            Text(title).font(.headline)
+            TextField(store.tr("Label"),text:$value)
+            HStack{
+                Spacer()
+                Button(store.tr("Cancel"),action:onClose).keyboardShortcut(.cancelAction)
+                Button(store.tr("Save")){onSave(value);onClose()}.keyboardShortcut(.defaultAction)
+                    .disabled(!allowEmpty && value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width:340)
+    }
+}
 struct BulkDeleteView:View {
     @ObservedObject var store:Store
     let items:[Clip]
-    @Environment(\.dismiss) private var dismiss
+    let onClose:()->Void
     @ClipboardViewState private var chosen:Set<UUID> = []
     @ClipboardViewState private var confirmation=false
-    init(store:Store,items:[Clip],initial:Set<UUID>){
-        self.store=store;self.items=items
+    init(store:Store,items:[Clip],initial:Set<UUID>,onClose:@escaping()->Void){
+        self.store=store;self.items=items;self.onClose=onClose
         _chosen=ClipboardViewState(initialValue:initial.intersection(Set(items.map(\.id))))
     }
     var vi:Bool{store.language=="vi"}
@@ -2695,21 +2744,21 @@ struct BulkDeleteView:View {
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }.scrollContentBackground(.hidden).frame(minHeight:220).ocpSoftScrollEdges()
-            HStack{Spacer();Button(store.tr("Cancel")){dismiss()};Button(vi ? "Xóa \(chosen.count) mục":"Delete \(chosen.count) items",role:.destructive){confirmation=true}.disabled(chosen.isEmpty)}
+            HStack{Spacer();Button(store.tr("Cancel")){onClose()};Button(vi ? "Xóa \(chosen.count) mục":"Delete \(chosen.count) items",role:.destructive){confirmation=true}.disabled(chosen.isEmpty)}
         }.padding(18).frame(minWidth:420,minHeight:400).tint(store.themeAccent)
         .alert(vi ? "Xác nhận xóa":"Confirm deletion",isPresented:$confirmation){
             Button(store.tr("Cancel"),role:.cancel){}
-            Button(store.tr("Delete"),role:.destructive){store.delete(chosen);dismiss()}
+            Button(store.tr("Delete"),role:.destructive){store.delete(chosen);onClose()}
         } message:{Text(vi ? "Xóa \(chosen.count) mục đã chọn khỏi lịch sử cục bộ, kể cả mục ghim hoặc yêu thích đã chọn." : "Delete \(chosen.count) selected local history items, including selected pinned and favorite items.")}
     }
 }
 struct NoteListView: View {
     @ObservedObject var store: Store
-    @Environment(\.dismiss) var dismiss
+    let onClose:()->Void
     @ClipboardViewState private var deleteID: UUID? = nil
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            HStack { Text(store.tr("Notes")).font(.title2.bold()); Spacer(); Button(store.tr("New note")) { store.newNote() }; Button(store.tr("Done")) { dismiss() } }
+            HStack { Text(store.tr("Notes")).font(.title2.bold()); Spacer(); Button(store.tr("New note")) { store.newNote() }; Button(store.tr("Done")) { onClose() } }
             if store.notes.isEmpty { Spacer(); Text(store.tr("No notes yet")).foregroundStyle(.secondary).frame(maxWidth:.infinity); Spacer() }
             else {
                 List(store.notes) { note in
@@ -2793,7 +2842,15 @@ private final class OCPRowMenuItem:NSMenuItem{
 struct ClipRowClickTarget: NSViewRepresentable {
     let action: (NSEvent.ModifierFlags, Int) -> Void
     let commands:()->[OCPRowCommand]
+    var rightOnly=false
     final class ClickView: NSView {
+        var rightOnly=false
+        override func hitTest(_ point:NSPoint)->NSView? {
+            if rightOnly {
+                guard let event=NSApp.currentEvent,event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) else{return nil}
+            }
+            return super.hitTest(point)
+        }
         var action: ((NSEvent.ModifierFlags, Int) -> Void)?
         var commands:(()->[OCPRowCommand])?
         override func rightMouseDown(with event:NSEvent){
@@ -2806,19 +2863,28 @@ struct ClipRowClickTarget: NSViewRepresentable {
                 item.run=command.action;item.target=item;item.isEnabled=command.enabled
                 menu.addItem(item)
             }
-            NSMenu.popUpContextMenu(menu,with:event,for:self)
+            guard let window=window else{return}
+            if !window.isKeyWindow {window.makeKey()}
+            if let controller=NSApp.delegate as? Controller {
+                controller.trackRowMenu {NSMenu.popUpContextMenu(menu,with:event,for:self)}
+            }else{
+                NSMenu.popUpContextMenu(menu,with:event,for:self)
+            }
         }
         private var downFlags: NSEvent.ModifierFlags = []
         private var downClicks = 1
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { downFlags=event.modifierFlags; downClicks=event.clickCount }
+        override func mouseDown(with event: NSEvent) {
+            if event.modifierFlags.contains(.control) {rightMouseDown(with:event);downClicks=0;return}
+            downFlags=event.modifierFlags;downClicks=event.clickCount
+        }
         override func mouseUp(with event: NSEvent) {
-            guard bounds.contains(convert(event.locationInWindow,from:nil)) else { return }
+            guard downClicks>0,bounds.contains(convert(event.locationInWindow,from:nil)) else { return }
             action?(downFlags,downClicks)
         }
     }
-    func makeNSView(context: Context) -> ClickView { let v=ClickView();v.action=action;v.commands=commands;return v }
-    func updateNSView(_ nsView: ClickView, context: Context) { nsView.action=action;nsView.commands=commands }
+    func makeNSView(context: Context) -> ClickView { let v=ClickView();v.action=action;v.commands=commands;v.rightOnly=rightOnly;return v }
+    func updateNSView(_ nsView: ClickView, context: Context) { nsView.action=action;nsView.commands=commands;nsView.rightOnly=rightOnly }
 }
 struct ClipInteractiveRow: View {
     let clip: Clip
@@ -2861,17 +2927,18 @@ struct ClipInteractiveRow: View {
                 .accessibilityLabel(store.tr(clip.isPinned ? "Unpin" : "Pin note"))
                 }
             }.frame(minWidth:61,alignment:.trailing)
+                .overlay {ClipRowClickTarget(action:{_,_ in},commands:commands,rightOnly:true)}
         }.contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }
 struct ClipEditView: View {
     let clip: Clip
     @ObservedObject var store: Store
-    @Environment(\.dismiss) private var dismiss
+    let onClose:()->Void
     @ClipboardViewState private var content: String = ""
     @ClipboardViewState private var failed = false
-    init(clip: Clip, store: Store) {
-        self.clip = clip; self.store = store
+    init(clip: Clip, store: Store,onClose:@escaping()->Void) {
+        self.clip = clip; self.store = store;self.onClose=onClose
         _content = ClipboardViewState(initialValue: clip.text)
     }
     var body: some View {
@@ -2882,8 +2949,8 @@ struct ClipEditView: View {
             if failed { Text(store.tr("Unable to save edited content; it may duplicate another item.")).font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button(store.tr("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(store.tr("Save")) { if store.editText(clip.id, content) { dismiss() } else { failed = true } }.disabled(content.isEmpty)
+                Button(store.tr("Cancel")) { onClose() }.keyboardShortcut(.cancelAction)
+                Button(store.tr("Save")) { if store.editText(clip.id, content) { onClose() } else { failed = true } }.disabled(content.isEmpty)
             }
         }.padding(20).frame(minWidth: 400, minHeight: 300).tint(store.themeAccent)
     }
@@ -2907,8 +2974,8 @@ struct ClipRow: View {
     }
 }
 struct PreviewView: View {
-    let clip: Clip; @ObservedObject var store: Store; @Environment(\.dismiss) var dismiss
-    var body: some View { VStack(alignment: .leading, spacing: 14) { HStack { VStack(alignment: .leading) { Text(clip.title.isEmpty ? store.tr(clip.kind) : clip.title).font(.title2.bold()); Text(clip.app + "  •  " + clip.date.formatted()).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(store.tr("Done")) { dismiss() }.keyboardShortcut(.cancelAction) }; Divider(); if let image = clip.image { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity) } else if !clip.files.isEmpty { List(clip.files, id: \.self) { file in HStack { Text(file.path).textSelection(.enabled); Spacer(); Button(store.tr("Reveal")) { NSWorkspace.shared.activateFileViewerSelecting([file]) }; Button(store.tr("Open")) { NSWorkspace.shared.open(file) } } }.scrollContentBackground(.hidden).ocpSoftScrollEdges() } else if !clip.text.isEmpty { ScrollView { Text(clip.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.ocpSoftScrollEdges() } else { Text("Stored formats: " + clip.items.flatMap { $0.formats.keys }.joined(separator: ", ")).textSelection(.enabled) }; Spacer(); HStack { Button(store.tr("Copy")) { store.copy(clip); dismiss() }; Button(store.tr("Paste")) { dismiss(); store.paste(clip) }; Spacer() } }.padding(20).frame(width: 560, height: 420) }
+    let clip: Clip; @ObservedObject var store: Store; let onClose:()->Void
+    var body: some View { VStack(alignment: .leading, spacing: 14) { HStack { VStack(alignment: .leading) { Text(clip.title.isEmpty ? store.tr(clip.kind) : clip.title).font(.title2.bold()); Text(clip.app + "  •  " + clip.date.formatted()).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(store.tr("Done")) { onClose() }.keyboardShortcut(.cancelAction) }; Divider(); if let image = clip.image { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity) } else if !clip.files.isEmpty { List(clip.files, id: \.self) { file in HStack { Text(file.path).textSelection(.enabled); Spacer(); Button(store.tr("Reveal")) { NSWorkspace.shared.activateFileViewerSelecting([file]) }; Button(store.tr("Open")) { NSWorkspace.shared.open(file) } } }.scrollContentBackground(.hidden).ocpSoftScrollEdges() } else if !clip.text.isEmpty { ScrollView { Text(clip.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.ocpSoftScrollEdges() } else { Text("Stored formats: " + clip.items.flatMap { $0.formats.keys }.joined(separator: ", ")).textSelection(.enabled) }; Spacer(); HStack { Button(store.tr("Copy")) { store.copy(clip); onClose() }; Button(store.tr("Paste")) { onClose(); store.paste(clip) }; Spacer() } }.padding(20).frame(width: 560, height: 420) }
 }
 struct ShortcutSettings: View {
     @ObservedObject var store: Store

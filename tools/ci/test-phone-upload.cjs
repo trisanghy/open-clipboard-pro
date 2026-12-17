@@ -3,6 +3,13 @@ const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
 const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
+const desktop=fs.readFileSync('clipboard-lab/main.swift','utf8');
+assert(!desktop.includes('.sheet(') && !desktop.includes('beginSheet('));
+assert(desktop.includes('panel.isMovableByWindowBackground=true'));
+assert(desktop.includes('guard !store.floating,!rowMenuTracking else{return}'));
+assert(desktop.includes('controller.trackRowMenu {NSMenu.popUpContextMenu'));
+assert(desktop.includes('!auxiliaryWindows.values.contains(where:{$0.isVisible})'));
+assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(geo.size)'));
 // Source contract checks: direct QR connection must retain initial consent,
 // session and token gates, and not leave a stale approval prompt in either UI.
 assert(source.includes('guard consent,!active,store.canManagePhoneClips'));
