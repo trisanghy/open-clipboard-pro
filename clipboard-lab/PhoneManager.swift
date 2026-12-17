@@ -92,7 +92,7 @@ struct OCPPrivacySettings: View {
             Divider()
             Text(store.local("Không ghi clipboard từ các app này","Ignore clipboard from these apps")).font(.headline)
             HStack {
-                TextField(store.local("Tìm tên ứng dụng…","Find app…"),text:$model.search).textFieldStyle(.roundedBorder)
+                TextField(store.local("Tìm tên ứng dụng…","Find app…"),text:$model.search).ocpField()
                 Button { model.reload(store,force:true) } label:{Image(systemName:"arrow.clockwise")}.disabled(model.loading)
             }
             if model.loading {Text(store.local("Đang tải danh sách ứng dụng…","Loading apps…")).font(.system(size:11)).foregroundStyle(.secondary)}
@@ -100,8 +100,7 @@ struct OCPPrivacySettings: View {
                 LazyVStack(alignment:.leading,spacing:5) {
                     ForEach(model.apps.filter{model.search.isEmpty || $0.name.localizedCaseInsensitiveContains(model.search)}) { app in
                         HStack {
-                            Image(systemName:"app").font(.system(size:14)).foregroundStyle(.secondary).frame(width:20,height:20)
-                            Toggle(app.name,isOn:OCPPrivacyModel.binding(store,app.id)).toggleStyle(.checkbox).lineLimit(1)
+                            Toggle(app.name,isOn:OCPPrivacyModel.binding(store,app.id)).toggleStyle(OCPFlatToggle(accent:store.themeAccent)).lineLimit(1)
                             Spacer()
                         }.padding(.vertical,4).help(app.id)
                     }
@@ -1484,8 +1483,8 @@ private struct OCPPhoneButton:ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration:Configuration)->some View {
         configuration.label.font(.system(size:13,weight:.semibold)).padding(.horizontal,13).padding(.vertical,10)
-            .foregroundStyle(primary ? Color.black.opacity(0.85) : accent)
-            .background(primary ? accent : surface,in:RoundedRectangle(cornerRadius:10,style:.continuous))
+            .foregroundStyle(primary ? accent : Color.primary)
+            .background(primary ? accent.opacity(0.19) : Color.primary.opacity(0.065),in:RoundedRectangle(cornerRadius:8,style:.continuous))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.42)
     }
 }
@@ -1801,7 +1800,7 @@ struct OCPPhoneManagerView: View {
                 Label(store.local("Thời gian chia sẻ","Sharing duration"),systemImage:"clock").font(.subheadline.weight(.semibold))
                 HStack(spacing:8){
                     HStack(spacing:5){
-                        TextField(store.local("Số phút","Minutes"),text:$minutesDraft).textFieldStyle(.plain).frame(width:38).focused($minutesFocused).onSubmit{applyDuration(minutesDraft)}
+                        TextField(store.local("Số phút","Minutes"),text:$minutesDraft).ocpField().frame(width:58).focused($minutesFocused).onSubmit{applyDuration(minutesDraft)}
                         Text(store.local("phút","min")).font(.caption).foregroundStyle(.secondary)
                     }.padding(10).background(palette.canvas,in:RoundedRectangle(cornerRadius:10,style:.continuous))
                     Button{applyDuration(minutesDraft)}label:{Label(store.local("Áp dụng","Apply"),systemImage:"checkmark").frame(maxWidth:.infinity)}
@@ -1839,7 +1838,7 @@ struct OCPPhoneManagerView: View {
             }
         }.padding(16).frame(width:session.active || session.connectionFailed ? 460 : 560).fixedSize(horizontal:false,vertical:true)
             .background(GeometryReader{geo in Color.clear.onAppear{onSizeChange(geo.size)}.onChange(of:geo.size){onSizeChange($0)}})
-            .background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
+            .background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent).ocpControls(accent)
             .alert(store.local("Tải và cài Cloudflared?","Download and install Cloudflared?"),isPresented:$confirmCloudDownload){
                 Button(store.local("Tải và cài đặt","Download and install")){session.start(store,allowDownload:true)}
                 Button(store.local("Hủy","Cancel"),role:.cancel){}

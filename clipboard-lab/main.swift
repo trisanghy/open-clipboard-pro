@@ -668,8 +668,88 @@ private struct OCPThemedPanel<Content:View>:View {
         content.frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(store.appearancePalette(light:systemScheme == .light).canvas)
             .tint(store.themeAccent)
+            .ocpControls(store.themeAccent)
             .preferredColorScheme(OCPTheme.scheme(store.theme))
             .environment(\.locale,Locale(identifier:store.language))
+    }
+}
+// Shared sidebar-inspired controls: no native bezel, gradient or outline.
+struct OCPFlatButton: ButtonStyle {
+    let accent:Color
+    var primary=false
+    var compact=false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration:Configuration)->some View {
+        let tint = primary || configuration.role == .destructive ? (configuration.role == .destructive ? Color.red : accent) : Color.primary
+        return configuration.label
+            .font(.system(size:13,weight:primary ? .semibold : .medium))
+            .padding(.horizontal,compact ? 7:11)
+            .frame(minHeight:compact ? 26:30)
+            .foregroundStyle(primary || configuration.role == .destructive ? tint : Color.primary)
+            .background(tint.opacity(configuration.isPressed ? 0.23 : primary ? 0.19 : 0.065),in:RoundedRectangle(cornerRadius:8))
+            .contentShape(RoundedRectangle(cornerRadius:8))
+            .opacity(enabled ? 1:0.42)
+    }
+}
+struct OCPFlatToggle: ToggleStyle {
+    let accent:Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration:Configuration)->some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing:7) {
+                RoundedRectangle(cornerRadius:5)
+                    .fill(configuration.isOn ? accent.opacity(0.23):Color.primary.opacity(0.08))
+                    .frame(width:18,height:18)
+                    .overlay {
+                        if configuration.isOn {
+                            Image(systemName:"checkmark").font(.system(size:11,weight:.bold)).foregroundStyle(accent)
+                        }
+                    }
+                configuration.label
+            }.contentShape(Rectangle()).foregroundStyle(Color.primary)
+        }.buttonStyle(.plain).opacity(enabled ? 1:0.42)
+            .accessibilityRepresentation {
+                Toggle(isOn:configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
+            }
+    }
+}
+struct OCPFlatMenu<Value:Hashable>: View {
+    let title:String
+    @Binding var selection:Value
+    let options:[(Value,String)]
+    let accent:Color
+    @Environment(\.isEnabled) private var enabled
+    var body:some View {
+        Menu {
+            ForEach(options.indices,id:\.self) { index in
+                Button { selection=options[index].0 } label: {
+                    if selection==options[index].0 { Label(options[index].1,systemImage:"checkmark") }
+                    else { Text(options[index].1) }
+                }
+            }
+        } label: {
+            HStack(spacing:8) {
+                Text(options.first(where:{$0.0==selection})?.1 ?? title).lineLimit(1)
+                Spacer(minLength:5)
+                Image(systemName:"chevron.up.chevron.down").font(.system(size:10,weight:.semibold)).foregroundStyle(accent)
+            }.padding(.horizontal,10).frame(minHeight:30)
+                .background(Color.primary.opacity(0.065),in:RoundedRectangle(cornerRadius:8))
+                .contentShape(RoundedRectangle(cornerRadius:8))
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .opacity(enabled ? 1:0.42)
+            .accessibilityLabel(title)
+            .accessibilityValue(options.first(where:{$0.0==selection})?.1 ?? "")
+    }
+}
+extension View {
+    func ocpControls(_ accent:Color)->some View {
+        self.buttonStyle(OCPFlatButton(accent:accent))
+            .toggleStyle(OCPFlatToggle(accent:accent))
+    }
+    func ocpField()->some View {
+        self.textFieldStyle(.plain)
+            .padding(.horizontal,10).frame(minHeight:30)
+            .background(Color.primary.opacity(0.065),in:RoundedRectangle(cornerRadius:8))
     }
 }
 struct OCPSoftButton: ButtonStyle {
@@ -751,8 +831,7 @@ struct OCPThemeGrid: View {
                             if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).font(.system(size:10))}
                         }.font(.system(size:12))
                     }.padding(7).padding(.bottom,3).frame(maxWidth:.infinity)
-                    .background(Color.primary.opacity(0.015),in:RoundedRectangle(cornerRadius:12))
-                    .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(active ? store.themeAccent:Color.primary.opacity(0.14),lineWidth:active ? 1.8:1))
+                    .background(active ? store.themeAccent.opacity(0.19):Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
                     .contentShape(RoundedRectangle(cornerRadius:12))
                 }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
                     .accessibilityAddTraits(active ? .isSelected:[])
@@ -2816,7 +2895,7 @@ struct MainView: View {
                     Image(systemName:"exclamationmark.shield").foregroundStyle(.orange)
                     Text(store.pasteAccessMissing ? store.local("Thiếu quyền dán","Paste access required") : store.local("Thiếu quyền hàng đợi","Queue access required")).font(.caption.weight(.medium))
                     Spacer(minLength: 0)
-                    Button(store.local("Cấp quyền ngay","Grant access")) { store.controller?.requestPasteAccess(includeInput:store.queueAccessMissing, explicit:true) }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button(store.local("Cấp quyền ngay","Grant access")) { store.controller?.requestPasteAccess(includeInput:store.queueAccessMissing, explicit:true) }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true)).controlSize(.small)
                     Button(store.local("Kiểm tra lại","Check again")) { store.controller?.refreshPasteAccess(); store.controller?.configurePasteMonitor() }.controlSize(.small)
                 }.padding(8).background(panelColor,in:RoundedRectangle(cornerRadius:8)).padding(.horizontal,12).padding(.top,4)
             }
@@ -2842,7 +2921,7 @@ struct MainView: View {
             }.ocpSoftScrollEdges().onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { store.controller?.showRename(c) } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
-        }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped().ignoresSafeArea(.container, edges: .top) }.onAppear{store.loadWallpaper();store.controller?.applyWindowTheme()}.onChange(of: systemScheme){ _ in store.controller?.applyWindowTheme() }.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
+        }.ocpControls(store.themeAccent).frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped().ignoresSafeArea(.container, edges: .top) }.onAppear{store.loadWallpaper();store.controller?.applyWindowTheme()}.onChange(of: systemScheme){ _ in store.controller?.applyWindowTheme() }.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
         .background(Button("") { _=store.copyBatch(selected,direct:true) }.keyboardShortcut(.return, modifiers: []).opacity(0).frame(width: 0,height: 0))
         .background(Button("") { if !searchFocused { explicitlyDeselected=false;selection=Set(results.map(\.id));selectionAnchor=results.first?.id } }.keyboardShortcut("a",modifiers:.command).disabled(searchFocused).opacity(0).frame(width:0,height:0))
 
@@ -2874,10 +2953,7 @@ struct PasteQueueView: View {
             Toggle(store.local("Cmd+V dán mục tiếp theo","Cmd+V pastes next item"),isOn:$store.queuePasteMode).disabled(store.queue.isEmpty)
             Text(store.local("Chỉ bật khi cần; hết hàng đợi sẽ tự tắt. Kéo hàng để đổi thứ tự.","Enable only when needed; turns off when empty. Drag rows to reorder.")).font(.caption).foregroundStyle(.secondary)
             HStack {
-                Picker(store.local("Bộ đã lưu","Saved sets"),selection:$selectedSet) {
-                    Text(store.local("Chọn bộ…","Choose set…")).tag(nil as UUID?)
-                    ForEach(store.savedQueues){set in Text(set.name+" ("+String(set.items.count)+")").tag(Optional(set.id))}
-                }.labelsHidden()
+                OCPFlatMenu(title:store.local("Bộ đã lưu","Saved sets"),selection:$selectedSet,options:[(nil as UUID?,store.local("Chọn bộ…","Choose set…"))]+store.savedQueues.map{(Optional($0.id),$0.name+" ("+String($0.items.count)+")")},accent:store.themeAccent)
                 Button(store.local("Lưu bộ","Save set")){
                     store.controller?.showNameEditor(key:"queue-save",title:store.local("Tên bộ hàng đợi","Queue set name"),value:"",allowEmpty:false){value in
                         store.saveQueueSet(value)
@@ -2931,7 +3007,7 @@ private struct OCPNameEditor:View {
     var body:some View {
         VStack(alignment:.leading,spacing:12){
             Text(title).font(.headline)
-            TextField(store.tr("Label"),text:$value)
+            TextField(store.tr("Label"),text:$value).ocpField()
             HStack{
                 Spacer()
                 Button(store.tr("Cancel"),action:onClose).keyboardShortcut(.cancelAction)
@@ -3031,7 +3107,7 @@ struct PinnedNoteView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                TextField(store.tr("Note title"),text:titleBinding).textFieldStyle(.plain).font(.headline)
+                TextField(store.tr("Note title"),text:titleBinding).ocpField().font(.headline)
                 Button { store.controller?.setNoteFloating(id, !(note?.floating ?? true)) } label: { Image(systemName: (note?.floating ?? true) ? "pin.fill" : "pin") }.buttonStyle(.borderless).help(store.tr("Keep on top"))
                 Menu { ForEach(["Yellow","Mint","Blue note","Pink note","Purple note","White"],id:\.self) { color in Button(store.tr(color)) { store.editNote(id) { $0.color = color } } } } label: { Image(systemName:"paintpalette") }.menuStyle(.borderlessButton).fixedSize().help(store.tr("Note color"))
             }
@@ -3256,14 +3332,14 @@ struct ShortcutSettings: View {
             HStack {
                 Text(store.language == "vi" ? "Chọn phím" : "Choose key").font(.headline)
                 Spacer()
-                Picker("", selection: $chosenCode) { ForEach(keyChoices, id: \.code) { Text($0.key).tag($0.code) } }.labelsHidden().frame(width: 145)
+                OCPFlatMenu(title:store.local("Chọn phím","Choose key"),selection:$chosenCode,options:keyChoices.map{($0.code,$0.key)},accent:store.themeAccent).frame(width:145)
             }
             HStack(spacing: 12) {
                 Toggle("⌘ Cmd", isOn: $command)
                 Toggle("⌃ Ctrl", isOn: $control)
                 Toggle("⌥ Opt", isOn: $option)
                 Toggle("⇧ Shift", isOn: $shift)
-            }.toggleStyle(.checkbox)
+            }.toggleStyle(OCPFlatToggle(accent:store.themeAccent))
             HStack {
                 Text(chosenShortcut.label).font(.headline.monospaced())
                 Spacer()
@@ -3310,7 +3386,7 @@ struct ShortcutSettings: View {
                     store.disabledShortcuts.insert(name)
                     store.controller?.registerKeys()
                 } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.borderless).disabled(store.disabledShortcuts.contains(name) || store.globalShortcuts[name] == nil).help(store.language == "vi" ? "Bỏ phím tắt" : "Remove shortcut")
+                    .buttonStyle(OCPFlatButton(accent:store.themeAccent,compact:true)).disabled(store.disabledShortcuts.contains(name) || store.globalShortcuts[name] == nil).help(store.language == "vi" ? "Bỏ phím tắt" : "Remove shortcut")
             }
             if choosing == name { choiceEditor }
         }
@@ -4095,7 +4171,7 @@ struct OCPUpdateView: View {
                 Label(upToDate ? store.local("Kiểm tra lại bản mới","Check again for updates") : store.local("Cập nhật bản mới nhất","Update latest"),
                       systemImage:upToDate ? "checkmark.circle" : "arrow.down.circle.fill")
                     .frame(maxWidth:.infinity)
-            }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked || loadingList)
+            }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true)).controlSize(.regular).disabled(locked || loadingList)
             Toggle(store.local("Tự động cập nhật","Auto update"),isOn:$store.automaticUpdates)
             Divider()
             HStack {
@@ -4114,7 +4190,7 @@ struct OCPUpdateView: View {
             if let c=choice {
                 HStack {
                     Button(OCPUpdater.isInstalled(c) ? store.local("Đang dùng","Installed") : store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
-                        .buttonStyle(.borderedProminent).disabled(locked || OCPUpdater.isInstalled(c))
+                        .buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true)).disabled(locked || OCPUpdater.isInstalled(c))
                     Spacer()
                 }
             }
@@ -4200,14 +4276,14 @@ struct OCPPermissionSettings: View {
                 Button { check() } label: {
                     Label(store.local("Kiểm tra quyền","Check permissions"), systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).controlSize(.regular)
+                }.buttonStyle(OCPFlatButton(accent:store.themeAccent)).controlSize(.regular)
                 Button {
                     store.controller?.requestPasteAccess(includeInput: true, explicit: true)
                     lastCheck = Date();readPermissions()
                 } label: {
                     Label(store.local("Cấp quyền","Grant access"), systemImage: "lock.open")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).controlSize(.regular)
+                }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true)).controlSize(.regular)
             }
             if detailed {
                 HStack {
@@ -4241,22 +4317,12 @@ struct OCPGeneralSettings: View {
                 HStack {
                     Text(store.tr("Language"))
                     Spacer(minLength: 8)
-                    Picker("", selection: $store.language) {
-                        ForEach(Store.localeNames.map{$0.0},id:\.self) { code in
-                            Text(Store.localeNames.first(where:{$0.0==code})?.1 ?? code).tag(code)
-                        }
-                    }.labelsHidden().frame(maxWidth: 200)
+                    OCPFlatMenu(title:store.tr("Language"),selection:$store.language,options:Store.localeNames.map{($0.0,$0.1)},accent:store.themeAccent).frame(maxWidth:200)
                 }
                 HStack {
                     Text(store.tr("History limit"))
                     Spacer(minLength: 8)
-                    Picker("", selection: $store.limit) {
-                        Text("100").tag(100)
-                        Text("1,000").tag(1000)
-                        Text("5,000").tag(5000)
-                        Text("10,000").tag(10000)
-                        Text(store.tr("Unlimited")).tag(0)
-                    }.labelsHidden().frame(maxWidth: 200)
+                    OCPFlatMenu(title:store.tr("History limit"),selection:$store.limit,options:[(100,"100"),(1000,"1,000"),(5000,"5,000"),(10000,"10,000"),(0,store.tr("Unlimited"))],accent:store.themeAccent).frame(maxWidth:200)
                 }
                 Divider()
                 Toggle(store.tr("Paste text without formatting"), isOn: $store.plain)
@@ -4341,7 +4407,7 @@ struct SettingsView: View {
             Image(systemName:"gearshape").font(.system(size:18,weight:.medium)).foregroundStyle(store.themeAccent)
             Text(store.tr("Settings")).font(.system(size:18,weight:.semibold))
             Spacer()
-            Button(store.tr("Done")) { onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
+            Button(store.tr("Done")) { onClose() }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true)).keyboardShortcut(.cancelAction)
         }.padding(.horizontal,18).frame(height:58)
     }
     private var selectedPage: AnyView {
@@ -4388,6 +4454,7 @@ struct SettingsView: View {
         return layout.font(.system(size:13)).controlSize(.regular)
             .background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme))
             .tint(store.themeAccent)
+            .ocpControls(store.themeAccent)
             .transaction { transaction in
                 transaction.animation=nil
                 transaction.disablesAnimations=true
@@ -4462,7 +4529,6 @@ private struct OCPApplicationColorEditor: View {
                 wheel
                 VStack(alignment:.leading,spacing:9){
                     RoundedRectangle(cornerRadius:8).fill(draft).frame(height:32)
-                        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(Color.primary.opacity(0.12),lineWidth:1))
                     Slider(value:$brightness,in:0...1)
                     Text(store.local("Độ sáng","Brightness")).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth:.infinity)
@@ -4471,7 +4537,7 @@ private struct OCPApplicationColorEditor: View {
                 Spacer()
                 Button(action:onCancel){Text(store.local("Hủy","Cancel"))}
                 Button(action:save){Text(store.local("Lưu","Save"))}
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true))
             }
         }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:10))
     }
@@ -4486,7 +4552,7 @@ private struct OCPAppearanceSettings: View {
         Button(action:action){
             Circle().fill(color).frame(width:16,height:16)
                 .overlay{if active {Image(systemName:"checkmark").font(.system(size:9,weight:.bold)).foregroundStyle(Color.black.opacity(0.8))}}
-                .padding(3).overlay(Circle().strokeBorder(active ? color:Color.clear,lineWidth:1.2))
+                .padding(3).background(active ? color.opacity(0.20):Color.clear,in:Circle())
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
             .accessibilityAddTraits(active ? .isSelected:[])
     }
@@ -4506,10 +4572,9 @@ private struct OCPAppearanceSettings: View {
         let active=target=="accent" ? store.accentName=="Custom":store.theme=="Custom"
         let color=target=="accent" ? store.themeAccent:store.appearancePalette().accent
         return Button{colorEditor=colorEditor==target ? nil:target}label:{
-            Circle().fill(active ? color:Color.clear).frame(width:16,height:16)
-                .overlay(Circle().strokeBorder(active ? color:Color.secondary,style:StrokeStyle(lineWidth:1,dash:[2,2])))
+            Circle().fill(active ? color:Color.primary.opacity(0.08)).frame(width:16,height:16)
                 .overlay(Image(systemName:"plus").font(.system(size:10,weight:.medium)).foregroundStyle(active ? Color.black:Color.secondary))
-                .padding(3).overlay(Circle().strokeBorder(active ? color:Color.clear,lineWidth:1.2))
+                .padding(3).background(active ? color.opacity(0.20):Color.clear,in:Circle())
         }.buttonStyle(.plain).help(store.local("Màu tùy chọn","Custom color"))
             .accessibilityLabel(store.local("Màu tùy chọn","Custom color"))
             .accessibilityAddTraits(active ? .isSelected:[])
@@ -4555,7 +4620,6 @@ private struct OCPAppearanceSettings: View {
             }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             .background(store.appearancePalette(light:OCPTheme.systemIsLight()).canvas,in:RoundedRectangle(cornerRadius:16))
-            .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.13),lineWidth:1))
     }
     var body: some View {
         ScrollView {
@@ -4581,7 +4645,7 @@ private struct OCPSoundSettings: View {
         ScrollView {
                 VStack(alignment:.leading,spacing:14) {
                     Toggle(store.tr("Enable sounds"),isOn:$store.soundEnabled)
-                    Picker(store.tr("Sound theme"),selection:$store.soundTheme) { ForEach(ClipboardSound.themes,id:\.self) { Text(store.tr($0)).tag($0) } }
+                    HStack { Text(store.tr("Sound theme")); OCPFlatMenu(title:store.tr("Sound theme"),selection:$store.soundTheme,options:ClipboardSound.themes.map{($0,store.tr($0))},accent:store.themeAccent) }
                     ResponsiveSettingSlider(value:$store.soundVolume,in:0...1,step:0.05){v in store.tr("Sound volume")+" "+String(Int((v*100).rounded()))+"%"}
                     Divider()
                     HStack { Toggle(store.tr("Copy sound"),isOn:$store.soundCopy); Spacer(); Button(store.tr("Listen")) { store.playCue(.copy,preview:true) } }
@@ -4682,7 +4746,7 @@ struct LANPairView: View {
             HStack {
                 Text(tr("Ngưỡng tự gửi ảnh/tệp","Automatic image/file limit"))
                 Spacer()
-                TextField("5",text:$limitText).frame(width:110).onSubmit{saveLimit()}
+                TextField("5",text:$limitText).ocpField().frame(width:110).onSubmit{saveLimit()}
                 Text("MiB")
                 Button(tr("Lưu","Save")){saveLimit()}
             }.onAppear{limitText=store.liveLimitMB}
@@ -4699,13 +4763,13 @@ struct LANPairView: View {
                 ForEach(info.split(separator:"\n").map(String.init),id:\.self) { peer in Button(peer) {ip=peer;start(false)} }
                 if info.isEmpty {Text(tr("Không thấy thiết bị. Có thể nhập IP nội bộ bên dưới.","No devices found. Enter local IP below.")).font(.caption)}
             }
-            if !store.livePaired && [0,3,10].contains(state) { HStack { TextField(tr("IP nội bộ của máy kia","Peer local IP"),text:$ip);Button(tr("Kết nối","Connect")){start(false)}.disabled(ip.isEmpty) } }
+            if !store.livePaired && [0,3,10].contains(state) { HStack { TextField(tr("IP nội bộ của máy kia","Peer local IP"),text:$ip).ocpField();Button(tr("Kết nối","Connect")){start(false)}.disabled(ip.isEmpty) } }
             if state==1 {Text(tr("Đang chờ máy kia quét và chọn thiết bị. Còn \(info) lượt kết nối.","Waiting for peer to scan and connect. \(info) connection attempts left."))}
             if state==2 {ProgressView(tr("Đang quét…","Scanning…"))}
             if state==4 || state==8 {ProgressView(tr("Đang kết nối / trao đổi…","Connecting / exchanging…"))}
             if state==5 || state==7 {Text(code).font(.system(size:32,weight:.semibold,design:.monospaced)).textSelection(.disabled);Text(tr("Nhập mã này trên máy kia. Chỉ chấp nhận thiết bị bạn đang thao tác.","Enter this code on the other device. Only approve the device you are operating."))}
-            if state==6 {HStack {TextField(tr("Mã 6 số","6-digit code"),text:$entered).onChange(of:entered){entered=String($0.filter{$0.isASCII && $0.isNumber}.prefix(6))};Button(tr("Xác nhận mã","Confirm code")){_ = entered.withCString { ocp_lan_submit($0) };entered=""}.disabled(entered.count != 6)};if !info.isEmpty {Text(tr("Sai mã. Còn \(info) lần.","Wrong code. \(info) attempts left.")).foregroundStyle(.orange)}}
-            if state==7 {Button(tr("Đồng ý trao đổi mục yêu thích","Approve favorite exchange")){_=ocp_lan_approve()}.buttonStyle(.borderedProminent)}
+            if state==6 {HStack {TextField(tr("Mã 6 số","6-digit code"),text:$entered).ocpField().onChange(of:entered){entered=String($0.filter{$0.isASCII && $0.isNumber}.prefix(6))};Button(tr("Xác nhận mã","Confirm code")){_ = entered.withCString { ocp_lan_submit($0) };entered=""}.disabled(entered.count != 6)};if !info.isEmpty {Text(tr("Sai mã. Còn \(info) lần.","Wrong code. \(info) attempts left.")).foregroundStyle(.orange)}}
+            if state==7 {Button(tr("Đồng ý trao đổi mục yêu thích","Approve favorite exchange")){_=ocp_lan_approve()}.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true))}
             if state==10 {Text(tr("Kết nối thất bại hoặc hết hạn: ","Connection failed or expired: ")+info).foregroundStyle(.orange)}
             if !result.isEmpty {Text(result).font(.caption)}
         }.onReceive(clock){_ in tick()}.onDisappear {ocp_lan_stop()}
@@ -5019,7 +5083,6 @@ private struct TrisanghyEcosystemCredits: View {
                     Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption)
                 }.padding(.horizontal,12).padding(.vertical,11).frame(maxWidth:.infinity,alignment:.leading)
                     .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius:10))
-                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.primary.opacity(0.09),lineWidth:1))
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).frame(maxWidth:.infinity)
             if expanded {
@@ -5041,7 +5104,6 @@ private struct TrisanghyEcosystemCredits: View {
                             Image(systemName:selectedApp == i ? "chevron.down" : "chevron.right").font(.caption)
                         }.padding(.horizontal,12).padding(.vertical,11).frame(maxWidth:.infinity,alignment:.leading)
                     .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius:10))
-                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.primary.opacity(0.09),lineWidth:1))
                     .contentShape(Rectangle())
                     }.buttonStyle(.plain).frame(maxWidth:.infinity)
                     if selectedApp == i {

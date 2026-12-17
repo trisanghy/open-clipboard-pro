@@ -58,6 +58,12 @@ assert(scrollChrome.includes('scroller.controlSize = .small'));
 assert(!scrollChrome.includes('scroller.isHidden=true') && !scrollChrome.includes('scroller.alphaValue=0'));
 assert(!scrollChrome.includes('scroll.hasVerticalScroller=false') && !scrollChrome.includes('scroll.hasHorizontalScroller=false'));
 assert(!desktop.includes('self.scrollIndicators(.hidden)'));
+assert(desktop.includes('struct OCPFlatButton: ButtonStyle') && desktop.includes('struct OCPFlatToggle: ToggleStyle') && desktop.includes('struct OCPFlatMenu<Value:Hashable>'));
+assert(!desktop.includes('.buttonStyle(.borderedProminent)') && !desktop.includes('.buttonStyle(.bordered)'));
+assert(!source.includes('.textFieldStyle(.roundedBorder)'));
+assert(desktop.includes('text:$limitText).ocpField()') && desktop.includes('text:$ip).ocpField()') && desktop.includes('text:$entered).ocpField()'));
+assert(source.includes('OCPPrivacyModel.binding(store,app.id)).toggleStyle(OCPFlatToggle'));
+assert(desktop.includes('selection:$store.language,options:') && desktop.includes('selection:$store.soundTheme,options:'));
 // Source contract checks: direct QR connection must retain initial consent,
 // session and token gates, and not leave a stale approval prompt in either UI.
 assert(source.includes('guard consent,!active,store.canManagePhoneClips'));
