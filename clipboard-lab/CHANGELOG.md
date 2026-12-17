@@ -1,3 +1,6 @@
+# macOS 0.2.67 — fullscreen dismissal and agreed appearance layout
+- Handle external mouse clicks on all managed panels without relying on active-Space flags; use global/local mouse monitoring and a non-intercepting button-state fallback. Keep native dialogs and internal clicks protected. Match appearance reference with Light, Dark, System and AMOLED previews, accent circles, reset, and secondary palettes below. Preserve the 15-minute auto-update policy. Native interaction and visual verification pending.
+
 # macOS 0.2.66 — redesigned appearance and immediate manual update check
 - Group all themes into borderless appearance cards with larger window previews and dedicated accent, wallpaper and sizing sections. Outside clicks hide all managed windows, including notes, while preserving modal protection and clipboard capture. Restore 15-minute idle auto-update interval; manual refresh uses uncached verified pointers concurrently and does not block on historical builds. Native verification pending.
 

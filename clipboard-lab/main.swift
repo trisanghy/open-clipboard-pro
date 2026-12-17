@@ -142,7 +142,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.66"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.67"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -692,41 +692,54 @@ struct OCPThemeGrid: View {
     @ObservedObject var store: Store
     @Environment(\.colorScheme) private var systemScheme
     var names:[String]=OCPTheme.names
+    private var columns:[GridItem]{Array(repeating:GridItem(.flexible(minimum:70),spacing:8),count:4)}
+    private func preview(_ name:String)->some View {
+        let p=OCPTheme.palette(name,light:systemScheme == .light)
+        let inner=name=="System" ? OCPTheme.palette("Dark"):p
+        let accent=store.themeAccent
+        return VStack(alignment:.leading,spacing:6){
+            HStack(spacing:3){
+                ForEach([Color.red.opacity(0.65),Color.orange.opacity(0.7),Color.green.opacity(0.65)],id:\.self){color in
+                    Circle().fill(color).frame(width:5,height:5)
+                }
+                Spacer(minLength:0)
+            }
+            HStack(spacing:4){
+                VStack(alignment:.leading,spacing:5){
+                    Capsule().fill(accent.opacity(0.8)).frame(height:7)
+                    ForEach(0..<3){_ in Capsule().fill(inner.accent.opacity(0.25)).frame(height:3)}
+                    Spacer(minLength:0)
+                }.padding(5).frame(width:27).background(inner.surface,in:RoundedRectangle(cornerRadius:5))
+                VStack(alignment:.leading,spacing:5){
+                    Capsule().fill(inner.accent.opacity(0.35)).frame(width:22,height:4)
+                    RoundedRectangle(cornerRadius:4).fill(accent.opacity(0.22)).frame(height:13)
+                        .overlay(Capsule().fill(accent).frame(width:18,height:3))
+                    RoundedRectangle(cornerRadius:4).fill(accent).frame(width:22,height:9)
+                    Spacer(minLength:0)
+                }.padding(5).frame(maxWidth:.infinity,alignment:.leading).background(inner.surface,in:RoundedRectangle(cornerRadius:5))
+            }
+        }.padding(7).frame(height:78)
+            .background(name=="System" ? OCPTheme.palette("Light").canvas:p.canvas,in:RoundedRectangle(cornerRadius:9))
+    }
+    private func symbol(_ name:String)->String{
+        switch name {case "Light":return "sun.max";case "Dark":return "moon";case "System":return "display";case "AMOLED":return "moon.stars";default:return "paintpalette"}
+    }
     var body: some View {
-        LazyVGrid(columns:[GridItem(.adaptive(minimum:132),spacing:10)],spacing:10){
+        LazyVGrid(columns:columns,spacing:8){
             ForEach(names,id:\.self){name in
-                let p=OCPTheme.palette(name,light:systemScheme == .light)
                 let active=store.theme==name
-                Button {
-                    store.theme=name
-                    store.accentName="Theme"
-                } label:{
-                    VStack(alignment:.leading,spacing:8){
-                        HStack(spacing:5){
-                            VStack(alignment:.leading,spacing:5){
-                                Circle().fill(p.accent).frame(width:9,height:9)
-                                ForEach(0..<3){_ in Capsule().fill(p.accent.opacity(0.28)).frame(width:15,height:3)}
-                                Spacer(minLength:0)
-                            }.padding(7).frame(width:30).background(p.surface.opacity(0.9))
-                            VStack(alignment:.leading,spacing:5){
-                                HStack{Capsule().fill(p.accent).frame(width:28,height:4);Spacer(minLength:0)}
-                                ForEach(0..<3){index in
-                                    HStack(spacing:4){
-                                        RoundedRectangle(cornerRadius:3).fill(p.accent.opacity(index==0 ? 0.8:0.25)).frame(width:10,height:10)
-                                        Capsule().fill(p.accent.opacity(0.24)).frame(height:4)
-                                    }.padding(4).background(p.surface,in:RoundedRectangle(cornerRadius:5))
-                                }
-                            }.padding(6)
-                        }.frame(height:80).background(p.canvas,in:RoundedRectangle(cornerRadius:10)).clipShape(RoundedRectangle(cornerRadius:10))
-                        HStack(spacing:5){
-                            Text(store.tr(name)).font(.system(size:12,weight:active ? .semibold:.medium)).lineLimit(1)
-                            Spacer(minLength:0)
-                            Circle().fill(p.accent).frame(width:9,height:9)
-                            if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(store.themeAccent)}
-                        }
-                    }.padding(8).frame(maxWidth:.infinity,alignment:.leading)
-                    .background(active ? store.themeAccent.opacity(0.18):Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
-                    .contentShape(RoundedRectangle(cornerRadius:14))
+                Button {store.theme=name} label:{
+                    VStack(spacing:9){
+                        preview(name)
+                        HStack(spacing:4){
+                            Image(systemName:symbol(name))
+                            Text(store.tr(name)).lineLimit(1).minimumScaleFactor(0.7)
+                            if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)}
+                        }.font(.system(size:11,weight:.medium))
+                    }.padding(7).frame(maxWidth:.infinity)
+                    .background(Color.primary.opacity(active ? 0.045:0.018),in:RoundedRectangle(cornerRadius:13))
+                    .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(active ? store.themeAccent:Color.primary.opacity(0.12),lineWidth:active ? 1.8:1))
+                    .contentShape(RoundedRectangle(cornerRadius:13))
                 }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
                     .accessibilityAddTraits(active ? .isSelected:[])
             }
@@ -1227,6 +1240,8 @@ final class Store: ObservableObject {
         case "Purple": return Color(red: 0.737, green: 0.486, blue: 1)
         case "Blue": return .blue
         case "Green": return .green
+        case "Teal": return OCPTheme.color(0x40B5B1)
+        case "Gray": return OCPTheme.color(0x969BA6)
         case "Pink": return .pink
         case "Orange": return .orange
         default: break
@@ -1872,6 +1887,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var auxiliaryWindows: [String:NSWindow] = [:]
     private var rowMenuTracking=false
     private var outsideClickMonitor:Any?
+    private var localOutsideClickMonitor:Any?
+    private var outsideClickFallback:Timer?
+    private var lastMouseButtons=0
     private var presentationGeneration:UInt64=0
     private var updateTimer: Timer?
     private var lastAutomaticCheck = Date.distantPast
@@ -1947,21 +1965,56 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         visible && !blocked && !protectedFrames.contains(where:{$0.contains(point)})
     }
     private var historyDismissalBlocked:Bool {
-        rowMenuTracking || NSApp.modalWindow != nil || window?.attachedSheet != nil ||
-        auxiliaryWindows.values.contains(where:{$0.attachedSheet != nil})
+        rowMenuTracking || statusItem?.menu != nil || NSApp.modalWindow != nil || window?.attachedSheet != nil ||
+        auxiliaryWindows.values.contains(where:{$0.attachedSheet != nil}) ||
+        noteWindows.values.contains(where:{$0.attachedSheet != nil})
+    }
+    private var managedClipboardWindows:[NSWindow] {
+        guard let window else{return []}
+        return [window]+Array(auxiliaryWindows.values)+noteWindows.values.map{$0 as NSWindow}
+    }
+    private func dismissOutsideWindows(at point:NSPoint){
+        // AppKit's active-Space flag can be false for a visible nonactivating
+        // panel above a fullscreen app. Use actual visibility, not that flag.
+        let visible=managedClipboardWindows.filter{$0.isVisible && !$0.isMiniaturized}
+        var protectedFrames=visible.map(\.frame)
+        // Do not include all NSApp.windows: hidden/transparent helper windows
+        // may cover the entire display and swallow every outside click.
+        protectedFrames += NSApp.windows.filter{$0 is NSColorPanel && $0.isVisible}.map(\.frame)
+        if let button=statusItem?.button,let host=button.window,host.isVisible {
+            protectedFrames.append(host.convertToScreen(button.convert(button.bounds,to:nil)))
+        }
+        if Self.shouldDismissHistoryOnOutsideClick(visible:!visible.isEmpty,
+            blocked:historyDismissalBlocked,point:point,protectedFrames:protectedFrames){
+            self.hideAllClipboardWindows()
+        }
     }
     private func configureOutsideClickMonitor() {
-        guard outsideClickMonitor == nil else{return}
-        outsideClickMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] _ in
-            guard let self,let window=self.window else{return}
-            let ownWindows=[window]+Array(self.auxiliaryWindows.values)+self.noteWindows.values.map{$0 as NSWindow}
-            var protectedFrames=(ownWindows+NSApp.windows).filter{$0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace}.map(\.frame)
-            if let status=self.statusItem?.button?.window,status.isVisible {protectedFrames.append(status.frame)}
-            if Self.shouldDismissHistoryOnOutsideClick(visible:ownWindows.contains(where:{$0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace}),
-                blocked:self.historyDismissalBlocked,point:NSEvent.mouseLocation,protectedFrames:protectedFrames) {
-                self.hideAllClipboardWindows()
-            }
+        guard outsideClickMonitor == nil,localOutsideClickMonitor == nil else{return}
+        let mask:NSEvent.EventTypeMask=[.leftMouseDown,.rightMouseDown,.otherMouseDown]
+        outsideClickMonitor=NSEvent.addGlobalMonitorForEvents(matching:mask){[weak self] _ in
+            guard let self else{return}
+            self.lastMouseButtons=NSEvent.pressedMouseButtons
+            self.dismissOutsideWindows(at:NSEvent.mouseLocation)
         }
+        localOutsideClickMonitor=NSEvent.addLocalMonitorForEvents(matching:mask){[weak self] event in
+            guard let self else{return event}
+            self.lastMouseButtons=NSEvent.pressedMouseButtons
+            if event.window == nil {self.dismissOutsideWindows(at:NSEvent.mouseLocation)}
+            return event
+        }
+        // Backup for fullscreen/Space transitions that miss the global event.
+        // Inspect only mouse button state; never intercept or swallow clicks.
+        lastMouseButtons=NSEvent.pressedMouseButtons
+        let timer=Timer(timeInterval:0.05,repeats:true){[weak self] _ in
+            guard let self else{return}
+            let buttons=NSEvent.pressedMouseButtons
+            let newlyPressed=buttons & ~self.lastMouseButtons
+            self.lastMouseButtons=buttons
+            if newlyPressed != 0 {self.dismissOutsideWindows(at:NSEvent.mouseLocation)}
+        }
+        outsideClickFallback=timer
+        RunLoop.main.add(timer,forMode:.common)
     }
     private func hideAllClipboardWindows(){
         presentationGeneration &+= 1
@@ -2473,7 +2526,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         default: break
         }
     }
-    func applicationWillTerminate(_ notification: Notification) { if let monitor=outsideClickMonitor {NSEvent.removeMonitor(monitor);outsideClickMonitor=nil}; store.queuePasteMode=false;store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
+    func applicationWillTerminate(_ notification: Notification) { outsideClickFallback?.invalidate();outsideClickFallback=nil; if let monitor=localOutsideClickMonitor {NSEvent.removeMonitor(monitor);localOutsideClickMonitor=nil}; if let monitor=outsideClickMonitor {NSEvent.removeMonitor(monitor);outsideClickMonitor=nil}; store.queuePasteMode=false;store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
 
@@ -4271,6 +4324,7 @@ private struct OCPAboutSettings: View {
 }
 private struct OCPAppearanceSettings: View {
     @ObservedObject var store: Store
+    @ClipboardViewState private var showCustomAccent=false
     private func section<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
         VStack(alignment:.leading,spacing:10){
             Text(title).font(.system(size:13,weight:.semibold))
@@ -4280,29 +4334,50 @@ private struct OCPAppearanceSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18){
-                HStack{
+                HStack(spacing:10){
+                    Image(systemName:"paintpalette").font(.system(size:20))
                     VStack(alignment:.leading,spacing:4){
-                        Text(store.local("Phong cách của bạn","Your appearance")).font(.system(size:20,weight:.semibold))
-                        Text(store.local("Chọn giao diện để áp dụng ngay","Choose a theme to apply instantly")).font(.caption).foregroundStyle(.secondary)
+                        Text(store.local("Giao diện","Appearance")).font(.system(size:20,weight:.semibold))
+                        Text(store.local("Cá nhân hóa không gian làm việc","Personalize your workspace")).font(.caption).foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Label(store.tr(store.theme),systemImage:"checkmark.circle.fill")
-                        .font(.caption.weight(.medium)).foregroundStyle(store.themeAccent)
-                        .padding(8).background(store.themeAccent.opacity(0.12),in:Capsule())
+                    Spacer(minLength:0)
+                    Button{store.theme="System";store.accentName="Theme"}label:{Label(store.local("Đặt lại","Reset"),systemImage:"arrow.counterclockwise")}
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
-                section(store.local("Cơ bản","Essentials")){
-                    OCPThemeGrid(store:store,names:["System","Light","Dark","AMOLED"])
+                Divider().opacity(0.5)
+                section(store.local("Chế độ hiển thị","Display mode")){
+                    OCPThemeGrid(store:store,names:["Light","Dark","System","AMOLED"])
                 }
-                section(store.local("Tối & màu sắc","Dark & colorful")){
-                    OCPThemeGrid(store:store,names:OCPTheme.names.filter{!["System","Light","Dark","AMOLED"].contains($0) && !OCPTheme.lightNames.contains($0)})
+                Divider().opacity(0.5)
+                VStack(alignment:.leading,spacing:10){
+                    HStack{
+                        VStack(alignment:.leading,spacing:4){
+                            Text(store.local("Màu nhấn","Accent color")).font(.system(size:15,weight:.semibold))
+                            Text(store.local("Áp dụng đồng nhất trên toàn ứng dụng","Apply consistently throughout the app")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(store.local("Mặc định","Default")){store.accentName="Theme"}.buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing:12){
+                        ForEach(["Theme","Blue","Teal","Green","Orange","Pink","Gray"],id:\.self){name in
+                            let color:Color = name=="Theme" ? OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).accent : name=="Blue" ? .blue : name=="Teal" ? OCPTheme.color(0x40B5B1) : name=="Green" ? .green : name=="Orange" ? .orange : name=="Pink" ? .pink : OCPTheme.color(0x969BA6)
+                            Button{store.accentName=name}label:{
+                                Circle().fill(color).frame(width:25,height:25)
+                                    .overlay{if store.accentName==name {Image(systemName:"checkmark").font(.system(size:12,weight:.bold)).foregroundStyle(.white)}}
+                                    .padding(3).overlay(Circle().strokeBorder(store.accentName==name ? color:Color.clear,lineWidth:1.5))
+                            }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
+                        }
+                        Button{showCustomAccent.toggle()}label:{
+                            Circle().strokeBorder(Color.secondary,style:StrokeStyle(lineWidth:1,dash:[3,3])).frame(width:31,height:31)
+                                .overlay(Image(systemName:"plus").foregroundStyle(.secondary))
+                        }.buttonStyle(.plain).accessibilityLabel(store.local("Màu tự chọn","Custom color"))
+                    }
+                    if showCustomAccent || store.accentName=="Custom" {SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))}
                 }
-                section(store.local("Sáng & dịu","Light & soft")){
-                    OCPThemeGrid(store:store,names:OCPTheme.lightNames.filter{$0 != "Light"})
+                Divider().opacity(0.5)
+                section(store.local("Giao diện màu khác","More themes")){
+                    OCPThemeGrid(store:store,names:OCPTheme.names.filter{!["System","Light","Dark","AMOLED"].contains($0)})
                 }
-                section(store.local("Màu nhấn","Accent color")){
-                    Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? store.local("Tự chọn","Custom"):store.tr($0)).tag($0)}}
-                    SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
-                }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
                 section(store.local("Hình nền cá nhân","Personal wallpaper")){
                     HStack {Button(store.local("Chọn ảnh…","Choose image…")){store.chooseWallpaper()};Button(store.local("Xóa ảnh","Remove image")){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
                     ResponsiveSettingSlider(value:$store.wallpaperOpacity,in:0...0.65,step:0.05){v in store.local("Độ hiện hình nền: ","Wallpaper visibility: ")+String(Int((v*100).rounded()))+"%"}

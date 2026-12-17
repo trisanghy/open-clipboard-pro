@@ -13,7 +13,9 @@ assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(
 assert(desktop.includes('Timer.scheduledTimer(withTimeInterval: 900, repeats: true)'));
 assert(desktop.includes('Date().timeIntervalSince(lastAutomaticCheck) >= 900'));
 assert(desktop.includes('async let arm = compatibleNativeUpdate()') && desktop.includes('UUID().uuidString'));
-assert(desktop.includes('self.hideAllClipboardWindows()') && desktop.includes('visible:ownWindows.contains(where:'));
+assert(desktop.includes('self.hideAllClipboardWindows()') && desktop.includes('visible:!visible.isEmpty'));
+assert(desktop.includes('NSEvent.addLocalMonitorForEvents(matching:mask)') && desktop.includes('RunLoop.main.add(timer,forMode:.common)'));
+assert(desktop.includes('names:["Light","Dark","System","AMOLED"]') && desktop.includes('showCustomAccent.toggle()'));
 assert(desktop.includes('OCPThemeGrid(store:store,names:') && !desktop.includes('themeExpanded.toggle()'));
 assert(desktop.includes('pointerURL("ocp-arm64")') && desktop.includes('pointerURL("ocp-verified")'));
 assert(desktop.includes('guard supportsARM64,p.architecture'));
