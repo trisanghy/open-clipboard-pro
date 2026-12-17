@@ -12,7 +12,7 @@ Thumbnail tối đa 96 px, cache giới hạn 4 MiB, kích thước ảnh đọc
 
 ## Cài/cập nhật bằng một lệnh
 
-Một lệnh tự nhận diện máy và tải bản CI tương thích mới nhất đã xác minh. Mac Apple Silicon (kể cả Terminal qua Rosetta) ưu tiên ARM64; Mac Intel dùng Universal. Nếu ARM64 chưa có hoặc cũ hơn bản Universal, tự chọn Universal. Xác minh checksum, kiến trúc và chữ ký trước khi cài; giữ dữ liệu và vị trí cài đặt cũ.
+Một lệnh ưu tiên Stable mới nhất tương thích. Chỉ khi không có Stable hoặc thiếu DMG phù hợp mới chọn bản CI đã xác minh theo kiến trúc. Xác minh checksum, kiến trúc và chữ ký trước khi cài; giữ dữ liệu và vị trí cài đặt cũ.
 
 **macOS — Terminal**
 
@@ -26,7 +26,7 @@ Một lệnh tự nhận diện máy và tải bản CI tương thích mới nh�
 powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
 ```
 
-**macOS tùy chọn:** thay `--auto` bằng `--universal` để luôn dùng Universal, hoặc `--stable` để dùng Stable chính thức.
+**macOS tùy chọn:** `--auto` ưu tiên Stable; `--stable` chỉ dùng Stable, `--ci` hoặc `--universal` là lựa chọn thử nghiệm chủ động.
 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
 
@@ -96,7 +96,7 @@ Bạn chỉ cần ghép đôi hai máy một lần bằng mã 6 số. Sau đó, 
 
 ## Tải xuống
 
-Khuyến nghị dùng lệnh tự chọn ở trên để luôn tải bản tương thích mới nhất. Các liên kết macOS dưới đây là kênh CI cập nhật liên tục; trình cài đặt đọc manifest bất biến và kiểm tra SHA-256.
+Khuyến nghị lệnh tự chọn Stable trước. Các liên kết macOS dưới đây chỉ dành cho người muốn thử CI; trình cài kiểm tra manifest và SHA-256.
 
 | Hệ điều hành | Tải xuống |
 |---|---|

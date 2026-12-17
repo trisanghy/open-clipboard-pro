@@ -3,7 +3,8 @@ set -euo pipefail
 repo=trisanghy/open-clipboard-pro
 # Auto selects a verified native DMG for the actual hardware (including Rosetta).
 mode="${1:---auto}"
-case "$mode" in --auto|--ci) mode=--ci ;; --universal|--stable) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal|--stable]' >&2; exit 2 ;; esac
+fallback=0
+case "$mode" in --auto) mode=--stable; fallback=1 ;; --ci) ;; --universal|--stable) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal|--stable]' >&2; exit 2 ;; esac
 if [[ "$mode" == --universal ]]; then force_universal=1; mode=--ci; else force_universal=0; fi
 work=$(mktemp -d)
 mounted=0
@@ -100,9 +101,14 @@ fi
 case "$status" in
   200) ;;
   403|429) echo "GitHub API access/rate limit (HTTP $status). Try again later or use the official Release download and verify SHA-256." >&2; exit 1 ;;
-  404) echo "No official stable release available (HTTP 404)." >&2; exit 1 ;;
+  404) if [[ "$fallback" == 1 ]]; then echo "No Stable release; using verified branch DMG."; /bin/bash "$0" --ci; exit $?; fi; echo "No official stable release available (HTTP 404)." >&2; exit 1 ;;
   *) echo "Release metadata request failed (HTTP $status)." >&2; exit 1 ;;
 esac
+if [[ "$fallback" == 1 ]] && [[ "$(/usr/bin/osascript -l JavaScript - "$work/release.json" <<'JXA'
+ObjC.import("Foundation");
+function run(a){const r=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));return !r.draft&&!r.prerelease&&!r.assets.some(x=>x.name==="OpenClipboardPro-universal.dmg")?"missing":"present";}
+JXA
+)" == missing ]]; then echo "No compatible Stable DMG; using verified branch DMG."; /bin/bash "$0" --ci; exit $?; fi
 result=$(osascript -l JavaScript - "$work/release.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){
