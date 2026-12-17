@@ -1421,7 +1421,6 @@ private struct OCPPhoneButton:ButtonStyle {
         configuration.label.font(.system(size:13,weight:.semibold)).padding(.horizontal,13).padding(.vertical,10)
             .foregroundStyle(primary ? Color.black.opacity(0.85) : accent)
             .background(primary ? accent : surface,in:RoundedRectangle(cornerRadius:10,style:.continuous))
-            .overlay(RoundedRectangle(cornerRadius:10,style:.continuous).strokeBorder(primary ? accent.opacity(0.8) : accent.opacity(0.22),lineWidth:1))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.42)
     }
 }
@@ -1672,62 +1671,86 @@ struct OCPPhoneManagerView: View {
         minutesDraft=String(session.durationMinutes)
         minutesFocused=false
     }
-    private var activePanel:some View{
-        VStack(alignment:.leading,spacing:12){
-            if !session.address.isEmpty,let image=qr(session.address){
-                Image(nsImage:image).interpolation(.none).resizable().scaledToFit().frame(width:196,height:196).padding(13).background(Color.white,in:RoundedRectangle(cornerRadius:15))
-                Text(session.effectiveMode == .internet ? store.local("Quét mã QR, sau đó xác nhận trên Mac.","Scan QR and approve on Mac.") : store.local("Kết nối điện thoại và Mac cùng mạng Wi-Fi, rồi quét mã QR.","Scan QR on the same Wi-Fi / hotspot.")).font(.caption).multilineTextAlignment(.center)
-            }else{
-                cloudSetupPanel.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-                    .background(accent.opacity(0.09),in:RoundedRectangle(cornerRadius:14))
-                    .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(accent.opacity(0.28),lineWidth:1))
+    private var sharingStatus:some View{
+        VStack(alignment:.leading,spacing:8){
+            if session.awaitingApproval{
+                Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}
+                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
             }
-            if session.awaitingApproval{Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))}
-            if session.connected{Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.caption)}
+            if session.connected{
+                Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill")
+                    .foregroundStyle(.green).font(.caption).fixedSize(horizontal:false,vertical:true)
+            }
             TimelineView(.periodic(from:Date(),by:1)){_ in
-                if !session.address.isEmpty {
-                    Text(session.durationMinutes==0 ? store.local("Chia sẻ không giới hạn thời gian","Unlimited duration") : store.local("Còn lại ","Remaining ")+session.remainingLabel()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if !session.address.isEmpty{
+                    Text(session.durationMinutes==0 ? store.local("Chia sẻ không giới hạn thời gian","Unlimited duration") : store.local("Còn lại ","Remaining ")+session.remainingLabel())
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
-            Divider()
+        }
+    }
+    private var activePanel:some View{
+        VStack(alignment:.leading,spacing:14){
+            if !session.address.isEmpty,let image=qr(session.address){
+                HStack(alignment:.center,spacing:16){
+                    Image(nsImage:image).interpolation(.none).resizable().scaledToFit()
+                        .frame(width:176,height:176).padding(12)
+                        .background(Color.white,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                        .accessibilityLabel(store.local("Mã QR chia sẻ","Sharing QR code"))
+                    VStack(alignment:.leading,spacing:10){
+                        Label(session.effectiveMode == .internet ? "Internet" : store.local("Nội bộ","Local"),systemImage:session.effectiveMode == .internet ? "globe" : "wifi")
+                            .font(.headline).foregroundStyle(accent)
+                        Text(session.effectiveMode == .internet ? store.local("Quét mã QR, sau đó xác nhận trên Mac.","Scan QR and approve on Mac.") : store.local("Kết nối điện thoại và Mac cùng mạng Wi-Fi, rồi quét mã QR.","Scan QR on the same Wi-Fi / hotspot."))
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        sharingStatus
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }else{
+                cloudSetupPanel.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                sharingStatus
+            }
+            VStack(alignment:.leading,spacing:9){
+                Label(store.local("Thời gian chia sẻ","Sharing duration"),systemImage:"clock").font(.subheadline.weight(.semibold))
+                HStack(spacing:8){
+                    HStack(spacing:5){
+                        TextField(store.local("Số phút","Minutes"),text:$minutesDraft).textFieldStyle(.plain).frame(width:38).focused($minutesFocused).onSubmit{applyDuration(minutesDraft)}
+                        Text(store.local("phút","min")).font(.caption).foregroundStyle(.secondary)
+                    }.padding(10).background(palette.canvas,in:RoundedRectangle(cornerRadius:10,style:.continuous))
+                    Button{applyDuration(minutesDraft)}label:{Label(store.local("Áp dụng","Apply"),systemImage:"checkmark").frame(maxWidth:.infinity)}
+                        .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.canvas,primary:true)).disabled((Int(minutesDraft) ?? 0)<=0)
+                    Button{applyDuration("0")}label:{Label(store.local("Không giới hạn","Unlimited"),systemImage:"infinity").fixedSize()}
+                        .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.canvas,primary:session.durationMinutes==0))
+                }
+            }.padding(12).background(palette.surface,in:RoundedRectangle(cornerRadius:14,style:.continuous))
             HStack(spacing:8){
-                Label(store.local("Thời gian chia sẻ","Sharing duration"),systemImage:"clock").font(.subheadline.weight(.semibold)).fixedSize()
-                Spacer(minLength:4)
-                HStack(spacing:6){
-                    TextField(store.local("Số phút","Minutes"),text:$minutesDraft).textFieldStyle(.plain).frame(width:48).focused($minutesFocused).onSubmit{applyDuration(minutesDraft)}
-                    Text(store.local("phút","min")).font(.caption).foregroundStyle(.secondary)
-                }.padding(9).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
-                    .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(Color.primary.opacity(0.12),lineWidth:1))
-                Button{applyDuration(minutesDraft)}label:{Label(store.local("Áp dụng","Apply"),systemImage:"checkmark")}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true)).disabled((Int(minutesDraft) ?? 0)<=0)
-                Button{applyDuration("0")}label:{Label(store.local("Không giới hạn","Unlimited"),systemImage:"infinity").fixedSize()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:session.durationMinutes==0))
+                Button{session.chooseMode(session.effectiveMode == .local ? .internet : .local)}label:{Label(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local"),systemImage:"arrow.left.arrow.right").frame(maxWidth:.infinity)}
+                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
+                Button{session.stop()}label:{Label(store.local("Dừng chia sẻ","Stop sharing"),systemImage:"stop").frame(maxWidth:.infinity)}
+                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
-            Divider()
-            HStack(spacing:6){
-                Button{session.chooseMode(session.effectiveMode == .local ? .internet : .local)}label:{Label(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local"),systemImage:"arrow.left.arrow.right").frame(maxWidth:.infinity)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
-                Button{session.stop()}label:{Label(store.local("Dừng chia sẻ","Stop sharing"),systemImage:"stop").frame(maxWidth:.infinity)}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
-                if session.connectionFailed {
-                    Button{session.retryConnection(store)}label:{Label(store.local("Thử lại","Retry"),systemImage:"arrow.clockwise").fixedSize()}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
-                }
+            if session.connectionFailed{
+                Button{session.retryConnection(store)}label:{Label(store.local("Thử lại","Retry"),systemImage:"arrow.clockwise").frame(maxWidth:.infinity)}
+                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
-        }.frame(maxWidth:.infinity)
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
             HStack(spacing:10){
                 Image(systemName:"qrcode").font(.system(size:23,weight:.medium)).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:12))
-                VStack(alignment:.leading,spacing:3){Text(store.local("Quản lý trên điện thoại","Manage on phone")).font(.title2.bold());Text("Open Clipboard Pro").font(.caption).foregroundStyle(.secondary)}
+                VStack(alignment:.leading,spacing:3){Text(store.local("Quản lý trên điện thoại","Manage on phone")).font(.system(size:18,weight:.bold));Text("Open Clipboard Pro").font(.caption).foregroundStyle(.secondary)}
                 Spacer()
                 Button{dismiss()}label:{Label(store.local("Ẩn","Hide"),systemImage:"minus").font(.system(size:13,weight:.semibold))}.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
             if session.active || session.connectionFailed{activePanel}else{modePicker;selectionPanel;consentPanel}
             if !session.notice.isEmpty{
-                Divider()
                 HStack(alignment:.top,spacing:8){
                     Circle().fill(session.connectionFailed ? Color.orange : accent).frame(width:7,height:7).padding(.top,4)
                     Text(session.notice).font(.caption).foregroundStyle(session.connectionFailed ? Color.orange : Color.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
-        }.padding(18).frame(width:560).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
+        }.padding(16).frame(width:session.active || session.connectionFailed ? 460 : 560).background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme)).tint(accent)
             .alert(store.local("Tải và cài Cloudflared?","Download and install Cloudflared?"),isPresented:$confirmCloudDownload){
                 Button(store.local("Tải và cài đặt","Download and install")){session.start(store,allowDownload:true)}
                 Button(store.local("Hủy","Cancel"),role:.cancel){}

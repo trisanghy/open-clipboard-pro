@@ -54,3 +54,6 @@ Sound expansion: 50 themes / 250 cues on both platforms; system sound settings s
 ## Current source updates
 - Multi-selection, Cmd/Ctrl+A and Cmd/Ctrl+D, 1,000-item / 1 GiB batch paste (x86 64 MiB), file groups, five sound events, Vietnamese default; macOS current Space and right-aligned time. Native interaction verification pending.
 - Matching successful CI at e9f3047: [macOS](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46822427617) and [Windows](https://github.com/trisanghy/open-clipboard-pro/actions/runs/46822427627). Subsequent Windows e77c7e1 passed; later Mac self-test assertion failure corrected in source, new CI pending.
+
+## macOS 0.2.57 phone manager layout
+- macOS QR sharing sheet only: compact active layout and borderless controls. Windows has no equivalent phone manager UI to modify in this change; native screenshot and interaction verification pending. No Stable promotion.
