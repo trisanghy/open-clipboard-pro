@@ -1,3 +1,6 @@
+# Local build cache — v0.2.70
+- Retain Swift exact binaries per source/toolchain key and stable incremental source paths across temporary checkouts; persist LAN objects and application icons under ~/Library/Caches/OpenClipboardPro. Serialize local builds; preserve signing and installation safeguards. First build or changed toolchain may need a full compile. CI adds a mock-compiler regression test for exact hits, changed-source invalidation and stable paths.
+
 # macOS 0.2.70 — web drag and drop
 - Drag files or folders from Finder into Add to Mac; optionally choose a folder. Regular files transfer unchanged. Folders are packaged client-side as stored ZIP/ZIP64 with UTF-8 paths and bounded CRC reads, then uploaded through existing authenticated chunk transfer. Empty directories are retained with drag/drop where the browser exposes them. No automatic extraction or execution; browser APIs do not preserve executable permissions or symlink metadata.
 

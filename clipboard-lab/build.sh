@@ -5,8 +5,22 @@ if [[ "$(uname -s)" != Darwin ]]; then echo 'This app requires macOS.'; exit 1; 
 if ! xcrun --find swiftc >/dev/null 2>&1; then xcode-select --install || true; echo 'Install Command Line Tools, then run this installer again.'; exit 1; fi
 version="$(sw_vers -productVersion | cut -d. -f1)"
 if (( version < 13 )); then echo 'macOS 13 or newer is required.'; exit 1; fi
+cache_root="$HOME/Library/Caches/OpenClipboardPro"
+mkdir -p "$cache_root"
+chmod 700 "$cache_root"
+lock="$cache_root/local-build.lock"
+if ! mkdir "$lock" 2>/dev/null; then
+  echo "Another local build is active (or left a lock): $lock" >&2
+  echo 'Only remove the lock after confirming no build is running.' >&2
+  exit 1
+fi
+work=""
+trap 'if [[ -n "$work" ]]; then rm -rf "$work"; fi; rmdir "$lock"' EXIT
 work="$(mktemp -d "${TMPDIR:-/tmp}/openclipboard-build.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
+export OCP_STABLE_LOCAL_BUILD=1
+export OCP_SWIFT_WORK="${OCP_SWIFT_WORK:-$cache_root/swift-build}"
+export OCP_LAN_CACHE="${OCP_LAN_CACHE:-$cache_root/lan}"
+echo "Local build cache: $cache_root"
 # The app uses StateObject-backed view state, not the SwiftUI State macro.
 arch="$(uname -m)"
 target="${arch}-apple-macos13.0"
@@ -16,20 +30,32 @@ echo "macOS SDK: $sdk"
 app="$work/Open Clipboard Pro.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/AppIcon.iconset"
 cp Info.plist "$app/Contents/Info.plist"
-icon_key="$(shasum -a 256 AppIcon.png | awk '{print $1}')"
-if [[ -s AppIcon.icns && "$(cat AppIcon.icns.source-sha256 2>/dev/null || true)" == "$icon_key" ]]; then
-  cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+icon_key="$({ shasum -a 256 AppIcon.png; xcrun --sdk macosx --show-sdk-build-version; sw_vers -buildVersion; } | shasum -a 256 | awk '{print $1}')"
+icon_cache="$cache_root/icons/$icon_key"
+icon_source_key="$(shasum -a 256 AppIcon.png | awk '{print $1}')"
+icon_out="$app/Contents/Resources/AppIcon.icns"
+if [[ -s "$icon_cache/AppIcon.icns" && -s "$icon_cache/sha256" && "$(shasum -a 256 "$icon_cache/AppIcon.icns" | awk '{print $1}')" == "$(cat "$icon_cache/sha256")" ]]; then
+  cp "$icon_cache/AppIcon.icns" "$icon_out"
+  echo 'CACHE HIT: application icon'
+elif [[ -s AppIcon.icns && "$(cat AppIcon.icns.source-sha256 2>/dev/null || true)" == "$icon_source_key" ]]; then
+  cp AppIcon.icns "$icon_out"
+  echo 'SOURCE HIT: application icon'
 else
-for n in 16 32 128 256 512; do
-  sips -z "$n" "$n" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}.png" >/dev/null
-  sips -z "$((n*2))" "$((n*2))" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}@2x.png" >/dev/null
-done
-iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
+  echo 'BUILD: application icon'
+  for n in 16 32 128 256 512; do
+    sips -z "$n" "$n" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}.png" >/dev/null
+    sips -z "$((n*2))" "$((n*2))" AppIcon.png --out "$work/AppIcon.iconset/icon_${n}x${n}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$work/AppIcon.iconset" -o "$icon_out"
 fi
+mkdir -p "$icon_cache"
+cp "$icon_out" "$icon_cache/AppIcon.icns"
+shasum -a 256 "$icon_cache/AppIcon.icns" | awk '{print $1}' > "$icon_cache/sha256"
 # Local builds use source-vendored archives if present; never silently download at launch.
 if [[ -d vendor/cloudflared/2026.12.0 ]] && (cd vendor/cloudflared/2026.12.0 && shasum -a 256 -c SHA256SUMS.txt); then
   mkdir -p "$app/Contents/Resources/cloudflared"
   cp -R vendor/cloudflared/2026.12.0 "$app/Contents/Resources/cloudflared/"
+  echo "SOURCE HIT: verified Cloudflared archives"
 fi
 echo "Building Open Clipboard Pro for $arch..."
 bash build-lan.sh "$arch" "$work/lan.o"

@@ -46,6 +46,8 @@ jobs:
               return s.split('# Match only the executable inside this installation, owned by the current user.',1)[1].split('\n  return 1\n}',1)[0]
           assert stop(helper)==stop(Path('clipboard-lab/build.sh').read_text())==stop(Path('install/macos.sh').read_text())
           PY
+      - name: Test persistent local build cache
+        run: bash tools/ci/test-local-build-cache.sh
       - name: Test updater force-stop only when its verified fingerprint changes
         shell: bash
         run: |
