@@ -4435,6 +4435,7 @@ func runStorageSelfTest() throws {
     try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:false,point:NSPoint(x:550,y:150),protectedFrames:[historyFrame,auxiliaryFrame]),"auxiliary click stays open")
     try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:true,point:NSPoint(x:10,y:10),protectedFrames:[]),"modal and context menu protect history")
     try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:false,blocked:false,point:NSPoint(x:10,y:10),protectedFrames:[]),"hidden history stays hidden")
+    try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:false,point:NSPoint(x:250,y:350),protectedFrames:[historyFrame]),"click within history upper edge stays open")
     try verify(Controller.historySpaceBehavior(floating:false) == Controller.clipboardSpaceBehavior && Controller.historySpaceBehavior(floating:true) == Controller.clipboardSpaceBehavior,"stable fullscreen Space membership regardless of floating preference")
     try verify([Controller.historyWindowStyle,Controller.auxiliaryWindowStyle,Controller.noteWindowStyle].allSatisfy{$0.contains(.nonactivatingPanel)},"all OCP panel classes use nonactivating style at creation")
     let phoneFile=root.appendingPathComponent("fixture.bin")
