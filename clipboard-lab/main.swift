@@ -3449,6 +3449,8 @@ enum OCPUpdater {
     static func json<T:Decodable>(_ url:URL, as type:T.Type) async throws -> T {
         var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)
         request.setValue("application/json",forHTTPHeaderField:"Accept")
+        request.setValue("no-cache, no-store, max-age=0",forHTTPHeaderField:"Cache-Control")
+        request.setValue("no-cache",forHTTPHeaderField:"Pragma")
         let (data,response)=try await URLSession.shared.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200 else{throw fail("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0): \(url.host ?? "")")}
         return try JSONDecoder().decode(type,from:data)
@@ -3510,6 +3512,20 @@ enum OCPUpdater {
         return url.url!
     }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
+        try await retryVerified { try await loadVerifiedPreview() }
+    }
+    static func retryVerified<T>(_ load:() async throws -> T) async throws -> T {
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            do { return try await load() }
+            catch {
+                if attempt==2 { throw error }
+                try await Task.sleep(nanoseconds:UInt64(attempt+1)*350_000_000)
+            }
+        }
+        throw fail("Update verification failed")
+    }
+    static func loadVerifiedPreview() async throws -> OCPUpdateChoice {
         let pointer = try await json(pointerURL("ocp-verified"),as:VerifiedPointer.self)
         guard pointer.schema==1, validHash(pointer.revision,40),
               let choice=previewChoice(pointer.preview,revision:pointer.revision),
@@ -3537,6 +3553,9 @@ enum OCPUpdater {
     // Published only after the native ARM64 DMG passes signing, checksum and real
     // clipboard smoke. Intel/Windows are intentionally not part of this gate.
     static func staticVerifiedARM64() async throws -> OCPUpdateChoice {
+        try await retryVerified { try await loadVerifiedARM64() }
+    }
+    static func loadVerifiedARM64() async throws -> OCPUpdateChoice {
         let pointer=try await json(pointerURL("ocp-arm64"),as:VerifiedPointer.self)
         guard pointer.schema==1,let choice=arm64Choice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else{throw fail("Invalid ARM64 update pointer")}
@@ -3563,32 +3582,42 @@ enum OCPUpdater {
             identities.insert(key);digests.insert(c.digest);return true
         }
     }
-    static func compatibleNativeUpdate() async -> OCPUpdateChoice? {
-        guard supportsARM64 else{return nil}
-        return try? await staticVerifiedARM64()
+    struct UpdateScan {
+        let choice:OCPUpdateChoice
+        let warnings:[String]
     }
-    static func latestPublishedCI() async throws -> OCPUpdateChoice {
-        var candidates:[OCPUpdateChoice]=[]
-        async let arm = compatibleNativeUpdate()
-        async let universal = try? staticVerifiedPreview()
-        if let native=await arm {candidates.append(native)}
-        if let common=await universal {candidates.append(common)}
-        // Both pointers pin verified immutable manifests; avoid API rate limits.
-        if let first=normalizedCatalog(candidates).first {return first}
+    struct ChannelScan {
+        let choice:OCPUpdateChoice?
+        let warning:String?
+    }
+    static func scanChannel(_ name:String,load:() async throws -> OCPUpdateChoice) async -> ChannelScan {
+        do { return ChannelScan(choice:try await load(),warning:nil) }
+        catch { return ChannelScan(choice:nil,warning:name+": "+error.localizedDescription) }
+    }
+    static func scanNative() async -> ChannelScan {
+        guard supportsARM64 else { return ChannelScan(choice:nil,warning:nil) }
+        return await scanChannel("ARM64") { try await staticVerifiedARM64() }
+    }
+    static func scanLatest() async throws -> UpdateScan {
+        async let arm = scanNative()
+        async let universal = scanChannel("Universal") { try await staticVerifiedPreview() }
+        let (nativeScan,universalScan) = await (arm,universal)
+        let scans = [nativeScan,universalScan]
+        var candidates=scans.compactMap { $0.choice }
+        let warnings=scans.compactMap { $0.warning }
+        if let first=normalizedCatalog(candidates).first { return UpdateScan(choice:first,warnings:warnings) }
+        // Fallback is still verified, but it cannot prove that a failed channel is current.
         do {
             let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
             candidates.append(try await verifiedPreview(branch.commit.sha))
         } catch {
-            let apiError=error
-            if let verified=try? await staticVerifiedPreview(){candidates.append(verified)}
-            else if candidates.isEmpty {
-                let (items,_) = await catalog(limit:5)
-                candidates.append(contentsOf:items)
-                if candidates.isEmpty {throw apiError}
-            }
+            throw fail((warnings+[error.localizedDescription]).joined(separator:"; "))
         }
-        guard let first=normalizedCatalog(candidates).first else {throw fail("No verified DMG available")}
-        return first
+        guard let first=normalizedCatalog(candidates).first else { throw fail("No verified DMG available") }
+        return UpdateScan(choice:first,warnings:warnings)
+    }
+    static func latestPublishedCI() async throws -> OCPUpdateChoice {
+        try await scanLatest().choice
     }
     static func latestCI() async throws -> OCPUpdateChoice? {
         let choice = try await latestPublishedCI()
@@ -3601,7 +3630,7 @@ enum OCPUpdater {
     }
     static func isDowngrade(_ choice:OCPUpdateChoice)->Bool {
         isNewer(BuildInfo.version,than:choice.version) ||
-        (choice.version == BuildInfo.version && (Int(choice.build) ?? 0) < (Int(BuildInfo.build) ?? 0))
+        (choice.version == BuildInfo.version && BuildInfo.commit != "local" && (Int(choice.build) ?? 0) < (Int(BuildInfo.build) ?? 0))
     }
     static func catalog(limit:Int = 10) async -> ([OCPUpdateChoice],[String]) {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
@@ -3933,13 +3962,15 @@ struct OCPUpdateView: View {
     @ClipboardViewState private var busy=false
     @ClipboardViewState private var loadingList=false
     @ClipboardViewState private var notice=""
+    @ClipboardViewState private var scanWarning=""
+    @ClipboardViewState private var lastScan:Date? = nil
     @ClipboardViewState private var pendingChoice:OCPUpdateChoice? = nil
     @ClipboardViewState private var localDMG:URL? = nil
     @ClipboardViewState private var confirm=false
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
     private var locked:Bool { busy || store.updateInProgress }
     private var upToDate:Bool {
-        guard !loadingList,notice.isEmpty,let newest=choices.first else{return false}
+        guard !loadingList,notice.isEmpty,scanWarning.isEmpty,lastScan != nil,let newest=choices.first else{return false}
         return OCPUpdater.isInstalled(newest) || OCPUpdater.isDowngrade(newest)
     }
     private func mergeChoices(_ items:[OCPUpdateChoice], preserveExisting:Bool=true){
@@ -3948,22 +3979,28 @@ struct OCPUpdateView: View {
         if let p=previous,let same=choices.first(where:{$0.version==p.version && $0.build==p.build && $0.commit==p.commit}){selected=same.id}
         else if !choices.contains(where:{$0.id==selected}){selected=choices.first?.id ?? ""}
     }
-    private func check(){
+    private func check(refreshHistory:Bool=true){
         guard !loadingList,!locked else { return }
         loadingList=true
         notice=store.local("Đang kiểm tra bản mới…","Checking for a new build…")
         Task { @MainActor in
             do {
-                let first=try await OCPUpdater.latestPublishedCI()
-                mergeChoices([first])
+                let scan=try await OCPUpdater.scanLatest()
+                scanWarning=scan.warnings.joined(separator:"; ")
+                lastScan=Date()
+                mergeChoices([scan.choice],preserveExisting:!refreshHistory)
                 selected=choices.first?.id ?? ""
                 notice=""
                 loadingList=false
                 // History is supplemental: do not block the newest verified update.
-                let (items,_)=await OCPUpdater.catalog()
-                if !locked { mergeChoices(items) }
+                if refreshHistory {
+                    let (items,_)=await OCPUpdater.catalog()
+                    if !locked,!loadingList { mergeChoices(items) }
+                }
             } catch {
-                notice=error.localizedDescription
+                scanWarning=error.localizedDescription
+                lastScan=Date()
+                notice=""
                 loadingList=false
             }
         }
@@ -3974,12 +4011,15 @@ struct OCPUpdateView: View {
         notice=store.local("Đang lấy DMG mới nhất…","Finding latest DMG…")
         Task { @MainActor in
             do {
-                let c=try await OCPUpdater.latestPublishedCI()
+                let scan=try await OCPUpdater.scanLatest()
+                scanWarning=scan.warnings.joined(separator:"; ")
+                lastScan=Date()
+                let c=scan.choice
                 mergeChoices([c])
                 selected=choices.first(where:{$0.version==c.version && $0.build==c.build && $0.commit==c.commit})?.id ?? c.id
                 busy=false
                 if OCPUpdater.isInstalled(c) || OCPUpdater.isDowngrade(c) {
-                    notice=store.local("Bạn đang dùng bản mới nhất hoặc mới hơn DMG hiện có.","You are already on the latest available build or newer.")
+                    notice=scanWarning.isEmpty ? store.local("Bạn đang dùng bản mới nhất hoặc mới hơn DMG hiện có.","You are already on the latest available build or newer.") : store.local("Chưa xác minh được tất cả kênh cập nhật. Bấm làm mới để thử lại.","Not all update channels were verified. Refresh to retry.")
                 } else { selectForInstall(c,local:nil) }
             } catch { notice=error.localizedDescription;busy=false }
         }
@@ -4032,7 +4072,7 @@ struct OCPUpdateView: View {
                 }
                 Spacer(minLength:4)
                 if installed { Text(store.local("Đang dùng","Installed")).font(.caption).foregroundStyle(.green) }
-                else if index==0 { Text(store.local("Mới nhất","Latest")).font(.caption).foregroundStyle(store.themeAccent) }
+                else if index==0 { Text(scanWarning.isEmpty ? store.local("Mới nhất","Latest") : store.local("Đã xác minh","Verified")).font(.caption).foregroundStyle(store.themeAccent) }
             }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
                 .background(Color.secondary.opacity(selected==c.id ? 0.18 : 0.07),in:RoundedRectangle(cornerRadius:8))
         }.buttonStyle(.plain).disabled(locked)
@@ -4042,17 +4082,17 @@ struct OCPUpdateView: View {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
                     Text(store.local("Phiên bản hiện tại","Installed version")).font(.system(size:13,weight:.semibold))
-                    Text("v"+BuildInfo.version+" · build "+BuildInfo.build).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("v"+BuildInfo.version+" · build "+BuildInfo.build+(BuildInfo.commit == "local" ? " · local" : "")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { check() } label: { Image(systemName:"arrow.clockwise").font(.system(size:16)) }
                     .help(store.local("Làm mới","Refresh")).disabled(loadingList || locked)
             }
             Button { latest() } label: {
-                Label(upToDate ? store.local("Chưa thấy bản mới","No newer build found") : store.local("Cập nhật bản mới nhất","Update latest"),
+                Label(upToDate ? store.local("Kiểm tra lại bản mới","Check again for updates") : store.local("Cập nhật bản mới nhất","Update latest"),
                       systemImage:upToDate ? "checkmark.circle" : "arrow.down.circle.fill")
                     .frame(maxWidth:.infinity)
-            }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked || loadingList || upToDate)
+            }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked || loadingList)
             Toggle(store.local("Tự động cập nhật","Auto update"),isOn:$store.automaticUpdates)
             Divider()
             HStack {
@@ -4076,12 +4116,20 @@ struct OCPUpdateView: View {
                 }
             }
             if busy || store.updateInProgress { ProgressView().controlSize(.small) }
+            if let last=lastScan { Text(store.local("Quét gần nhất: ","Last checked: ")+last.formatted(date:.omitted,time:.standard)).font(.caption).foregroundStyle(.secondary) }
+            if !scanWarning.isEmpty { Text(store.local("Chưa quét đủ kênh: ","Incomplete update scan: ")+scanWarning).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(4) }
             if !notice.isEmpty { Text(notice).font(.caption).textSelection(.enabled).lineLimit(4) }
             if !store.autoUpdateStatus.isEmpty && notice.isEmpty { Text(store.autoUpdateStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             Label(store.local("Tự mở lại · giữ chữ ký · tự dọn bộ cài","Relaunch · preserve signing · clean up installer"),systemImage:"checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(12)
-        .task { if !Task.isCancelled { check() } }
+        .task {
+            if !Task.isCancelled { check() }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { break }
+                if !Task.isCancelled { check(refreshHistory:false) }
+            }
+        }
         .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
             Button(store.tr("Cancel"),role:.cancel){pendingChoice=nil;localDMG=nil}
             Button(store.local("Cài bản cũ","Install older build")){
@@ -4873,6 +4921,9 @@ func runStorageSelfTest() throws {
     try verify(OCPUpdater.validHash(String(repeating:"a",count:64)) && !OCPUpdater.validHash(String(repeating:"z",count:64)), "updater checksum validation")
     precondition(OCPUpdater.isNewer("0.2.10", than: "0.2.9") && !OCPUpdater.isNewer("0.2.9", than: "0.2.9") && !OCPUpdater.isNewer("0.2.8", than: "0.2.9") && !OCPUpdater.isNewer("invalid", than: "0.2.9"))
     precondition(Set(OCPTheme.names).count == 20 && OCPTheme.scheme("System") == nil && OCPTheme.scheme("Ivory") == .light && OCPTheme.scheme("UE Violet") == .dark)
+    try verify(OCPUpdater.newerBuild(version:"0.2.70",build:163,source:"694740b",installedVersion:"0.2.70",installedBuild:"65",installedSource:"local"), "local install can update to verified CI")
+    try verify(OCPUpdater.newerBuild(version:"0.2.70",build:163,source:"694740b",installedVersion:"0.2.70",installedBuild:"999",installedSource:"local"), "local and CI build counters are independent")
+    try verify(!OCPUpdater.newerBuild(version:"0.2.69",build:164,source:"694740b",installedVersion:"0.2.70",installedBuild:"65",installedSource:"local"), "local newer semantic version cannot auto downgrade")
     try verify(OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"73",installedSource:"1111111"), "new CI build on same version")
     try verify(!OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"abcdef0"), "skip installed CI source")
     try verify(!OCPUpdater.newerBuild(version:"0.2.9",build:99,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"1111111"), "reject version downgrade")
