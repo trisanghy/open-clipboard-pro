@@ -42,6 +42,11 @@ final class OCPNativeScrollChrome:NSView {
     private static let pendingWindows=NSHashTable<NSWindow>.weakObjects()
     static func strip(in view:NSView) {
         if let scroll=view as? NSScrollView {
+            // SwiftUI/AppKit can replace or re-enable scrollers after a layout pass.
+            for scroller in [scroll.verticalScroller,scroll.horizontalScroller].compactMap({$0}) {
+                if scroller.alphaValue != 0 { scroller.alphaValue=0 }
+                if !scroller.isHidden { scroller.isHidden=true }
+            }
             if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
             if scroll.hasVerticalScroller { scroll.hasVerticalScroller=false }
             if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller=false }
@@ -50,17 +55,22 @@ final class OCPNativeScrollChrome:NSView {
             if scroll.drawsBackground { scroll.drawsBackground=false }
             if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground=false }
         }
+        if let scroller=view as? NSScroller {
+            if scroller.alphaValue != 0 {scroller.alphaValue=0}
+            if !scroller.isHidden {scroller.isHidden=true}
+        }
         for child in view.subviews { strip(in:child) }
     }
-    func refresh() {
-        guard let window, !Self.pendingWindows.contains(window) else{return}
-        Self.pendingWindows.add(window)
+    static func refresh(in window:NSWindow?) {
+        guard let window, !pendingWindows.contains(window) else{return}
+        pendingWindows.add(window)
         DispatchQueue.main.async { [weak window] in
             guard let window else{return}
             if let root=window.contentView { Self.strip(in:root) }
             Self.pendingWindows.remove(window)
         }
     }
+    func refresh(){Self.refresh(in:window)}
     override func viewDidMoveToWindow(){super.viewDidMoveToWindow();refresh()}
     override func layout(){super.layout();refresh()}
     override func hitTest(_ point:NSPoint)->NSView?{nil}
@@ -68,6 +78,14 @@ final class OCPNativeScrollChrome:NSView {
 struct OCPScrollChromeProbe:NSViewRepresentable {
     func makeNSView(context:Context)->OCPNativeScrollChrome{OCPNativeScrollChrome(frame:.zero)}
     func updateNSView(_ view:OCPNativeScrollChrome,context:Context){view.refresh()}
+}
+
+// Window-level hook also reaches native descendants that appear after a SwiftUI
+// probe is mounted (e.g. switching a Settings tab or rebuilding a lazy list).
+private final class OCPWindowHostingView<Content:View>:NSHostingView<Content> {
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();OCPNativeScrollChrome.refresh(in:window)}
+    override func layout(){super.layout();OCPNativeScrollChrome.refresh(in:window)}
 }
 
 // Settings: native scrollbar suppression without the repeated layout scans,
@@ -1827,6 +1845,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     private var auxiliaryWindows: [String:NSWindow] = [:]
     private var rowMenuTracking=false
+    private var presentationGeneration:UInt64=0
     private var updateTimer: Timer?
     private var lastAutomaticCheck = Date.distantPast
     private var canAutoUpdate: Bool {
@@ -1867,7 +1886,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func ensureHistoryView() {
         releaseHistoryView?.cancel(); releaseHistoryView = nil
         if !(window.contentView is NSHostingView<MainView>) {
-            window.contentView = NSHostingView(rootView: MainView(store: store))
+            window.contentView = OCPWindowHostingView(rootView: MainView(store: store))
         }
         applyWindowTheme()
     }
@@ -1884,6 +1903,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
     }
     private func hideHistoryWindow() {
+        presentationGeneration &+= 1
         window.orderOut(nil)
         updateFloatingLevel()
         scheduleHistoryViewRelease()
@@ -1899,7 +1919,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static let clipboardSpaceBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     static func historyLevel(floating:Bool)->NSWindow.Level {floating ? .floating : .normal}
     static func historySpaceBehavior(floating:Bool)->NSWindow.CollectionBehavior {
-        floating ? clipboardSpaceBehavior : [.moveToActiveSpace,.fullScreenAuxiliary]
+        // Never rewrite a visible panel's Space membership when its level changes.
+        clipboardSpaceBehavior
+    }
+    static var historyWindowStyle:NSWindow.StyleMask {
+        [.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView,.nonactivatingPanel]
+    }
+    static var noteWindowStyle:NSWindow.StyleMask {
+        [.titled,.closable,.resizable,.utilityWindow,.nonactivatingPanel]
     }
     static func hasUsableScreenArea(_ frame: NSRect, screens: [NSRect]) -> Bool {
         screens.contains { screen in
@@ -1927,14 +1954,33 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.level = .floating
             panel.attachedSheet?.level = .floating
         }
-        if history || panel.level != .normal { panel.orderFrontRegardless() }
-        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        // Nonactivating NSPanel obtains keyboard focus without activating the
+        // accessory app (activation can switch away from another app's full-screen Space).
+        panel.orderFrontRegardless()
+        if !panel.styleMask.contains(.nonactivatingPanel), !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps:true)
+        }
         panel.makeKeyAndOrderFront(nil)
-        // Do not order an attached sheet as an independent window.
         panel.attachedSheet?.makeKey()
+        OCPNativeScrollChrome.refresh(in:panel)
+        // AppKit can finish ordering only after the SwiftUI button/menu event returns.
+        // Retry once, only if this remains the requested visible panel and no newer
+        // presentation or explicit close has superseded it.
+        presentationGeneration &+= 1
+        let generation=presentationGeneration
+        DispatchQueue.main.async { [weak self,weak panel] in
+            guard let self,let panel,self.presentationGeneration==generation,panel.isVisible else{return}
+            if !panel.isOnActiveSpace || !panel.isKeyWindow {
+                panel.collectionBehavior=Self.clipboardSpaceBehavior
+                panel.orderFrontRegardless()
+                panel.makeKeyAndOrderFront(nil)
+                panel.attachedSheet?.makeKey()
+            }
+            OCPNativeScrollChrome.refresh(in:panel)
+        }
     }
     // Independent functional windows; no sheet or child-window relationship.
-    static var auxiliaryWindowStyle:NSWindow.StyleMask { [.titled,.closable,.fullSizeContentView] }
+    static var auxiliaryWindowStyle:NSWindow.StyleMask { [.titled,.closable,.fullSizeContentView,.nonactivatingPanel] }
     func showAuxiliary<Content:View>(_ key:String,title:String,size:NSSize,frameName:String?=nil,
                                      @ViewBuilder content:(_ close:@escaping ()->Void)->Content) {
         if let existing=auxiliaryWindows[key] {
@@ -1944,13 +1990,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let panel=OCPHistoryPanel(contentRect:NSRect(origin:.zero,size:size),styleMask:Self.auxiliaryWindowStyle,backing:.buffered,defer:false)
         panel.title=title;panel.isReleasedWhenClosed=false;panel.delegate=self;panel.hidesOnDeactivate=false
+        panel.becomesKeyOnlyIfNeeded=false
         panel.titleVisibility = .hidden;panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
         panel.isMovableByWindowBackground=true;panel.isRestorable=false;panel.animationBehavior = .none
         panel.collectionBehavior=Self.clipboardSpaceBehavior
         panel.standardWindowButton(.closeButton)?.isHidden=true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
         panel.standardWindowButton(.zoomButton)?.isHidden=true
-        panel.contentView=NSHostingView(rootView:content({[weak self] in self?.closeAuxiliary(key)}))
+        panel.contentView=OCPWindowHostingView(rootView:content({[weak self] in self?.closeAuxiliary(key)}))
         panel.setContentSize(size)
         let savedName=frameName ?? "OpenClipboardIndependent-"+key
         panel.setFrameAutosaveName(savedName)
@@ -1975,7 +2022,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func closeAuxiliary(_ key:String) {
         guard let panel=auxiliaryWindows.removeValue(forKey:key) else{return}
+        presentationGeneration &+= 1
+        let restoreHistory=panel.isKeyWindow && window.isVisible && window.isOnActiveSpace
         panel.orderOut(nil);panel.delegate=nil;panel.contentView=nil;panel.close()
+        if restoreHistory {revealOnActiveSpace(window)}
         if key=="settings" {registerKeys()}
     }
     @objc func showSettings() {
@@ -2034,11 +2084,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func updateFloatingLevel(preserveActiveAuxiliary:Bool=true) {
         guard let window else{return}
         let level=Self.historyLevel(floating:store.floating)
-        window.level=level
+        window.level=(preserveActiveAuxiliary && window.isKeyWindow) ? .floating : level
         window.collectionBehavior=Self.historySpaceBehavior(floating:store.floating)
         if let sheet=window.attachedSheet{sheet.level=level}
         for panel in auxiliaryWindows.values {
-            if preserveActiveAuxiliary && NSApp.isActive && panel.isVisible {
+            if preserveActiveAuxiliary && panel.isVisible && (NSApp.isActive || panel.isKeyWindow) {
                 panel.level = .floating
                 panel.collectionBehavior=Self.clipboardSpaceBehavior
             } else {
@@ -2053,7 +2103,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Accessory apps can keep their normal windows above the newly active
         // application after a sheet was raised. Lower this window without
         // closing it or changing separately pinned notes.
-        if let window,window.isVisible,!window.isMiniaturized {window.order(.below,relativeTo:0)}
+        if let window,window.isVisible,!window.isMiniaturized,!window.isKeyWindow {window.order(.below,relativeTo:0)}
+    }
+    func windowDidResignKey(_ notification:Notification) {
+        guard let panel=notification.object as? NSWindow else{return}
+        DispatchQueue.main.async { [weak self,weak panel] in
+            guard let self,let panel,!panel.isKeyWindow,!self.rowMenuTracking else{return}
+            if panel === self.window || self.auxiliaryWindows.values.contains(where:{$0 === panel}) {
+                panel.level=Self.historyLevel(floating:self.store.floating)
+            } else if let id=self.noteWindows.first(where:{$0.value === panel})?.key,
+                      let note=self.store.notes.first(where:{$0.id==id}) {
+                panel.level=note.floating ? .floating : .normal
+            }
+        }
+    }
+    func windowDidBecomeKey(_ notification:Notification) {
+        guard let panel=notification.object as? NSWindow else{return}
+        OCPNativeScrollChrome.refresh(in:panel)
     }
     var statusItem: NSStatusItem!
     func updateMenuBarVisibility() {
@@ -2075,19 +2141,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let note = store.notes.first(where: { $0.id == id }) else { return }
         let panel: NSPanel
         if let existing = noteWindows[id] { panel = existing } else {
-            panel = NSPanel(contentRect: NSRect(x:0,y:0,width:320,height:270), styleMask:[.titled,.closable,.resizable,.utilityWindow], backing:.buffered, defer:false)
+            panel = OCPHistoryPanel(contentRect: NSRect(x:0,y:0,width:320,height:270), styleMask:Self.noteWindowStyle, backing:.buffered, defer:false)
+            panel.becomesKeyOnlyIfNeeded=false
             panel.title = store.tr("Notes"); panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.delegate = self
             panel.minSize = NSSize(width:240,height:190); panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
             panel.setFrameAutosaveName("OpenClipboardNote-" + id.uuidString)
             if !panel.setFrameUsingName("OpenClipboardNote-" + id.uuidString) { panel.center(); panel.cascadeTopLeft(from: NSPoint(x: panel.frame.minX + CGFloat(noteWindows.count % 8)*22, y: panel.frame.maxY - CGFloat(noteWindows.count % 8)*22)) }
-            panel.contentView = NSHostingView(rootView: PinnedNoteView(store:store,id:id))
+            panel.contentView = OCPWindowHostingView(rootView: PinnedNoteView(store:store,id:id))
             noteWindows[id] = panel
         }
         panel.level = note.floating ? .floating : .normal
         if !note.visible { store.editNote(id) { $0.visible = true } }
-        if activate { revealOnActiveSpace(panel, moveToActiveSpace: false) } else { panel.orderFrontRegardless() }
+        if activate { revealOnActiveSpace(panel) } else { panel.orderFrontRegardless() }
     }
-    func hideNote(_ id: UUID) { noteWindows[id]?.orderOut(nil); store.editNote(id) { $0.visible = false } }
+    func hideNote(_ id: UUID) { presentationGeneration &+= 1; noteWindows[id]?.orderOut(nil); store.editNote(id) { $0.visible = false } }
     func deleteNote(_ id: UUID) { if let panel = noteWindows.removeValue(forKey:id) { panel.delegate = nil; panel.close() }; store.notes.removeAll { $0.id == id }; store.saveNotes() }
     func setNoteFloating(_ id: UUID, _ value: Bool) { store.editNote(id) { $0.floating = value }; noteWindows[id]?.level = value ? .floating : .normal }
     @objc func newBlankNote() { store.newNote() }
@@ -2105,8 +2172,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         let hidden = Self.startsHidden(arguments: ProcessInfo.processInfo.arguments, loginEvent: loginEvent, hasLaunchEvent: event != nil, loginEnabled: SMAppService.mainApp.status == .enabled)
         NSApp.setActivationPolicy(ProcessInfo.processInfo.arguments.contains("--temporary") ? .regular : .accessory); store.controller = self
-        let historyPanel=OCPHistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let historyPanel=OCPHistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 710), styleMask:Self.historyWindowStyle, backing: .buffered, defer: false)
         historyPanel.hidesOnDeactivate=false
+        historyPanel.becomesKeyOnlyIfNeeded=false
         window=historyPanel
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.isMovableByWindowBackground = true
         window.title = "Open Clipboard Pro — " + BuildInfo.label; window.minSize = NSSize(width: 420, height: 460); window.isReleasedWhenClosed = false; window.delegate = self; window.level = store.floating ? .floating : .normal; window.alphaValue = store.opacity; window.setFrameAutosaveName("OpenClipboardCompactMain")
@@ -2624,11 +2692,16 @@ struct MainView: View {
             }.padding(8).background(panelColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 14).padding(.bottom, 8)
             if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
-            else { List { ForEach(visible) { c in
-                ClipInteractiveRow(clip:c,store:store,onClick:{flags,clicks in rowClick(c,modifiers:flags,clicks:clicks)},commands:{rowCommands(c)})
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(RoundedRectangle(cornerRadius:12).fill(selection.contains(c.id) ? accent.opacity(0.22):panelColor.opacity(0.68)).padding(.vertical,3))
-            } }.listStyle(.inset).scrollContentBackground(.hidden).ocpSoftScrollEdges().onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
+            else { ScrollView(.vertical,showsIndicators:false) {
+                LazyVStack(spacing:6){
+                    ForEach(visible) { c in
+                        ClipInteractiveRow(clip:c,store:store,onClick:{flags,clicks in rowClick(c,modifiers:flags,clicks:clicks)},commands:{rowCommands(c)})
+                            .padding(.horizontal,12).padding(.vertical,5)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                            .background(selection.contains(c.id) ? accent.opacity(0.22):panelColor.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+                    }
+                }.padding(.horizontal,4)
+            }.ocpSoftScrollEdges().onDeleteCommand { requestDelete(Set(selected.map(\.id))) } }
             }
             HStack(spacing: 10) { Circle().fill(store.paused ? Color.orange : Color.green).frame(width: 7, height: 7); Text(store.tr(store.paused ? "Paused" : store.status)).lineLimit(1).font(.caption).foregroundStyle(.secondary); Spacer(minLength:4); HStack(spacing:4) { Image(systemName:store.liveStatus==2 ? "checkmark.icloud" : "icloud.slash").foregroundStyle(store.liveStatus==2 ? Color.green:Color.secondary);Text("Sync").foregroundStyle(.secondary) }.font(.caption).help(store.livePaired ? (store.liveStatus==2 ? "LAN connected":"LAN reconnecting") : "LAN not paired"); Divider().frame(height:12); HStack(spacing:4){Image(systemName:"internaldrive");Text(store.storageLabel).monospacedDigit()}.font(.caption).foregroundStyle(.secondary).fixedSize().help(store.language=="vi" ? "Dung lượng tệp dữ liệu cục bộ của ứng dụng, gồm lịch sử, ghi chú, ảnh nền và tệp LAN; không phải RAM." : "Local app data file sizes, including history, notes, wallpaper and LAN files; not RAM."); Menu { Button(store.language == "vi" ? (store.showMenuBarIcon ? "Ẩn icon thanh menu" : "Hiện icon thanh menu") : (store.showMenuBarIcon ? "Hide menu bar icon" : "Show menu bar icon")) { store.showMenuBarIcon.toggle() }; Button(store.tr("Focus search")) { searchFocused = true }.keyboardShortcut("f", modifiers: .command); Button(store.tr("Rename selected")) { if let c = current { store.controller?.showRename(c) } }; Button(store.local("Chọn nhiều mục để xóa…","Select multiple to delete…")){openBulkDelete()}; Button(store.tr("Delete selected"), role: .destructive) { requestDelete(Set(selected.map(\.id))) }; Button(store.tr("Clear non-favorites"), role: .destructive) { clearHistory = true }; Divider(); Button(store.tr("Quit Open Clipboard Pro")) { NSApp.terminate(nil) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize(); Text(store.windowShortcutLabel).font(.caption.monospaced()).foregroundStyle(.secondary) }.padding(12)
         }.frame(minWidth: 420, minHeight: 460).background { GeometryReader { geo in ZStack { backgroundColor; LinearGradient(colors: [panelColor.opacity(0.48), backgroundColor], startPoint: .topLeading, endPoint: .bottomTrailing); if let image=store.wallpaperImage { Image(nsImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped().opacity(store.wallpaperOpacity) } } }.clipped().ignoresSafeArea(.container, edges: .top) }.onAppear{store.loadWallpaper();store.controller?.applyWindowTheme()}.onChange(of: systemScheme){ _ in store.controller?.applyWindowTheme() }.tint(accent).preferredColorScheme(scheme).environment(\.locale, Locale(identifier: store.language))
@@ -4306,7 +4379,8 @@ func runStorageSelfTest() throws {
     try verify(videoAsset.mediaKind=="video" && videoAsset.preview && OCPPhoneTransfer.thumbnail(videoAsset)==nil,"phone video thumbnail classification and corrupt media fallback")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
     try verify(Controller.historyLevel(floating:false) == .normal && Controller.historyLevel(floating:true) == .floating,"history floating level")
-    try verify(Controller.historySpaceBehavior(floating:false).contains(.fullScreenAuxiliary) && Controller.historySpaceBehavior(floating:false).contains(.moveToActiveSpace) && Controller.historySpaceBehavior(floating:true).contains(.fullScreenAuxiliary),"history fullscreen support regardless of floating preference")
+    try verify(Controller.historySpaceBehavior(floating:false) == Controller.clipboardSpaceBehavior && Controller.historySpaceBehavior(floating:true) == Controller.clipboardSpaceBehavior,"stable fullscreen Space membership regardless of floating preference")
+    try verify([Controller.historyWindowStyle,Controller.auxiliaryWindowStyle,Controller.noteWindowStyle].allSatisfy{$0.contains(.nonactivatingPanel)},"all OCP panel classes use nonactivating style at creation")
     let phoneFile=root.appendingPathComponent("fixture.bin")
     try Data([1,2,3]).write(to:phoneFile)
     let phoneFileClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(phoneFile.absoluteString.utf8)])],app:"Test",bundle:"")

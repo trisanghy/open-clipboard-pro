@@ -1,3 +1,6 @@
+# macOS 0.2.61 — nonactivating panels and borderless history viewport
+- Create history, every functional panel and floating notes with nonactivating NSPanel style from initialization; keep consistent all-Spaces/full-screen-auxiliary membership, order and key without switching the active app, accept first mouse and retry ordering once after the event. Restore levels on key loss and preserve independent windows. Replace the native history List with lazy scroll rows to eliminate its legacy rail; strip recreated native scrollers at hosting-window layout and key changes. QR layout unchanged. Preview only; native interactive fullscreen and scroll visual verification pending. Windows unchanged.
+
 # macOS 0.2.60 — centered large QR and current-Space utility panels
 - Center the 360 pt QR with its white quiet zone; place connection status below it. Keep existing button styles and the duration/action rows unchanged. Remove native scroll-view and clip-view background chrome in addition to the existing scrollbar/border suppression. Order QR/settings utility panels in the current Space before activation, keep them above history while OCP is active, restore the normal level on resign and recover off-screen saved positions on the history display. Preview only; macOS Full Screen and scroll visuals require device verification. Windows unchanged.
 

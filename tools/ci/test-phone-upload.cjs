@@ -16,7 +16,16 @@ assert(activePanel.includes('HStack(alignment:.center,spacing:10)'));
 assert(desktop.includes('scroll.contentView.drawsBackground=false'));
 assert(desktop.includes('updateFloatingLevel(preserveActiveAuxiliary:false)'));
 const reveal=desktop.split('private func revealOnActiveSpace')[1].split('static var auxiliaryWindowStyle')[0];
-assert(reveal.indexOf('panel.orderFrontRegardless()') < reveal.indexOf('NSApp.activate(ignoringOtherApps: true)'));
+assert(reveal.indexOf('panel.orderFrontRegardless()') < reveal.indexOf('NSApp.activate(ignoringOtherApps:true)'));
+assert(reveal.includes('!panel.styleMask.contains(.nonactivatingPanel)'));
+assert(reveal.includes('self.presentationGeneration==generation'));
+for(const style of ['historyWindowStyle','auxiliaryWindowStyle','noteWindowStyle']){
+ const declaration=desktop.split('static var '+style+':NSWindow.StyleMask')[1].split('}')[0];
+ assert(declaration.includes('.nonactivatingPanel'));
+}
+assert(desktop.includes('OCPWindowHostingView(rootView: MainView(store: store))'));
+assert(desktop.includes('else { ScrollView(.vertical,showsIndicators:false) {\n                LazyVStack(spacing:6)'));
+assert(desktop.includes('scroller.isHidden=true'));
 // Source contract checks: direct QR connection must retain initial consent,
 // session and token gates, and not leave a stale approval prompt in either UI.
 assert(source.includes('guard consent,!active,store.canManagePhoneClips'));
