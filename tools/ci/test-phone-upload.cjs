@@ -65,7 +65,7 @@ assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay(
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
 const uploadScript=script.slice(script.indexOf('function uploadChunk('),script.indexOf('setInterval(()=>{if(ended'));
 const content=crypto.randomBytes(3*1024*1024+123); let received=Buffer.alloc(0), pending=null, dropped=false, calls=0, messages=[];
-const nodes={files:{files:[],value:''},cancelupload:{}};
+const nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
 class FakeXHR {
  constructor(){this.upload={};this.status=0}
  open(method,path){this.path=path} setRequestHeader(){}
@@ -78,7 +78,7 @@ class FakeXHR {
 }
 const fakeFile={name:'ảnh thử.jpeg',size:content.length,slice:(a,b)=>({arrayBuffer:async()=>Uint8Array.from(content.subarray(a,b)).buffer})};
 nodes.files.files=[fakeFile];
-const ctx={console,XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
+const ctx={console,Blob,TextEncoder,XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
 vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
 (async()=>{await nodes.files.onchange();assert(received.equals(content));assert(dropped);assert(calls>12);assert(messages.some(x=>x.includes('Đang thử lại')));assert(!ctx.uploading);console.log('PASS: JS syntax, mobile zoom configuration, >3 MB upload, lost response and retry; bytes match')})().catch(e=>{console.error(e);process.exitCode=1});
 const copyScript=script.slice(script.indexOf('let toastTimer;'),script.indexOf('function editCard('));
@@ -87,3 +87,15 @@ const selection={removeAllRanges(){},addRange(){selectionCount++}};
 const copyCtx={console,Blob,URL,window:{isSecureContext:false,getSelection:()=>selection},navigator:{},document:{createRange:()=>({selectNodeContents(){}}),execCommand:()=>commandWorks,body:{append(){}}},$:()=>({hidden:false,setAttribute(){}}),node:()=>({setAttribute(){}}),tr:(a,b)=>a,msg:(text)=>notices.push(text),clearTimeout(){},setTimeout(){},busy:false,setBusy(){},request:async()=>({blob:async()=>new Blob(['file'],{type:'image/png'})})};
 vm.createContext(copyCtx);vm.runInContext(copyScript,copyCtx);
 (async()=>{await copyCtx.copyText('hello',{});assert(selectionCount===1);assert(notices.pop()==='Đã sao chép');commandWorks=false;await copyCtx.copyText('hello',{});assert(notices.pop().includes('không cho sao chép'));await copyCtx.copyAsset({id:'x'},{mediaKind:'image',mime:'image/png'});assert(notices.pop().includes('không hỗ trợ'));copyCtx.window.isSecureContext=true;copyCtx.ClipboardItem=class {constructor(data){this.data=data}};copyCtx.navigator.clipboard={write:async items=>{const blob=await items[0].data['image/png'];assert.equal(await blob.text(),'file')}};await copyCtx.copyAsset({id:'x'},{index:1,mediaKind:'image',mime:'image/png'});assert(notices.pop()==='Đã sao chép');console.log('PASS: text copy success/failure, secure image copy, unsupported local file copy')})().catch(e=>{console.error(e);process.exitCode=1});
+
+assert(page.includes('id="dropzone"') && page.includes('webkitdirectory') && script.includes('webkitGetAsEntry'));
+(async()=>{
+ const blob=new Blob(['123456789']);const result=await ctx.zipFolder('Thư mục',[{path:'Thư mục/',file:null},{path:'Thư mục/rỗng/',file:null},{path:'Thư mục/test.dmg',file:blob}]);
+ assert.equal(result.name,'Thư mục.zip');const bytes=Buffer.from(await result.slice(0,result.size).arrayBuffer());
+ const e=bytes.length-22;assert.equal(bytes.readUInt32LE(e),0x06054b50);assert.equal(bytes.readUInt16LE(e+10),3);
+ let at=bytes.readUInt32LE(e+16);const names=[];
+ for(let i=0;i<3;i++){assert.equal(bytes.readUInt32LE(at),0x02014b50);const n=bytes.readUInt16LE(at+28),x=bytes.readUInt16LE(at+30),c=bytes.readUInt16LE(at+32);names.push(bytes.subarray(at+46,at+46+n).toString('utf8'));if(i===2){assert.equal(bytes.readUInt32LE(at+16),0xcbf43926);const off=bytes.readUInt32LE(at+42);assert.equal(bytes.readUInt32LE(off),0x04034b50);const start=off+30+bytes.readUInt16LE(off+26)+bytes.readUInt16LE(off+28);assert.equal(bytes.subarray(start,start+9).toString(),'123456789')}at+=46+n+x+c}
+ assert.deepEqual(names,['Thư mục/','Thư mục/rỗng/','Thư mục/test.dmg']);
+ await assert.rejects(()=>ctx.zipFolder('root',[{path:'root/../escape',file:blob}]));
+ console.log('PASS: folder ZIP UTF-8 names, empty directory, CRC, data and unsafe path rejection');
+})().catch(e=>{console.error(e);process.exitCode=1});

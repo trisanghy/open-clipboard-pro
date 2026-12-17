@@ -1276,12 +1276,12 @@ private final class OCPPhoneSession:ObservableObject {
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>Open Clipboard Pro</title>
 <style>
-:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search],input[inputmode=numeric]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.media-preview{position:relative;display:block;margin:10px 0;min-height:54px;border-radius:12px;background:var(--soft);overflow:hidden;cursor:pointer}.media-preview .preview{width:100%;max-height:340px;margin:0;object-fit:contain}.media-preview .media-label{position:absolute;right:9px;bottom:9px;padding:5px 8px;border-radius:8px;background:rgba(0,0,0,.72);color:white;font-size:12px;pointer-events:none}.media-placeholder{padding:16px 10px;text-align:center;color:var(--muted);font-size:12px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick{display:none}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
+:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search],input[inputmode=numeric]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.media-preview{position:relative;display:block;margin:10px 0;min-height:54px;border-radius:12px;background:var(--soft);overflow:hidden;cursor:pointer}.media-preview .preview{width:100%;max-height:340px;margin:0;object-fit:contain}.media-preview .media-label{position:absolute;right:9px;bottom:9px;padding:5px 8px;border-radius:8px;background:rgba(0,0,0,.72);color:white;font-size:12px;pointer-events:none}.media-placeholder{padding:16px 10px;text-align:center;color:var(--muted);font-size:12px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick,[hidden]{display:none!important}.drop-hint{margin:10px 0 0;padding:10px;border:1px dashed var(--muted);border-radius:10px;text-align:center}#dropzone.drag-over{outline:2px dashed var(--accent);outline-offset:-3px}#dropzone.drag-over .drop-hint{background:var(--soft);color:var(--accent)}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
 html{touch-action:manipulation}input,textarea,select{font-size:16px}.toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:100;max-width:90%;padding:10px 16px;border-radius:10px;background:var(--ink);color:var(--bg);box-shadow:0 4px 20px #0005;text-align:center}
 </style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
-<section class="panel"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple></div></section>
+<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
@@ -1307,8 +1307,8 @@ function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefine
 function btn(txt,fn,cls){const b=node("button",txt,cls);b.type="button";b.onclick=fn;return b}
 function msg(txt,error=false){status.textContent=txt;status.className="status"+(error?" error":"")}
 function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
-$("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
-function setBusy(v){busy=v;for(const id of ["add","upload","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
+$("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
+function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
 async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),45000);let r;try{r=await fetch(path,{...opts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;throw error}return r}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
@@ -1356,6 +1356,27 @@ if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập đư�
 const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),()=>copyText(x.text,snippet)));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
 $("duration").onclick=()=>{const v=$("minutes").value.trim();if(!/^[0-9]+$/.test(v)||/^0+$/.test(v)){msg(tr("Nhập số phút lớn hơn 0.","Enter positive minutes."),true);return}run({action:"duration",text:v})};$("minutes").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();$("duration").click()}};$("unlimited").onclick=()=>run({action:"duration",text:"0"});$("stop").onclick=()=>{if(confirm(tr("Dừng chia sẻ trên Mac?","Stop sharing on Mac?")))run({action:"stop"})};
 $("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>$("files").click();
+$("folderupload").onclick=()=> $("folders").click();
+const isFileDrag=e=>Array.from(e.dataTransfer?.types||[]).includes("Files");
+let dragDepth=0;
+document.addEventListener("dragover",e=>{if(isFileDrag(e)){e.preventDefault();e.dataTransfer.dropEffect=busy||!ready||ended?"none":"copy"}});
+document.addEventListener("drop",e=>{if(isFileDrag(e))e.preventDefault()});
+$("dropzone").addEventListener("dragenter",e=>{if(!isFileDrag(e))return;e.preventDefault();dragDepth++;if(!busy&&ready&&!ended)$("dropzone").classList.add("drag-over")});
+$("dropzone").addEventListener("dragleave",e=>{if(!isFileDrag(e))return;if(--dragDepth<=0){dragDepth=0;$("dropzone").classList.remove("drag-over")}});
+$("dropzone").addEventListener("drop",e=>{
+ if(!isFileDrag(e))return;e.preventDefault();dragDepth=0;$("dropzone").classList.remove("drag-over");
+ if(busy||!ready||ended)return;
+ // Capture handles synchronously while the drop event still grants access.
+ const dt=e.dataTransfer,items=Array.from(dt.items||[]).filter(x=>x.kind==="file");
+ const handles=items.map(x=>({entry:x.webkitGetAsEntry?.()||null,file:x.getAsFile()}));
+ const fallback=Array.from(dt.files||[]);
+ uploadFiles(async()=>{const files=[];if(!handles.length)return fallback;for(const h of handles){
+  if(h.entry?.isDirectory){const entries=[];await walkDropEntry(h.entry,"",entries);files.push(await zipFolder(h.entry.name,entries))}
+  else if(h.file)files.push(h.file);
+  else if(h.entry?.isFile)files.push(await readDropFile(h.entry));
+  else throw Error(tr("Không đọc được mục kéo thả.","Cannot read dropped item."));
+ }return files});
+});
 function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
  const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=15000;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
@@ -1366,10 +1387,62 @@ function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)
  xhr.onabort=()=>{done();reject(Error(tr("Đã hủy tải.","Upload cancelled.")))};
  xhr.send(buffer)
 })}
-$("files").onchange=async()=>{
- if(busy||!ready||ended)return;const files=Array.from($("files").files);if(!files.length)return;
+// Stored ZIP/ZIP64: stream CRC in bounded slices and keep source File blobs as
+// parts. Never execute, extract, or interpret uploaded content on the Mac.
+function zipName(name){if(!name||name==="."||name===".."||/[\/\\\u0000]/.test(name))throw Error(tr("Tên tệp hoặc thư mục không hợp lệ.","Invalid file or folder name."));return name}
+function checkUploadCancelled(){if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."))}
+function readDropFile(entry){return new Promise((resolve,reject)=>entry.file(resolve,reject))}
+async function walkDropEntry(entry,parent,entries){
+ checkUploadCancelled();
+ const path=parent+zipName(entry.name);
+ if(entry.isFile){entries.push({path,file:await readDropFile(entry)});return}
+ if(!entry.isDirectory)throw Error(tr("Không hỗ trợ mục này.","Unsupported dropped item."));
+ entries.push({path:path+"/",file:null});
+ const reader=entry.createReader();
+ for(;;){const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!batch.length)break;for(const child of batch)await walkDropEntry(child,path+"/",entries)}
+}
+const zipCRC=Array.from({length:256},(_,n)=>{let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);return c>>>0});
+async function zipCRC32(file){
+ let crc=0xffffffff;
+ for(let pos=0;pos<file.size;pos+=1024*1024){checkUploadCancelled();const bytes=new Uint8Array(await file.slice(pos,Math.min(file.size,pos+1024*1024)).arrayBuffer());for(const b of bytes)crc=zipCRC[(crc^b)&255]^(crc>>>8)}
+ return (crc^0xffffffff)>>>0;
+}
+function zipHeader(n){const b=new Uint8Array(n),v=new DataView(b.buffer);return {b,u16:(o,x)=>v.setUint16(o,x,true),u32:(o,x)=>v.setUint32(o,x,true),u64:(o,x)=>v.setBigUint64(o,BigInt(x),true)}}
+function zip64Extra(values){if(!values.length)return new Uint8Array(0);const h=zipHeader(4+8*values.length);h.u16(0,1);h.u16(2,8*values.length);values.forEach((v,i)=>h.u64(4+i*8,v));return h.b}
+async function zipFolder(root,entries){
+ zipName(root);checkUploadCancelled();const max=0xffffffff,parts=[],central=[],seen=new Set();let offset=0,centralSize=0;
+ if(!entries.length)entries=[{path:root+"/",file:null}];
+ for(const entry of entries){
+  checkUploadCancelled();
+  const path=entry.path,dir=entry.file===null,segments=path.replace(/\/$/,"").split("/");
+  if(segments[0]!==root||seen.has(path))throw Error(tr("Cấu trúc thư mục không hợp lệ.","Invalid folder structure."));
+  segments.forEach(zipName);seen.add(path);
+  const name=new TextEncoder().encode(path),size=dir?0:entry.file.size;
+  if(name.length>65535||!Number.isSafeInteger(size)||size<0)throw Error(tr("Tệp không hợp lệ hoặc tên quá dài.","Invalid file or path too long."));
+  msg(tr("Đang đóng ZIP: ","Preparing ZIP: ")+path);
+  const crc=dir?0:await zipCRC32(entry.file);
+  const bigSize=size>=max,bigOffset=offset>=max,localExtra=zip64Extra(bigSize?[size,size]:[]),centralExtra=zip64Extra([...(bigSize?[size,size]:[]),...(bigOffset?[offset]:[])]);
+  const local=zipHeader(30);local.u32(0,0x04034b50);local.u16(4,bigSize?45:20);local.u16(6,0x800);local.u16(12,0x21);local.u32(14,crc);local.u32(18,bigSize?max:size);local.u32(22,bigSize?max:size);local.u16(26,name.length);local.u16(28,localExtra.length);
+  const c=zipHeader(46);c.u32(0,0x02014b50);c.u16(4,0x033f);c.u16(6,bigSize||bigOffset?45:20);c.u16(8,0x800);c.u16(14,0x21);c.u32(16,crc);c.u32(20,bigSize?max:size);c.u32(24,bigSize?max:size);c.u16(28,name.length);c.u16(30,centralExtra.length);c.u32(38,dir?0x41ed0010:0x81a40000);c.u32(42,bigOffset?max:offset);
+  parts.push(local.b,name,localExtra);if(!dir)parts.push(entry.file);
+  central.push(c.b,name,centralExtra);centralSize+=46+name.length+centralExtra.length;
+  offset+=30+name.length+localExtra.length+size;if(!Number.isSafeInteger(offset))throw Error("ZIP exceeds browser size range");
+ }
+ for(const part of central)parts.push(part);
+ const count=entries.length,needs64=count>=65535||centralSize>=max||offset>=max;
+ if(needs64){const e=zipHeader(56);e.u32(0,0x06064b50);e.u64(4,44);e.u16(12,45);e.u16(14,45);e.u64(24,count);e.u64(32,count);e.u64(40,centralSize);e.u64(48,offset);const l=zipHeader(20);l.u32(0,0x07064b50);l.u64(8,offset+centralSize);l.u32(16,1);parts.push(e.b,l.b)}
+ const end=zipHeader(22);end.u32(0,0x06054b50);end.u16(8,Math.min(count,65535));end.u16(10,Math.min(count,65535));end.u32(12,Math.min(centralSize,max));end.u32(16,Math.min(offset,max));parts.push(end.b);
+ const blob=new Blob(parts,{type:"application/zip"});return {name:root+".zip",size:blob.size,slice:(a,b)=>blob.slice(a,b)};
+}
+async function zipPickedFolders(files){
+ const groups=new Map();
+ for(const file of files){checkUploadCancelled();const path=file.webkitRelativePath;if(!path)throw Error(tr("Trình duyệt không cung cấp đường dẫn thư mục.","Browser did not provide a folder path."));const names=path.split("/");names.forEach(zipName);if(names.length<2)throw Error("Invalid folder path");const root=names[0];if(!groups.has(root))groups.set(root,[]);groups.get(root).push({path,file})}
+ const result=[];for(const [root,entries] of groups)result.push(await zipFolder(root,entries));return result;
+}
+async function uploadFiles(prepare){
+ if(busy||!ready||ended)return;
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
- try{for(const f of files){
+ try{const files=await prepare();checkUploadCancelled();for(const f of files){
   if(uploadCancelled)throw Error(tr("Đã hủy tải.","Upload cancelled."));
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};
@@ -1394,8 +1467,10 @@ $("files").onchange=async()=>{
   if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
   update(await (await request(path+"/finish",{method:"POST"})).json());upload=null
  }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
- finally{uploading=false;currentXHR=null;$("files").value="";setBusy(false)}
-};
+ finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false)}
+}
+$("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
+$("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
 setInterval(async()=>{if(!ready||ended)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok)sessionStatus(await r.json())}catch{}},5000);setBusy(false);if(validKey(key))run();else endSession();
 </script></body></html>
@@ -1594,7 +1669,7 @@ struct OCPPhoneManagerView: View {
                     Text(store.local("Tự chuyển sang nội bộ nếu Internet quá 15 giây (chỉ trên mạng tin cậy, HTTP không mã hóa).","Auto-switch to local if Internet takes over 15 seconds (trusted network only, unencrypted HTTP).")).font(.caption).fixedSize(horizontal:false,vertical:true)
                 }.toggleStyle(.checkbox).disabled(!session.consent)
             }
-            Text(store.local("Không giới hạn số mục và dung lượng tệp. Chỉ hỗ trợ tệp còn tồn tại, không hỗ trợ thư mục.","No item count or file size limit. Existing regular files only; no folders.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(store.local("Không giới hạn số mục và dung lượng tệp. Trên web có thể kéo thả thư mục để tự đóng ZIP.","No item count or file size limit. Drop folders on the web page to package as ZIP.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Button{
                 if session.suggestedMode == .internet && !OCPQuickTunnel.hasVerifiedArchive(){confirmCloudDownload=true}
                 else{session.start(store)}

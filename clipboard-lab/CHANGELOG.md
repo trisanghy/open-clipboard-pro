@@ -1,3 +1,6 @@
+# macOS 0.2.70 — web drag and drop
+- Drag files or folders from Finder into Add to Mac; optionally choose a folder. Regular files transfer unchanged. Folders are packaged client-side as stored ZIP/ZIP64 with UTF-8 paths and bounded CRC reads, then uploaded through existing authenticated chunk transfer. Empty directories are retained with drag/drop where the browser exposes them. No automatic extraction or execution; browser APIs do not preserve executable permissions or symlink metadata.
+
 # macOS 0.2.69 — equal-size independent color rows
 - Keep separate accent and application palette rows with identical compact swatches and custom-color buttons. Preview custom colors in an inline wheel; apply only on Save, discard on Cancel. Persist custom application palette and propagate it to native and phone UI; preserve independent accent choice. Custom canvas uses a dark tint for readability. Native visual verification pending.
 
