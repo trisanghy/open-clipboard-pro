@@ -106,11 +106,22 @@ foreach ($arch in @('i686','x86_64')) {
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]1)
     [void][OCPTest]::SendMessage($list,0x19E,[IntPtr]1,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]115,[IntPtr]::Zero)
-    Cmd $h 119
-    Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -ne [IntPtr]::Zero } "queue window $arch"
+    # FindWindow can see the top-level HWND before WM_CREATE creates its listbox.
+    # Complete the open command synchronously, then verify the child HWND and exact contents.
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]119,[IntPtr]::Zero)
+    Wait-For {
+      $candidate=[OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value)
+      $candidate -ne [IntPtr]::Zero -and [OCPTest]::GetDlgItem($candidate,800) -ne [IntPtr]::Zero
+    } "queue window and listbox $arch"
     $q=[OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value)
     $ql=[OCPTest]::GetDlgItem($q,800)
-    if([OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2){throw "Queue count mismatch $arch"}
+    $queueCount=[OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+    if($queueCount -ne 2){throw "Queue count mismatch ${arch}: expected 2, got $queueCount (list HWND $ql)"}
+    $queueFirst=[System.Text.StringBuilder]::new(2048)
+    $queueSecond=[System.Text.StringBuilder]::new(2048)
+    [void][OCPTest]::SendMessage($ql,0x189,[IntPtr]0,$queueFirst)
+    [void][OCPTest]::SendMessage($ql,0x189,[IntPtr]1,$queueSecond)
+    if(!$queueFirst.ToString().Contains($edited) -or !$queueSecond.ToString().Contains($b)){throw "Queue initial order/content mismatch $arch"}
     [void][OCPTest]::SendMessage($ql,0x186,[IntPtr]1,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($q,0x111,[IntPtr]801,[IntPtr]::Zero)
     $queueText=[System.Text.StringBuilder]::new(2048)
