@@ -1,3 +1,6 @@
+# macOS 0.2.69 — equal-size independent color rows
+- Keep separate accent and application palette rows with identical compact swatches and custom-color buttons. Preview custom colors in an inline wheel; apply only on Save, discard on Cancel. Persist custom application palette and propagate it to native and phone UI; preserve independent accent choice. Custom canvas uses a dark tint for readability. Native visual verification pending.
+
 # macOS 0.2.68 — compact appearance matching approved reference
 - Fix standalone Command Line Tools builds by using the existing macro-free state wrapper in the phone manager and name editor; preserve bindings and initial values. Add a regression check for remaining SwiftUI State macros.
 - Use one horizontal row of four display previews, reference-style window illustrations, a reset button and compact circular accent choices. Keep existing secondary theme palettes as small clickable dots with tooltips, not preview cards. Preserve existing wallpaper and sizing controls below. Retry transient DMG creation failures before aborting CI. Visual and native verification pending.

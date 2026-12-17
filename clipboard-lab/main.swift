@@ -142,7 +142,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.68"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.69"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -641,6 +641,17 @@ struct OCPTheme {
         }
         return OCPTheme(canvas: color(v.0), surface: color(v.1), accent: color(v.2))
     }
+    static func customPalette(_ rgb:[Double])->OCPTheme {
+        guard rgb.count==3,rgb.allSatisfy({$0.isFinite && $0>=0 && $0<=1}) else{return palette("Dark")}
+        func mix(_ base:[Double],_ amount:Double)->Color {
+            let c=(0..<3).map{base[$0]*(1-amount)+rgb[$0]*amount}
+            return Color(red:c[0],green:c[1],blue:c[2])
+        }
+        let highlight=0.20+0.40*(1-(rgb.max() ?? 0))
+        return OCPTheme(canvas:mix([0.045,0.048,0.058],0.22),
+                        surface:mix([0.095,0.10,0.12],0.32),
+                        accent:mix([1,1,1],1-highlight))
+    }
     static func scheme(_ name: String) -> ColorScheme? {
         name == "System" ? nil : (lightNames.contains(name) ? .light : .dark)
     }
@@ -655,7 +666,7 @@ private struct OCPThemedPanel<Content:View>:View {
     @Environment(\.colorScheme) private var systemScheme
     var body:some View {
         content.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(OCPTheme.palette(store.theme,light:systemScheme == .light).canvas)
+            .background(store.appearancePalette(light:systemScheme == .light).canvas)
             .tint(store.themeAccent)
             .preferredColorScheme(OCPTheme.scheme(store.theme))
             .environment(\.locale,Locale(identifier:store.language))
@@ -1232,6 +1243,20 @@ final class Store: ObservableObject {
         }
         do {try p.run()}catch{systemEffectsBusy=false;systemEffectsNotice=error.localizedDescription}
     }
+    @Published var customThemeRGB = UserDefaults.standard.array(forKey:"customThemeRGB") as? [Double] ?? [0.737,0.486,1] {
+        didSet {
+            defaults.set(customThemeRGB,forKey:"customThemeRGB")
+            if theme=="Custom" {controller?.applyWindowTheme()}
+        }
+    }
+    func appearancePalette(light:Bool=false)->OCPTheme {
+        theme=="Custom" ? OCPTheme.customPalette(customThemeRGB):OCPTheme.palette(theme,light:light)
+    }
+    func applyCustomTheme(_ rgb:[Double]) {
+        guard rgb.count==3,rgb.allSatisfy({$0.isFinite && $0>=0 && $0<=1}) else{return}
+        customThemeRGB=rgb
+        theme="Custom"
+    }
     func applyCustomAccent(_ rgb:[Double]) {
         guard rgb.count==3, rgb.allSatisfy({$0.isFinite && $0>=0 && $0<=1}) else{return}
         if customRGB != rgb {customRGB=rgb}
@@ -1249,7 +1274,7 @@ final class Store: ObservableObject {
         case "Orange": return OCPTheme.color(0xDEA367)
         default: break
         }
-        return OCPTheme.palette(theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua).accent
+        return appearancePalette(light: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua).accent
     }
     private(set) var historyRevision: UInt64 = 0
     @Published var clips: [Clip] = [] { didSet { historyRevision &+= 1 } }
@@ -1921,7 +1946,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applyWindowTheme() {
         guard let window = window else { return }
         let systemLight = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-        let palette = OCPTheme.palette(store.theme, light: systemLight)
+        let palette = store.appearancePalette(light: systemLight)
         for panel in [window]+Array(auxiliaryWindows.values)+noteWindows.values.map({$0 as NSWindow}) {
             panel.backgroundColor = NSColor(palette.canvas)
             panel.titlebarAppearsTransparent = true
@@ -2696,7 +2721,7 @@ struct MainView: View {
     var accent: Color { store.themeAccent }
     var scheme: ColorScheme? { OCPTheme.scheme(store.theme) }
     var isLight: Bool { (scheme ?? systemScheme) == .light }
-    var palette: OCPTheme { OCPTheme.palette(store.theme, light: isLight) }
+    var palette: OCPTheme { store.appearancePalette(light: isLight) }
     var backgroundColor: Color { palette.canvas }
     var panelColor: Color { palette.surface }
     func nav(_ key: String, _ symbol: String, _ count: Int) -> some View {
@@ -4308,7 +4333,7 @@ struct SettingsView: View {
         }.frame(width:760,height:500,alignment:.topLeading)
     }
     var body: some View {
-        let palette = OCPTheme.palette(store.theme,light:NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
+        let palette = store.appearancePalette(light:NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
         return layout.font(.system(size:13)).controlSize(.regular)
             .background(palette.canvas).preferredColorScheme(OCPTheme.scheme(store.theme))
             .tint(store.themeAccent)
@@ -4335,31 +4360,114 @@ private struct OCPAboutSettings: View {
         }
     }
 }
+private struct OCPApplicationColorEditor: View {
+    let store:Store
+    let onSave:([Double])->Void
+    let onCancel:()->Void
+    @ClipboardViewState private var hue:Double
+    @ClipboardViewState private var saturation:Double
+    @ClipboardViewState private var brightness:Double
+    init(store:Store,initial:Color,onSave:@escaping([Double])->Void,onCancel:@escaping()->Void){
+        self.store=store
+        self.onSave=onSave
+        self.onCancel=onCancel
+        let c=NSColor(initial).usingColorSpace(.deviceRGB) ?? NSColor.systemPurple.usingColorSpace(.deviceRGB)!
+        _hue=ClipboardViewState(wrappedValue:Double(c.hueComponent))
+        _saturation=ClipboardViewState(wrappedValue:Double(c.saturationComponent))
+        _brightness=ClipboardViewState(wrappedValue:Double(c.brightnessComponent))
+    }
+    private var draft:Color {Color(hue:hue,saturation:saturation,brightness:brightness)}
+    private func pick(_ point:CGPoint,size:CGSize) {
+        let radius=Double(min(size.width,size.height)/2)
+        guard radius>0 else{return}
+        let dx=Double(point.x-size.width/2),dy=Double(point.y-size.height/2)
+        let angle=atan2(dy,dx)/(2*Double.pi)
+        hue=angle<0 ? angle+1:angle
+        saturation=min(1,hypot(dx,dy)/radius)
+    }
+    private func save(){
+        let color=NSColor(hue:CGFloat(hue),saturation:CGFloat(saturation),brightness:CGFloat(brightness),alpha:1)
+        guard let rgb=color.usingColorSpace(.sRGB) else{return}
+        onSave([Double(rgb.redComponent),Double(rgb.greenComponent),Double(rgb.blueComponent)].map{min(1,max(0,$0))})
+    }
+    private var wheel:some View {
+        GeometryReader{geo in
+            let radius=Double(min(geo.size.width,geo.size.height)/2)
+            ZStack{
+                Circle().fill(AngularGradient(gradient:Gradient(colors:[.red,.yellow,.green,.cyan,.blue,.magenta,.red]),center:.center,startAngle:.degrees(0),endAngle:.degrees(360)))
+                Circle().fill(RadialGradient(gradient:Gradient(colors:[.white,.white.opacity(0)]),center:.center,startRadius:0,endRadius:CGFloat(radius)))
+                Circle().fill(Color.black.opacity(1-brightness))
+                Circle().strokeBorder(Color.white,lineWidth:2).frame(width:12,height:12)
+                    .shadow(color:.black.opacity(0.6),radius:1)
+                    .position(x:geo.size.width/2+CGFloat(cos(hue*2*Double.pi)*saturation*radius),
+                              y:geo.size.height/2+CGFloat(sin(hue*2*Double.pi)*saturation*radius))
+            }.contentShape(Circle())
+                .gesture(DragGesture(minimumDistance:0).onChanged{pick($0.location,size:geo.size)})
+        }.frame(width:132,height:132)
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:10){
+            HStack(spacing:16){
+                wheel
+                VStack(alignment:.leading,spacing:9){
+                    RoundedRectangle(cornerRadius:8).fill(draft).frame(height:32)
+                        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(Color.primary.opacity(0.12),lineWidth:1))
+                    Slider(value:$brightness,in:0...1)
+                    Text(store.local("Độ sáng","Brightness")).font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity)
+            }
+            HStack{
+                Spacer()
+                Button(action:onCancel){Text(store.local("Hủy","Cancel"))}
+                Button(action:save){Text(store.local("Lưu","Save"))}
+                    .buttonStyle(.borderedProminent)
+            }
+        }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:10))
+    }
+}
 private struct OCPAppearanceSettings: View {
     @ObservedObject var store: Store
-    @ClipboardViewState private var showCustomAccent=false
+    @ClipboardViewState private var colorEditor:String? = nil
     private let accentNames=["Theme","Blue","Teal","Green","Orange","Pink","Gray"]
     private let accentHex:[String:UInt32]=["Blue":0x6599E5,"Teal":0x60B4AE,"Green":0x7EB981,"Orange":0xDEA367,"Pink":0xD187AB,"Gray":0x969BA5]
     private var extraThemes:[String]{OCPTheme.names.filter{!["Light","Dark","System","AMOLED"].contains($0)}}
-    private func accentDot(_ name:String)->some View{
-        let color=name=="Theme" ? OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).accent : OCPTheme.color(accentHex[name] ?? 0xBA9CFF)
-        let active=store.accentName==name
-        return Button{store.accentName=name}label:{
-            Circle().fill(color).frame(width:26,height:26)
-                .overlay{if active {Image(systemName:"checkmark").font(.system(size:13,weight:.bold)).foregroundStyle(.white)}}
-                .padding(4).overlay(Circle().strokeBorder(active ? color:Color.clear,lineWidth:1.5))
-        }.buttonStyle(.plain).help(store.tr(name)).accessibilityLabel(store.tr(name))
+    private func swatch(_ color:Color,active:Bool,label:String,action:@escaping()->Void)->some View {
+        Button(action:action){
+            Circle().fill(color).frame(width:16,height:16)
+                .overlay{if active {Image(systemName:"checkmark").font(.system(size:9,weight:.bold)).foregroundStyle(Color.black.opacity(0.8))}}
+                .padding(3).overlay(Circle().strokeBorder(active ? color:Color.clear,lineWidth:1.2))
+        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
             .accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private func accentDot(_ name:String)->some View{
+        let color=name=="Theme" ? store.appearancePalette(light:OCPTheme.systemIsLight()).accent : OCPTheme.color(accentHex[name] ?? 0xBA9CFF)
+        return swatch(color,active:store.accentName==name,label:store.tr(name)){
+            store.accentName=name;colorEditor=nil
+        }
     }
     private func paletteDot(_ name:String)->some View{
         let p=OCPTheme.palette(name)
-        let active=store.theme==name
-        return Button{store.theme=name;store.accentName="Theme"}label:{
-            Circle().fill(p.accent).frame(width:16,height:16)
-                .overlay{if active {Image(systemName:"checkmark").font(.system(size:9,weight:.bold)).foregroundStyle(p.canvas)}}
-                .padding(3).overlay(Circle().strokeBorder(active ? p.accent:Color.clear,lineWidth:1.2))
-        }.buttonStyle(.plain).help(store.tr(name)).accessibilityLabel(store.tr(name))
+        return swatch(p.accent,active:store.theme==name,label:store.tr(name)){
+            store.theme=name;colorEditor=nil
+        }
+    }
+    private func customDot(_ target:String)->some View{
+        let active=target=="accent" ? store.accentName=="Custom":store.theme=="Custom"
+        let color=target=="accent" ? store.themeAccent:store.appearancePalette().accent
+        return Button{colorEditor=colorEditor==target ? nil:target}label:{
+            Circle().fill(active ? color:Color.clear).frame(width:16,height:16)
+                .overlay(Circle().strokeBorder(active ? color:Color.secondary,style:StrokeStyle(lineWidth:1,dash:[2,2])))
+                .overlay(Image(systemName:"plus").font(.system(size:10,weight:.medium)).foregroundStyle(active ? Color.black:Color.secondary))
+                .padding(3).overlay(Circle().strokeBorder(active ? color:Color.clear,lineWidth:1.2))
+        }.buttonStyle(.plain).help(store.local("Màu tùy chọn","Custom color"))
+            .accessibilityLabel(store.local("Màu tùy chọn","Custom color"))
             .accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private func editor(_ target:String)->some View{
+        OCPApplicationColorEditor(store:store,initial:target=="accent" ? store.themeAccent:store.appearancePalette().accent,onSave:{rgb in
+            if target=="accent" {store.applyCustomAccent(rgb)} else {store.applyCustomTheme(rgb)}
+            colorEditor=nil
+        },onCancel:{colorEditor=nil}).id(target)
     }
     private var appearanceCard:some View{
         VStack(alignment:.leading,spacing:18){
@@ -4370,7 +4478,7 @@ private struct OCPAppearanceSettings: View {
                     Text(store.local("Cá nhân hóa không gian làm việc","Personalize your workspace")).font(.system(size:12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength:0)
-                Button{store.theme="System";store.accentName="Theme";showCustomAccent=false}label:{
+                Button{store.theme="System";store.accentName="Theme";colorEditor=nil}label:{
                     Label(store.local("Đặt lại","Reset"),systemImage:"arrow.counterclockwise")
                 }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
@@ -4378,29 +4486,24 @@ private struct OCPAppearanceSettings: View {
             Text(store.local("Chế độ hiển thị","Display mode")).font(.system(size:16,weight:.semibold))
             OCPThemeGrid(store:store,names:["Light","Dark","System","AMOLED"])
             Divider().opacity(0.45)
-            HStack{
-                VStack(alignment:.leading,spacing:4){
-                    Text(store.local("Màu nhấn","Accent color")).font(.system(size:16,weight:.semibold))
-                    Text(store.local("Áp dụng đồng nhất trên toàn ứng dụng","Apply consistently throughout the app")).font(.system(size:12)).foregroundStyle(.secondary)
+            VStack(alignment:.leading,spacing:8){
+                Text(store.local("Màu nhấn","Accent color")).font(.system(size:16,weight:.semibold))
+                HStack(spacing:4){
+                    ForEach(accentNames,id:\.self){name in accentDot(name)}
+                    customDot("accent")
                 }
-                Spacer(minLength:0)
-                Button(store.local("Mặc định","Default")){store.accentName="Theme";showCustomAccent=false}
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                if colorEditor=="accent" {editor("accent")}
             }
-            HStack(spacing:11){
-                ForEach(accentNames,id:\.self){name in accentDot(name)}
-                Button{showCustomAccent.toggle()}label:{
-                    Circle().strokeBorder(Color.secondary,style:StrokeStyle(lineWidth:1,dash:[3,3])).frame(width:30,height:30)
-                        .overlay(Image(systemName:"plus").font(.system(size:15)).foregroundStyle(.secondary))
-                }.buttonStyle(.plain).accessibilityLabel(store.local("Màu tự chọn","Custom color"))
-            }
-            if showCustomAccent {SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))}
-            // Secondary palettes are compact swatches, never additional preview cards.
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:22,maximum:25),spacing:4)],alignment:.leading,spacing:4){
-                ForEach(extraThemes,id:\.self){name in paletteDot(name)}
+            VStack(alignment:.leading,spacing:8){
+                Text(store.local("Màu ứng dụng","Application color")).font(.system(size:16,weight:.semibold))
+                HStack(spacing:4){
+                    ForEach(extraThemes,id:\.self){name in paletteDot(name)}
+                    customDot("application")
+                }
+                if colorEditor=="application" {editor("application")}
             }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-            .background(OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).canvas,in:RoundedRectangle(cornerRadius:16))
+            .background(store.appearancePalette(light:OCPTheme.systemIsLight()).canvas,in:RoundedRectangle(cornerRadius:16))
             .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.13),lineWidth:1))
     }
     var body: some View {

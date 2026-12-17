@@ -1224,7 +1224,7 @@ private final class OCPPhoneSession:ObservableObject {
             } else if method != "GET" {reply(c,id,405,"text/plain",Data());return}
         }
         let light=OCPTheme.scheme(store.theme).map{$0 == .light} ?? (NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
-        let palette=OCPTheme.palette(store.theme,light:light)
+        let palette=store.appearancePalette(light:light)
         let theme=WebTheme(canvas:OCPPhoneTransfer.hex(palette.canvas),surface:OCPPhoneTransfer.hex(palette.surface),accent:OCPPhoneTransfer.hex(store.themeAccent),light:light,language:store.language)
         guard let encoded=try? JSONEncoder().encode(WebResponse(items:list(store),theme:theme,seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
         reply(c,id,200,"application/json",encoded)
@@ -1484,7 +1484,7 @@ struct OCPPhoneManagerView: View {
     let onSizeChange:(CGSize)->Void
     @Environment(\.colorScheme) private var scheme
     @ClipboardViewState private var typeFilter="All types"
-    private var palette:OCPTheme{OCPTheme.palette(store.theme,light:scheme == .light)}
+    private var palette:OCPTheme{store.appearancePalette(light:scheme == .light)}
     private var accent:Color{store.themeAccent}
     private var filtered:[Clip]{store.clips.filter{clip in
         OCPPhoneSession.eligible(clip) && (typeFilter=="All types" || clip.kind==typeFilter) &&
