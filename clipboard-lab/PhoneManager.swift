@@ -1476,14 +1476,14 @@ func ocpPhoneSelectionSelfTest()->Bool{
 struct OCPPhoneManagerView: View {
     @ObservedObject var store:Store
     @ObservedObject private var session=OCPPhoneSession.shared
-    @State private var minutesDraft="5"
+    @ClipboardViewState private var minutesDraft="5"
     @FocusState private var minutesFocused:Bool
-    @State private var confirmCloudDownload=false
-    @State private var linkCopySucceeded:Bool?
+    @ClipboardViewState private var confirmCloudDownload=false
+    @ClipboardViewState private var linkCopySucceeded:Bool? = nil
     let onClose:()->Void
     let onSizeChange:(CGSize)->Void
     @Environment(\.colorScheme) private var scheme
-    @State private var typeFilter="All types"
+    @ClipboardViewState private var typeFilter="All types"
     private var palette:OCPTheme{OCPTheme.palette(store.theme,light:scheme == .light)}
     private var accent:Color{store.themeAccent}
     private var filtered:[Clip]{store.clips.filter{clip in

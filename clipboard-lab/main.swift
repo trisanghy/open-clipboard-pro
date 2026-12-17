@@ -18,7 +18,7 @@ private final class ClipboardStateStorage<Value>: ObservableObject {
     init(_ value: Value) { self.value = value }
 }
 @propertyWrapper
-private struct ClipboardViewState<Value>: DynamicProperty {
+struct ClipboardViewState<Value>: DynamicProperty {
     @StateObject private var storage: ClipboardStateStorage<Value>
     init(wrappedValue: Value) {
         _storage = StateObject(wrappedValue: ClipboardStateStorage(wrappedValue))
@@ -2891,10 +2891,18 @@ struct PasteQueueView: View {
 private struct OCPNameEditor:View {
     @ObservedObject var store:Store
     let title:String
-    @State var value:String
+    @ClipboardViewState private var value:String
     let allowEmpty:Bool
     let onSave:(String)->Void
     let onClose:()->Void
+    init(store:Store,title:String,value:String,allowEmpty:Bool,onSave:@escaping(String)->Void,onClose:@escaping()->Void){
+        self.store=store
+        self.title=title
+        self.allowEmpty=allowEmpty
+        self.onSave=onSave
+        self.onClose=onClose
+        _value=ClipboardViewState(wrappedValue:value)
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
             Text(title).font(.headline)
