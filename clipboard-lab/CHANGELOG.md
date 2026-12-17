@@ -1,3 +1,6 @@
+# macOS 0.2.58 — connect directly using the private QR
+- Initial explicit sharing consent authorizes the current session; remove the duplicate phone approval button and wait state. The fresh 256-bit bearer, active/expiry checks, mode consent, selected scope, one-time download tickets and stop revocation remain. Keep QR private: a device possessing it can access this session without a second prompt. Borderless controls from 0.2.57 retained. Preview only; real two-device verification pending.
+
 # macOS 0.2.57 — compact borderless phone manager
 - Compact active QR sheet with side-by-side QR and connection/approval/countdown status; grouped duration controls and separate retry row. Remove decorative button/input/connection outlines and active separators; retain native sheet presentation, readable QR quiet zone and all sharing permissions. macOS-only phone manager; native visual verification pending. Preview only.
 

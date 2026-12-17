@@ -114,7 +114,7 @@ struct OCPPrivacySettings: View {
 
 // No history is exposed by default. Only explicit selections and new text
 // are in scope. LAN HTTP needs trusted-network consent; the Internet mode
-// uses a temporary HTTPS tunnel, a random bearer and explicit Mac approval.
+// uses a temporary HTTPS tunnel and a random bearer issued after explicit Mac consent.
 private enum OCPPhoneMode: String, CaseIterable, Identifiable {
     case auto, local, internet
     var id:String { rawValue }
@@ -597,8 +597,6 @@ private final class OCPPhoneSession:ObservableObject {
     func setConsent(_ value:Bool) {consent=value;consentMode=value ? suggestedMode : nil;if !value {allowLocalFallback=false}}
     @Published var mode:OCPPhoneMode = .auto
     @Published private(set) var effectiveMode:OCPPhoneMode = .local
-    @Published private(set) var awaitingApproval=false
-    @Published private(set) var approved=false
     @Published private(set) var connected=false
     @Published private(set) var networkAvailable=false
     @Published private(set) var address=""
@@ -723,10 +721,6 @@ private final class OCPPhoneSession:ObservableObject {
         if active || connectionFailed {stop()}
         mode=value;setConsent(false);notice=""
     }
-    func approvePhone() {
-        guard active,effectiveMode == .internet,awaitingApproval,isUnexpired else{return}
-        approved=true;awaitingApproval=false
-    }
     // Select all eligible visible items, retaining earlier eligible selections.
     static func addingSelection(_ existing:Set<UUID>,visible:[UUID],eligible:Set<UUID>)->Set<UUID>{
         return existing.union(visible).intersection(eligible)
@@ -748,7 +742,7 @@ private final class OCPPhoneSession:ObservableObject {
         guard resolved==consentMode else {setConsent(false);notice="Kết nối đã thay đổi. Xác nhận lại phương thức chia sẻ.";return}
         effectiveMode=resolved;downloadAuthorized=allowDownload;connectingSince=nil;connectionFailed=false
         let ip=resolved == .internet ? "127.0.0.1" : (localIP ?? "")
-        approved=resolved == .local;awaitingApproval=false;connected=false
+        connected=false
         var bytes=[UInt8](repeating:0,count:32)
         guard bytes.withUnsafeMutableBytes({SecRandomCopyBytes(kSecRandomDefault,32,$0.baseAddress!)})==errSecSuccess else { notice="Cannot generate session key.";return }
         token=bytes.map{String(format:"%02x",$0)}.joined()
@@ -1024,7 +1018,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
-        approved=false;awaitingApproval=false;connected=false
+        connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
             if process.isRunning {process.terminate()}
@@ -1114,15 +1108,11 @@ private final class OCPPhoneSession:ObservableObject {
             let parts=path.split(separator:"/")
             guard parts.count==2,let key=UUID(uuidString:String(parts[1])),
                   let ticket=downloadTickets.removeValue(forKey:key),Date()<ticket.expires,
-                  effectiveMode != .internet || approved,
                   let asset=sharedAsset(store,ticket.clip,ticket.index,revision:ticket.revision) else{reply(c,id,403,"text/plain",Data());return}
             replyAsset(c,id,asset,attachment:true);return
         }
         guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
-        if effectiveMode == .internet && !approved {
-            if method=="GET" && path=="/api" {awaitingApproval=true}
-            reply(c,id,423,"text/plain",Data());return
-        }
+        // The explicit start consent and valid per-session bearer authorize this request.
         connected=true
         if method=="GET",path=="/session" {
             guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
@@ -1320,11 +1310,11 @@ function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
 function setBusy(v){busy=v;for(const id of ["add","upload","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
-async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),45000);let r;try{r=await fetch(path,{...opts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===423)throw Error("APPROVAL");if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;throw error}return r}
+async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),45000);let r;try{r=await fetch(path,{...opts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;throw error}return r}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
 function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
 function endSession(){clearSessionKey();ended=true;ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
-async function run(change){if(ended)return;if(uploading&&change&&["duration","stop"].includes(change.action)){try{const data=await (await request("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)})).json();if(change.action==="stop"){uploadCancelled=true;if(currentXHR)currentXHR.abort();endSession()}else sessionStatus(data)}catch(e){msg(e.message,true)}return}if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){if(e.message==="APPROVAL"){msg(tr("Chờ xác nhận trên Mac…","Waiting for Mac approval…"));setTimeout(()=>run(),1800)}else msg(e.message,true)}finally{setBusy(false)}}
+async function run(change){if(ended)return;if(uploading&&change&&["duration","stop"].includes(change.action)){try{const data=await (await request("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)})).json();if(change.action==="stop"){uploadCancelled=true;if(currentXHR)currentXHR.abort();endSession()}else sessionStatus(data)}catch(e){msg(e.message,true)}return}if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const path="/asset/"+item.id+"/"+asset.index;if(preview){const r=await request(path);const u=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:asset.mime}));const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u);msg(tr("Đã tải ảnh","Image loaded"))}else{const ticket=await (await request(path,{method:"POST"})).text();if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid download ticket");const a=node("a");a.href="/download/"+ticket;a.download=asset.name;document.body.append(a);a.click();a.remove();msg(tr("Đã chuyển sang trình tải tệp","Download handed to browser"))}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 function pumpPreviews(){while(previewActive<1&&previewQueue.length){const job=previewQueue.shift();if(job.epoch!==previewEpoch||!job.target.isConnected)continue;previewActive++;loadPreview(job).finally(()=>{previewActive--;pumpPreviews()})}}
 async function loadPreview(job){const {item,asset,target,epoch}=job;try{const r=await request("/thumbnail/"+item.id+"/"+asset.index);const blob=await r.blob();if(epoch!==previewEpoch||!target.isConnected||ended)return;const u=URL.createObjectURL(blob);urls.push(u);const im=node("img",undefined,"preview");im.alt=asset.name;im.decoding="async";im.src=u;const label=node("span",asset.mediaKind==="video"?"▶ "+tr("Video","Video"):tr("Ảnh","Image"),"media-label");target.replaceChildren(im,label);target.onclick=()=>transfer(item,asset,false,null)}catch(e){if(epoch!==previewEpoch||!target.isConnected)return;target.replaceChildren(node("div",tr("Không có ảnh xem trước · tải tệp gốc","Preview unavailable · download original"),"media-placeholder"));target.onclick=()=>transfer(item,asset,false,null)}}
@@ -1520,7 +1510,7 @@ struct OCPPhoneManagerView: View {
                     }.buttonStyle(.plain)
                 }
             }
-            Label(session.suggestedMode == .local ? store.local("Cùng Wi-Fi / hotspot, không cần Internet.","Same Wi-Fi / hotspot, works offline.") : store.local("Kết nối từ xa qua HTTPS, xác nhận trên Mac.","Remote HTTPS connection, approve on Mac."),systemImage:modeIcon(session.suggestedMode)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Label(session.suggestedMode == .local ? store.local("Cùng Wi-Fi / hotspot, không cần Internet.","Same Wi-Fi / hotspot, works offline.") : store.local("Kết nối từ xa qua HTTPS bằng mã QR riêng.","Remote HTTPS connection using your private QR."),systemImage:modeIcon(session.suggestedMode)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if session.suggestedMode == .internet && !session.networkAvailable{
                 Text(store.local("Chưa phát hiện kết nối mạng.","No network connection detected.")).font(.caption).foregroundStyle(.orange)
             }
@@ -1595,7 +1585,7 @@ struct OCPPhoneManagerView: View {
     private var consentPanel:some View{
         VStack(alignment:.leading,spacing:9){
             Toggle(isOn:Binding(get:{session.consent},set:{session.setConsent($0)})){
-                Text(session.suggestedMode == .internet ? store.local("Cho phép chia sẻ qua Cloudflare HTTPS và thêm, sửa, xóa nội dung. Không chia sẻ thông tin nhạy cảm.","Allow selected items through Cloudflare HTTPS, including add/edit/delete. Never share secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa nội dung. Kết nối nội bộ không được mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
+                Text(session.suggestedMode == .internet ? store.local("Cho phép thiết bị có mã QR riêng truy cập qua Cloudflare HTTPS và thêm, sửa, xóa nội dung. Không chia sẻ mã QR hoặc thông tin nhạy cảm.","Allow devices with the private QR to access selected items through Cloudflare HTTPS, including add/edit/delete. Never share the QR or secrets.") : store.local("Tôi tin cậy mạng này và cho phép thêm, sửa, xóa nội dung. Kết nối nội bộ không được mã hóa.","I trust this network and allow add/edit/delete. Local HTTP is not encrypted.")).font(.caption).fixedSize(horizontal:false,vertical:true)
             }.toggleStyle(.checkbox)
             if session.suggestedMode == .internet {
                 Toggle(isOn:$session.allowLocalFallback){
@@ -1673,10 +1663,6 @@ struct OCPPhoneManagerView: View {
     }
     private var sharingStatus:some View{
         VStack(alignment:.leading,spacing:8){
-            if session.awaitingApproval{
-                Button(store.local("Cho phép điện thoại","Approve phone")){session.approvePhone()}
-                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
-            }
             if session.connected{
                 Label(store.local("Điện thoại đã kết nối","Phone connected"),systemImage:"checkmark.circle.fill")
                     .foregroundStyle(.green).font(.caption).fixedSize(horizontal:false,vertical:true)
@@ -1700,7 +1686,7 @@ struct OCPPhoneManagerView: View {
                     VStack(alignment:.leading,spacing:10){
                         Label(session.effectiveMode == .internet ? "Internet" : store.local("Nội bộ","Local"),systemImage:session.effectiveMode == .internet ? "globe" : "wifi")
                             .font(.headline).foregroundStyle(accent)
-                        Text(session.effectiveMode == .internet ? store.local("Quét mã QR, sau đó xác nhận trên Mac.","Scan QR and approve on Mac.") : store.local("Kết nối điện thoại và Mac cùng mạng Wi-Fi, rồi quét mã QR.","Scan QR on the same Wi-Fi / hotspot."))
+                        Text(session.effectiveMode == .internet ? store.local("Quét mã QR để kết nối ngay.","Scan QR to connect directly.") : store.local("Kết nối điện thoại và Mac cùng mạng Wi-Fi, rồi quét mã QR.","Scan QR on the same Wi-Fi / hotspot."))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         sharingStatus
                     }.frame(maxWidth:.infinity,alignment:.leading)

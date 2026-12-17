@@ -3,6 +3,16 @@ const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
 const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
+// Source contract checks: direct QR connection must retain initial consent,
+// session and token gates, and not leave a stale approval prompt in either UI.
+assert(source.includes('guard consent,!active,store.canManagePhoneClips'));
+assert(source.includes('guard resolved==consentMode'));
+assert(source.includes('guard active,isUnexpired,let store=store'));
+assert(source.includes('guard headers["authorization"]=="Bearer "+token,!token.isEmpty'));
+assert(source.includes('SecRandomCopyBytes(kSecRandomDefault,32'));
+assert(!source.includes('awaitingApproval') && !source.includes('approvePhone()') && !script.includes('APPROVAL'));
+const phoneButton=source.split('private struct OCPPhoneButton:ButtonStyle')[1].split('func ocpPhoneTunnelSelfTest')[0];
+assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay('));
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
 const uploadScript=script.slice(script.indexOf('function uploadChunk('),script.indexOf('setInterval(()=>{if(ended'));
 const content=crypto.randomBytes(3*1024*1024+123); let received=Buffer.alloc(0), pending=null, dropped=false, calls=0, messages=[];
