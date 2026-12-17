@@ -1839,6 +1839,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     private var auxiliaryWindows: [String:NSWindow] = [:]
     private var rowMenuTracking=false
+    private var outsideClickMonitor:Any?
     private var presentationGeneration:UInt64=0
     private var updateTimer: Timer?
     private var lastAutomaticCheck = Date.distantPast
@@ -1907,6 +1908,28 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func windowDidDeminiaturize(_ notification: Notification) {
         if (notification.object as? NSWindow) === window { ensureHistoryView() }
+    }
+    // Nonactivating panels may retain their level even when the underlying
+    // fullscreen app receives a click. Do not rely on app deactivation alone.
+    static func shouldDismissHistoryOnOutsideClick(visible:Bool,blocked:Bool,point:NSPoint,protectedFrames:[NSRect])->Bool {
+        visible && !blocked && !protectedFrames.contains(where:{$0.contains(point)})
+    }
+    private var historyDismissalBlocked:Bool {
+        rowMenuTracking || NSApp.modalWindow != nil || window?.attachedSheet != nil ||
+        auxiliaryWindows.values.contains(where:{$0.attachedSheet != nil})
+    }
+    private func configureOutsideClickMonitor() {
+        guard outsideClickMonitor == nil else{return}
+        outsideClickMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] _ in
+            guard let self,let window=self.window else{return}
+            let ownWindows=[window]+Array(self.auxiliaryWindows.values)+self.noteWindows.values.map{$0 as NSWindow}
+            var protectedFrames=ownWindows.filter{$0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace}.map(\.frame)
+            if let status=self.statusItem?.button?.window,status.isVisible {protectedFrames.append(status.frame)}
+            if Self.shouldDismissHistoryOnOutsideClick(visible:window.isVisible && !window.isMiniaturized,
+                blocked:self.historyDismissalBlocked,point:NSEvent.mouseLocation,protectedFrames:protectedFrames) {
+                self.hideHistoryWindow()
+            }
+        }
     }
     // Join the current full-screen Space before activating OCP. Do not combine
     // canJoinAllSpaces and moveToActiveSpace; restore the normal policy on resign.
@@ -2181,7 +2204,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button { button.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "Open Clipboard Pro"); button.image?.isTemplate = true; button.target = self; button.action = #selector(statusClick); button.sendAction(on: [.leftMouseUp, .rightMouseUp]); button.toolTip = "Open Clipboard Pro" }
         updateMenuBarVisibility()
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); store.startLive(); store.startStorageUsage()
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); configureOutsideClickMonitor(); store.startLive(); store.startStorageUsage()
         if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true" && !ProcessInfo.processInfo.arguments.contains("--temporary") {
             updateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkAutomaticUpdate() }
@@ -2204,7 +2227,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         offerPasteAccessOnShow()
     }
     func toggle() {
-        if window.isVisible && window.isOnActiveSpace && window.isKeyWindow && NSApp.isActive { hideHistoryWindow() }
+        if window.isVisible && window.isOnActiveSpace && window.isKeyWindow { hideHistoryWindow() }
         else { show() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if let key=auxiliaryWindows.first(where:{$0.value === sender})?.key {closeAuxiliary(key);return false}; if let id = noteWindows.first(where: { $0.value === sender })?.key { hideNote(id); return false }; if ProcessInfo.processInfo.arguments.contains("--temporary") { NSApp.terminate(nil); return false }; hideHistoryWindow(); return false }
@@ -2410,7 +2433,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         default: break
         }
     }
-    func applicationWillTerminate(_ notification: Notification) { store.queuePasteMode=false;store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
+    func applicationWillTerminate(_ notification: Notification) { if let monitor=outsideClickMonitor {NSEvent.removeMonitor(monitor);outsideClickMonitor=nil}; store.queuePasteMode=false;store.stopLive(); ocp_lan_stop(); if let monitor = pasteMonitor { NSEvent.removeMonitor(monitor); pasteMonitor = nil }; if let monitor = localSelectMonitor { NSEvent.removeMonitor(monitor); localSelectMonitor = nil }; store.flush(); store.flushNotes(); for key in keys { UnregisterEventHotKey(key) }; if let h = eventHandler { RemoveEventHandler(h) } }
 }
 
 
@@ -4405,6 +4428,13 @@ func runStorageSelfTest() throws {
     try verify(videoAsset.mediaKind=="video" && videoAsset.preview && OCPPhoneTransfer.thumbnail(videoAsset)==nil,"phone video thumbnail classification and corrupt media fallback")
     try verify(OCPPhoneTransfer.snapshot(phoneCustom).assets.first?.data==Data([0,1,255]),"phone raw format byte preservation")
     try verify(Controller.historyLevel(floating:false) == .normal && Controller.historyLevel(floating:true) == .floating,"history floating level")
+    let historyFrame=NSRect(x:100,y:100,width:300,height:300)
+    let auxiliaryFrame=NSRect(x:500,y:100,width:200,height:200)
+    try verify(Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:false,point:NSPoint(x:10,y:10),protectedFrames:[historyFrame,auxiliaryFrame]),"outside click dismisses floating history")
+    try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:false,point:NSPoint(x:150,y:150),protectedFrames:[historyFrame,auxiliaryFrame]),"history click stays open")
+    try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:false,point:NSPoint(x:550,y:150),protectedFrames:[historyFrame,auxiliaryFrame]),"auxiliary click stays open")
+    try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:true,blocked:true,point:NSPoint(x:10,y:10),protectedFrames:[]),"modal and context menu protect history")
+    try verify(!Controller.shouldDismissHistoryOnOutsideClick(visible:false,blocked:false,point:NSPoint(x:10,y:10),protectedFrames:[]),"hidden history stays hidden")
     try verify(Controller.historySpaceBehavior(floating:false) == Controller.clipboardSpaceBehavior && Controller.historySpaceBehavior(floating:true) == Controller.clipboardSpaceBehavior,"stable fullscreen Space membership regardless of floating preference")
     try verify([Controller.historyWindowStyle,Controller.auxiliaryWindowStyle,Controller.noteWindowStyle].allSatisfy{$0.contains(.nonactivatingPanel)},"all OCP panel classes use nonactivating style at creation")
     let phoneFile=root.appendingPathComponent("fixture.bin")
