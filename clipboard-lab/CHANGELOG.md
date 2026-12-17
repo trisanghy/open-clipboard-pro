@@ -1,3 +1,6 @@
+# macOS — unified borderless controls
+- Use sidebar-style soft fills for Settings and utility-window buttons, checkboxes, text fields and selection menus. Remove redundant privacy-list app placeholders and decorative outlines from theme cards and credits. Retain the color-wheel selection marker, native menu actions and existing settings bindings.
+
 # Local build cache — v0.2.70
 - Retain Swift exact binaries per source/toolchain key and stable incremental source paths across temporary checkouts; persist LAN objects and application icons under ~/Library/Caches/OpenClipboardPro. Serialize local builds; preserve signing and installation safeguards. First build or changed toolchain may need a full compile. CI adds a mock-compiler regression test for exact hits, changed-source invalidation and stable paths.
 
