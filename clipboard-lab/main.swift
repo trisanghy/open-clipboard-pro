@@ -3382,20 +3382,44 @@ enum OCPUpdater {
         guard p.architecture=="arm64",p.version==pointer.preview.version,p.build==pointer.preview.build,p.sha256==pointer.preview.sha256,p.source_sha==pointer.preview.source_sha,p.run_id==run,p.run_attempt==attempt else{throw fail("ARM64 manifest mismatch")}
         return choice
     }
+    // Native and universal DMGs can have different hashes for the same build.
+    // Keep one row per installed identity; prefer the native artifact on ties.
+    static func normalizedCatalog(_ choices:[OCPUpdateChoice])->[OCPUpdateChoice] {
+        let sorted=choices.sorted {
+            if $0.version != $1.version { return isNewer($0.version,than:$1.version) }
+            let a=Int($0.build) ?? 0,b=Int($1.build) ?? 0
+            if a != b { return a>b }
+            let nativeA=$0.url.path.contains("/macos-arm64/"),nativeB=$1.url.path.contains("/macos-arm64/")
+            if nativeA != nativeB { return nativeA }
+            if $0.commit != $1.commit { return $0.commit<$1.commit }
+            return $0.id<$1.id
+        }
+        var identities=Set<String>(),digests=Set<String>()
+        return sorted.filter { c in
+            let key=c.build.isEmpty || c.commit.isEmpty ? "digest:"+c.digest : c.version+"/"+c.build+"/"+c.commit
+            guard !identities.contains(key),!digests.contains(c.digest) else {return false}
+            identities.insert(key);digests.insert(c.digest);return true
+        }
+    }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
+        var candidates:[OCPUpdateChoice]=[]
         #if arch(arm64)
-        if let arm=try? await staticVerifiedARM64(), !isDowngrade(arm) {return arm}
+        if let arm=try? await staticVerifiedARM64(){candidates.append(arm)}
         #endif
         do {
             let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
-            return try await verifiedPreview(branch.commit.sha)
+            candidates.append(try await verifiedPreview(branch.commit.sha))
         } catch {
             let apiError=error
-            if let verified=try? await staticVerifiedPreview(){return verified}
-            let (items,_) = await catalog(limit:5)
-            if let first=items.first{return first}
-            throw apiError
+            if let verified=try? await staticVerifiedPreview(){candidates.append(verified)}
+            else if candidates.isEmpty {
+                let (items,_) = await catalog(limit:5)
+                candidates.append(contentsOf:items)
+                if candidates.isEmpty {throw apiError}
+            }
         }
+        guard let first=normalizedCatalog(candidates).first else {throw fail("No verified DMG available")}
+        return first
     }
     static func latestCI() async throws -> OCPUpdateChoice? {
         let choice = try await latestPublishedCI()
@@ -3425,18 +3449,14 @@ enum OCPUpdater {
                 for await item in group { if let item=item { items.append(item) } }
                 return items
             }
-            for choice in verified where !result.contains(where:{$0.digest==choice.digest}) { result.append(choice) }
-            if result.isEmpty { errors.append("No completed verified DMG found. Check GitHub connection or rate limit.") }
+            result.append(contentsOf:verified)
+            if verified.isEmpty { errors.append("No completed verified DMG found. Check GitHub connection or rate limit.") }
         } catch {errors.append("DMG: "+error.localizedDescription)}
-        if result.isEmpty {
+        if !result.contains(where: {!$0.url.path.contains("/macos-arm64/")}) {
             do {result.append(try await staticVerifiedPreview());errors=[]}
             catch {errors.append("Verified update pointer: "+error.localizedDescription)}
         }
-        result.sort {
-            if $0.version != $1.version { return isNewer($0.version,than:$1.version) }
-            return (Int($0.build) ?? 0) > (Int($1.build) ?? 0)
-        }
-        return (result,errors)
+        return (normalizedCatalog(result),errors)
     }
     static func installDestination()->URL? {
         let running=Bundle.main.bundleURL.standardizedFileURL
@@ -3751,17 +3771,24 @@ struct OCPUpdateView: View {
     @ClipboardViewState private var confirm=false
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
     private var locked:Bool { busy || store.updateInProgress }
+    private var upToDate:Bool {
+        guard !loadingList,let newest=choices.first else{return false}
+        return OCPUpdater.isInstalled(newest) || OCPUpdater.isDowngrade(newest)
+    }
+    private func mergeChoices(_ items:[OCPUpdateChoice], preserveExisting:Bool=true){
+        let previous=choice
+        choices=OCPUpdater.normalizedCatalog(items+(preserveExisting ? choices:[]))
+        if let p=previous,let same=choices.first(where:{$0.version==p.version && $0.build==p.build && $0.commit==p.commit}){selected=same.id}
+        else if !choices.contains(where:{$0.id==selected}){selected=choices.first?.id ?? ""}
+    }
     private func check(){
         guard !loadingList else { return }
         loadingList=true
         Task { @MainActor in
-            if let first = try? await OCPUpdater.latestPublishedCI(), !choices.contains(where:{$0.id==first.id}) {
-                choices.insert(first,at:0)
-                if selected.isEmpty { selected=first.id }
-            }
+            let first = try? await OCPUpdater.latestPublishedCI()
+            if let first=first {mergeChoices([first])}
             let (items,errors)=await OCPUpdater.catalog()
-            if !items.isEmpty { choices=items }
-            if !choices.contains(where:{$0.id==selected}){selected=choices.first?.id ?? ""}
+            if !items.isEmpty {mergeChoices(items+(first.map{[$0]} ?? []),preserveExisting:false)}
             if choices.isEmpty && !locked { notice=errors.first ?? store.local("Chưa có DMG hợp lệ.","No verified DMG available.") }
             loadingList=false
         }
@@ -3773,8 +3800,8 @@ struct OCPUpdateView: View {
         Task { @MainActor in
             do {
                 let c=try await OCPUpdater.latestPublishedCI()
-                if !choices.contains(where:{$0.id==c.id}) { choices.insert(c,at:0) }
-                selected=c.id
+                mergeChoices([c])
+                selected=choices.first(where:{$0.version==c.version && $0.build==c.build && $0.commit==c.commit})?.id ?? c.id
                 busy=false
                 if OCPUpdater.isInstalled(c) || OCPUpdater.isDowngrade(c) {
                     notice=store.local("Bạn đang dùng bản mới nhất hoặc mới hơn DMG hiện có.","You are already on the latest available build or newer.")
@@ -3783,7 +3810,7 @@ struct OCPUpdateView: View {
         }
     }
     private func selectForInstall(_ c:OCPUpdateChoice,local:URL?){
-        guard !locked else { return }
+        guard !locked,!OCPUpdater.isInstalled(c) else { return }
         if OCPUpdater.isDowngrade(c) {
             pendingChoice=c;localDMG=local;confirm=true
         } else { install(c,local:local) }
@@ -3847,9 +3874,10 @@ struct OCPUpdateView: View {
                     .help(store.local("Làm mới","Refresh")).disabled(loadingList || locked)
             }
             Button { latest() } label: {
-                Label(store.local("Cập nhật bản mới nhất","Update latest"),systemImage:"arrow.down.circle.fill")
+                Label(upToDate ? store.local("Đã cập nhật","Up to date") : store.local("Cập nhật bản mới nhất","Update latest"),
+                      systemImage:upToDate ? "checkmark.circle" : "arrow.down.circle.fill")
                     .frame(maxWidth:.infinity)
-            }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked)
+            }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked || loadingList || upToDate)
             Toggle(store.local("Tự động cập nhật","Auto update"),isOn:$store.automaticUpdates)
             Divider()
             HStack {
@@ -3867,8 +3895,8 @@ struct OCPUpdateView: View {
             }.frame(minHeight:80,maxHeight:.infinity).ocpSettingsScroll()
             if let c=choice {
                 HStack {
-                    Button(store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
-                        .buttonStyle(.borderedProminent).disabled(locked)
+                    Button(OCPUpdater.isInstalled(c) ? store.local("Đang dùng","Installed") : store.local("Cài bản đã chọn","Install selected")){selectForInstall(c,local:nil)}
+                        .buttonStyle(.borderedProminent).disabled(locked || OCPUpdater.isInstalled(c))
                     Spacer()
                 }
             }
@@ -4537,6 +4565,12 @@ func runStorageSelfTest() throws {
     try verify(!OCPUpdater.newerBuild(version:"0.2.10",build:74,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"abcdef0"), "skip installed CI source")
     try verify(!OCPUpdater.newerBuild(version:"0.2.9",build:99,source:"abcdef0123",installedVersion:"0.2.10",installedBuild:"74",installedSource:"1111111"), "reject version downgrade")
     try verify(OCPUpdater.newerBuild(version:"0.2.19",build:83,source:"abcdef0123",installedVersion:"0.2.19",installedBuild:"82",installedSource:"abcdef0"), "new build number even at same source")
+    let catalogNative=OCPUpdateChoice(id:"native",label:"native",version:"0.2.62",build:"149",commit:"3ae8448",digest:"a",url:URL(string:"https://example.com/macos-arm64/app.dmg")!)
+    let catalogUniversal=OCPUpdateChoice(id:"universal",label:"universal",version:"0.2.62",build:"149",commit:"3ae8448",digest:"b",url:URL(string:"https://example.com/macos/app.dmg")!)
+    let catalogNewer=OCPUpdateChoice(id:"newer",label:"newer",version:"0.2.62",build:"150",commit:"3ae8448",digest:"c",url:URL(string:"https://example.com/macos/app.dmg")!)
+    let catalogOlder=OCPUpdateChoice(id:"older",label:"older",version:"0.2.61",build:"147",commit:"50b882a",digest:"d",url:URL(string:"https://example.com/macos/app.dmg")!)
+    try verify(OCPUpdater.normalizedCatalog([catalogUniversal,catalogOlder,catalogNative,catalogNewer]).map(\.id)==["newer","native","older"], "deduplicate build identities, prefer native on ties, retain distinct builds")
+    try verify(OCPUpdater.normalizedCatalog([catalogNative,catalogUniversal]).map(\.id)==["native"], "catalog merge never duplicates installed build")
     let updatePreview=OCPUpdater.Preview(version:"0.2.7",sha256:String(repeating:"a",count:64),source_sha:String(repeating:"b",count:40),build:60)
     let pinned=OCPUpdater.previewChoice(updatePreview,revision:String(repeating:"c",count:40))
     try verify(pinned?.build=="60" && pinned?.url.absoluteString.contains(String(repeating:"c",count:40))==true, "updater immutable preview selection")
