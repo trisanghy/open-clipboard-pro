@@ -1,3 +1,6 @@
+# macOS 0.2.65 — prompt verified updates
+- Poll verified updates every 30 seconds in Updates and every minute when idle. Prefer immutable verified pointers, refresh mutable pointer cache keys, and select native ARM64 on Apple Silicon including Rosetta. Intel requires a compatible DMG. Preserve signing and installation gates. Native verification pending.
+
 # macOS 0.2.64 — copy phone sharing link
 - Add Copy link below the QR for the active LAN or Internet session, with copy feedback and transient pasteboard marking. Do not capture the session credential in clipboard history. Reset feedback on address changes; keep consent and expiration unchanged. Reduce QR display to 320 points to accommodate the new control. Native interaction verification pending.
 

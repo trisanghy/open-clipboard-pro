@@ -142,7 +142,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.64"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.65"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -1870,7 +1870,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && !auxiliaryWindows.values.contains(where:{$0.isVisible}) && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
-        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
+        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 60 else { return }
         lastAutomaticCheck = Date(); store.updateInProgress = true
         Task { @MainActor in
             defer { self.store.updateInProgress = false }
@@ -2230,7 +2230,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateMenuBarVisibility()
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); configureOutsideClickMonitor(); store.startLive(); store.startStorageUsage()
         if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true" && !ProcessInfo.processInfo.arguments.contains("--temporary") {
-            updateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkAutomaticUpdate() }
         }
         if !hidden {
@@ -3399,8 +3399,13 @@ enum OCPUpdater {
     // This pointer is written by a separate workflow only after the producing
     // macOS workflow has completed successfully; it pins the immutable DMG.
     struct VerifiedPointer:Decodable {let schema:Int;let revision:String;let preview:Preview}
+    static func pointerURL(_ channel:String)->URL {
+        var url=URLComponents(string:"https://raw.githubusercontent.com/\(repo)/updates/\(channel)/verified-update.json")!
+        url.queryItems=[URLQueryItem(name:"refresh",value:String(Int(Date().timeIntervalSince1970/30)))]
+        return url.url!
+    }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
-        let pointer = try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/updates/ocp-verified/verified-update.json")!,as:VerifiedPointer.self)
+        let pointer = try await json(pointerURL("ocp-verified"),as:VerifiedPointer.self)
         guard pointer.schema==1, validHash(pointer.revision,40),
               let choice=previewChoice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else {throw fail("Invalid verified update pointer")}
@@ -3409,20 +3414,25 @@ enum OCPUpdater {
               p.source_sha==pointer.preview.source_sha,p.run_id==run,p.run_attempt==attempt else {throw fail("Verified pointer does not match immutable manifest")}
         return choice
     }
-    static func arm64Choice(_ p:Preview,revision:String)->OCPUpdateChoice? {
+    static var supportsARM64:Bool {
         #if arch(arm64)
-        guard p.architecture=="arm64",validHash(revision,40),validHash(p.source_sha,40),validHash(p.sha256),
+        return true
+        #else
+        var value:Int32=0
+        var size=MemoryLayout<Int32>.size
+        return sysctlbyname("hw.optional.arm64",&value,&size,nil,0)==0 && value==1
+        #endif
+    }
+    static func arm64Choice(_ p:Preview,revision:String)->OCPUpdateChoice? {
+        guard supportsARM64,p.architecture=="arm64",validHash(revision,40),validHash(p.source_sha,40),validHash(p.sha256),
               p.build>0,p.version.range(of:"^[0-9]+\\.[0-9]+\\.[0-9]+$",options:.regularExpression) != nil,
               let url=URL(string:"https://raw.githubusercontent.com/\(repo)/\(revision)/macos-arm64/OpenClipboardPro-arm64.dmg") else{return nil}
         return OCPUpdateChoice(id:revision,label:"v\(p.version) • ARM64 • build \(p.build)",version:p.version,build:String(p.build),commit:String(p.source_sha.prefix(7)),digest:p.sha256,url:url)
-        #else
-        return nil
-        #endif
     }
     // Published only after the native ARM64 DMG passes signing, checksum and real
     // clipboard smoke. Intel/Windows are intentionally not part of this gate.
     static func staticVerifiedARM64() async throws -> OCPUpdateChoice {
-        let pointer=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/updates/ocp-arm64/verified-update.json")!,as:VerifiedPointer.self)
+        let pointer=try await json(pointerURL("ocp-arm64"),as:VerifiedPointer.self)
         guard pointer.schema==1,let choice=arm64Choice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else{throw fail("Invalid ARM64 update pointer")}
         let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(pointer.revision)/macos-arm64/latest.json")!,as:Preview.self)
@@ -3450,9 +3460,10 @@ enum OCPUpdater {
     }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
         var candidates:[OCPUpdateChoice]=[]
-        #if arch(arm64)
-        if let arm=try? await staticVerifiedARM64(){candidates.append(arm)}
-        #endif
+        if supportsARM64,let arm=try? await staticVerifiedARM64(){candidates.append(arm)}
+        if let universal=try? await staticVerifiedPreview(){candidates.append(universal)}
+        // Both pointers pin verified immutable manifests; avoid API rate limits.
+        if let first=normalizedCatalog(candidates).first {return first}
         do {
             let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
             candidates.append(try await verifiedPreview(branch.commit.sha))
@@ -3483,9 +3494,7 @@ enum OCPUpdater {
     }
     static func catalog(limit:Int = 10) async -> ([OCPUpdateChoice],[String]) {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
-        #if arch(arm64)
-        if let arm=try? await staticVerifiedARM64(){result.append(arm)}
-        #endif
+        if supportsARM64,let arm=try? await staticVerifiedARM64(){result.append(arm)}
         do {
             let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=preview-builds&path=macos%2Flatest.json&per_page=\(max(1,min(limit,20)))")!,as:[Revision].self)
             let verified = await withTaskGroup(of: OCPUpdateChoice?.self, returning: [OCPUpdateChoice].self) { group in
@@ -3921,7 +3930,7 @@ struct OCPUpdateView: View {
                     .help(store.local("Làm mới","Refresh")).disabled(loadingList || locked)
             }
             Button { latest() } label: {
-                Label(upToDate ? store.local("Đã cập nhật","Up to date") : store.local("Cập nhật bản mới nhất","Update latest"),
+                Label(upToDate ? store.local("Chưa thấy bản mới","No newer build found") : store.local("Cập nhật bản mới nhất","Update latest"),
                       systemImage:upToDate ? "checkmark.circle" : "arrow.down.circle.fill")
                     .frame(maxWidth:.infinity)
             }.buttonStyle(.borderedProminent).controlSize(.regular).disabled(locked || loadingList || upToDate)
@@ -3953,7 +3962,18 @@ struct OCPUpdateView: View {
             Label(store.local("Tự mở lại · giữ chữ ký · tự dọn bộ cài","Relaunch · preserve signing · clean up installer"),systemImage:"checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(12)
-        .task { if choices.isEmpty { await Task.yield(); if !Task.isCancelled { check() } } }
+        .task {
+            if choices.isEmpty { await Task.yield(); if !Task.isCancelled { check() } }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { break }
+                guard !locked,!loadingList else { continue }
+                do {
+                    let newest=try await OCPUpdater.latestPublishedCI()
+                    guard !Task.isCancelled,!locked,!loadingList else { continue }
+                    mergeChoices([newest])
+                } catch { /* Keep verified choices; manual refresh remains available. */ }
+            }
+        }
         .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
             Button(store.tr("Cancel"),role:.cancel){pendingChoice=nil;localDMG=nil}
             Button(store.local("Cài bản cũ","Install older build")){
@@ -4632,11 +4652,12 @@ func runStorageSelfTest() throws {
     try verify(OCPUpdater.previewChoice(updatePreview,revision:"preview-builds")==nil, "updater refuses mutable preview reference")
     var armPreview=updatePreview
     armPreview.architecture="arm64"
-    #if arch(arm64)
-    try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))?.url.lastPathComponent=="OpenClipboardPro-arm64.dmg","ARM64 update selects native DMG")
-    #else
-    try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))==nil,"Intel rejects ARM64 update")
-    #endif
+    if OCPUpdater.supportsARM64 {
+        try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))?.url.lastPathComponent=="OpenClipboardPro-arm64.dmg","Apple Silicon selects native DMG")
+    } else {
+        try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))==nil,"Intel rejects ARM64 update")
+    }
+    try verify(OCPUpdater.pointerURL("ocp-arm64").path.hasSuffix("/updates/ocp-arm64/verified-update.json"),"native verified pointer path")
     try verify(OCPUpdater.arm64Choice(updatePreview,revision:String(repeating:"c",count:40))==nil,"ARM64 channel rejects missing architecture")
     let screen=NSRect(x:0,y:0,width:1440,height:900)
     try verify(Controller.hasUsableScreenArea(NSRect(x:50,y:50,width:560,height:460),screens:[screen]), "visible utility window")
