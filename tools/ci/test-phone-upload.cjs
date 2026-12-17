@@ -11,7 +11,7 @@ assert(desktop.includes('controller.trackRowMenu {NSMenu.popUpContextMenu'));
 assert(desktop.includes('!auxiliaryWindows.values.contains(where:{$0.isVisible})'));
 assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(geo.size)'));
 const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
-assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:360,height:360).padding(12)'));
+assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:320,height:320).padding(12)'));
 assert(activePanel.includes('HStack(alignment:.center,spacing:10)'));
 assert(desktop.includes('scroll.contentView.drawsBackground=false'));
 assert(desktop.includes('updateFloatingLevel(preserveActiveAuxiliary:false)'));
