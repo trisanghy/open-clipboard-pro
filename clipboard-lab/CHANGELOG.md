@@ -1,3 +1,6 @@
+# macOS 0.2.64 — copy phone sharing link
+- Add Copy link below the QR for the active LAN or Internet session, with copy feedback and transient pasteboard marking. Do not capture the session credential in clipboard history. Reset feedback on address changes; keep consent and expiration unchanged. Reduce QR display to 320 points to accommodate the new control. Native interaction verification pending.
+
 # macOS 0.2.63 — theme consistency, updater catalog and fullscreen dismissal
 - Show theme previews expanded by default with miniature palette previews and clear selection. Apply the selected canvas, scheme and tint to independent utility panels and notes as well as history and settings.
 - Deduplicate verified macOS builds across ARM64/Universal, prefer newest compatible build and disable reinstall of the currently installed identity.

@@ -1479,6 +1479,7 @@ struct OCPPhoneManagerView: View {
     @State private var minutesDraft="5"
     @FocusState private var minutesFocused:Bool
     @State private var confirmCloudDownload=false
+    @State private var linkCopySucceeded:Bool?
     let onClose:()->Void
     let onSizeChange:(CGSize)->Void
     @Environment(\.colorScheme) private var scheme
@@ -1662,6 +1663,22 @@ struct OCPPhoneManagerView: View {
         minutesDraft=String(session.durationMinutes)
         minutesFocused=false
     }
+    private var canCopySharingLink:Bool{
+        session.active && !session.address.isEmpty && (session.expires.map{Date()<$0} ?? true)
+    }
+    private func copySharingLink(){
+        guard canCopySharingLink else{linkCopySucceeded=nil;return}
+        let board=NSPasteboard.general
+        let item=NSPasteboardItem()
+        // The QR URL contains a session credential; never capture it into OCP history.
+        guard item.setString(session.address,forType:.string) else{linkCopySucceeded=false;return}
+        _=item.setData(Data(),forType:NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        board.clearContents()
+        let ok=board.writeObjects([item])
+        store.lastChange=board.changeCount
+        linkCopySucceeded=ok
+        if ok{store.playCue(.copy)}
+    }
     private var sharingStatus:some View{
         VStack(alignment:.leading,spacing:8){
             if session.connected{
@@ -1681,7 +1698,7 @@ struct OCPPhoneManagerView: View {
             if !session.address.isEmpty,let image=qr(session.address){
                 VStack(spacing:10){
                     Image(nsImage:image).interpolation(.none).resizable().scaledToFit()
-                        .frame(width:360,height:360).padding(12)
+                        .frame(width:320,height:320).padding(12)
                         .background(Color.white,in:RoundedRectangle(cornerRadius:14,style:.continuous))
                         .accessibilityLabel(store.local("Mã QR chia sẻ","Sharing QR code"))
                     HStack(alignment:.center,spacing:10){
@@ -1691,6 +1708,14 @@ struct OCPPhoneManagerView: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         sharingStatus
                     }.frame(maxWidth:.infinity,alignment:.center)
+                    Button{copySharingLink()}label:{
+                        Label(linkCopySucceeded == true ? store.local("Đã sao chép link","Link copied") : store.local("Sao chép link","Copy link"),systemImage:linkCopySucceeded == true ? "checkmark" : "link")
+                            .frame(maxWidth:.infinity)
+                    }.buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface)).disabled(!canCopySharingLink)
+                        .help(store.local("Chỉ gửi link cho người bạn tin cậy.","Share this link only with people you trust."))
+                    if linkCopySucceeded == false{
+                        Text(store.local("Không sao chép được link. Thử lại.","Could not copy link. Try again.")).font(.caption).foregroundStyle(.orange)
+                    }
                 }.frame(maxWidth:.infinity,alignment:.center)
             }else{
                 cloudSetupPanel.padding(14).frame(maxWidth:.infinity,alignment:.leading)
@@ -1746,6 +1771,7 @@ struct OCPPhoneManagerView: View {
             }message:{Text(store.local("Chia sẻ Internet cần Cloudflared (khoảng ","Internet sharing requires Cloudflared (about ")+OCPQuickTunnel.downloadSizeLabel+store.local("). Chỉ tải khi bạn đồng ý, xác minh SHA-256 và lưu bộ nhớ đệm để dùng lại. Không cần quyền quản trị.","). Downloads only with your approval, verifies SHA-256 and caches it for reuse. No administrator access required."))}
             .onAppear{session.observeNetwork();minutesDraft=String(session.durationMinutes)}
             .onChange(of:session.durationMinutes){minutesDraft=String($0)}
+            .onChange(of:session.address){_ in linkCopySucceeded=nil}
             .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
     }
 }
