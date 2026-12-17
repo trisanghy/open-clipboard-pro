@@ -142,7 +142,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.67"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.68"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -690,56 +690,59 @@ struct OCPToolbarButton: ButtonStyle {
 }
 struct OCPThemeGrid: View {
     @ObservedObject var store: Store
-    @Environment(\.colorScheme) private var systemScheme
-    var names:[String]=OCPTheme.names
-    private var columns:[GridItem]{Array(repeating:GridItem(.flexible(minimum:70),spacing:8),count:4)}
+    var names:[String]=["Light","Dark","System","AMOLED"]
     private func preview(_ name:String)->some View {
-        let p=OCPTheme.palette(name,light:systemScheme == .light)
-        let inner=name=="System" ? OCPTheme.palette("Dark"):p
+        let light=name=="Light"
+        let outer=OCPTheme.color(light || name=="System" ? 0xF0F0F2 : name=="AMOLED" ? 0x000000:0x191A1D)
+        let sidebar=OCPTheme.color(light ? 0xE0E1E5:name=="AMOLED" ? 0x101010:0x292A2E)
+        let body=OCPTheme.color(light ? 0xFFFFFF:name=="AMOLED" ? 0x080808:0x222327)
+        let ink=OCPTheme.color(light ? 0xBFC0C4:0x626369)
         let accent=store.themeAccent
-        return VStack(alignment:.leading,spacing:6){
+        return VStack(alignment:.leading,spacing:7){
             HStack(spacing:3){
-                ForEach([Color.red.opacity(0.65),Color.orange.opacity(0.7),Color.green.opacity(0.65)],id:\.self){color in
-                    Circle().fill(color).frame(width:5,height:5)
+                ForEach([UInt32(0xD47C7E),0xD9B66F,0x83AE86],id:\.self){hex in
+                    Circle().fill(OCPTheme.color(hex)).frame(width:5,height:5)
                 }
                 Spacer(minLength:0)
             }
-            HStack(spacing:4){
-                VStack(alignment:.leading,spacing:5){
-                    Capsule().fill(accent.opacity(0.8)).frame(height:7)
-                    ForEach(0..<3){_ in Capsule().fill(inner.accent.opacity(0.25)).frame(height:3)}
+            HStack(spacing:5){
+                VStack(alignment:.leading,spacing:7){
+                    RoundedRectangle(cornerRadius:3).fill(accent.opacity(0.8)).frame(height:9)
+                    ForEach(0..<3){_ in Capsule().fill(ink.opacity(0.75)).frame(width:19,height:3)}
                     Spacer(minLength:0)
-                }.padding(5).frame(width:27).background(inner.surface,in:RoundedRectangle(cornerRadius:5))
-                VStack(alignment:.leading,spacing:5){
-                    Capsule().fill(inner.accent.opacity(0.35)).frame(width:22,height:4)
-                    RoundedRectangle(cornerRadius:4).fill(accent.opacity(0.22)).frame(height:13)
-                        .overlay(Capsule().fill(accent).frame(width:18,height:3))
-                    RoundedRectangle(cornerRadius:4).fill(accent).frame(width:22,height:9)
+                }.padding(6).frame(width:34).frame(maxHeight:.infinity)
+                    .background(sidebar,in:RoundedRectangle(cornerRadius:5))
+                VStack(alignment:.leading,spacing:9){
+                    Capsule().fill(ink).frame(width:40,height:5)
+                    RoundedRectangle(cornerRadius:4).fill(accent.opacity(0.20)).frame(height:17)
+                        .overlay(Capsule().fill(accent).frame(width:38,height:3))
+                    RoundedRectangle(cornerRadius:4).fill(accent).frame(width:34,height:13)
                     Spacer(minLength:0)
-                }.padding(5).frame(maxWidth:.infinity,alignment:.leading).background(inner.surface,in:RoundedRectangle(cornerRadius:5))
+                }.padding(8).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+                    .background(body,in:RoundedRectangle(cornerRadius:5))
             }
-        }.padding(7).frame(height:78)
-            .background(name=="System" ? OCPTheme.palette("Light").canvas:p.canvas,in:RoundedRectangle(cornerRadius:9))
+        }.padding(7).frame(height:96)
+            .background(outer,in:RoundedRectangle(cornerRadius:9))
     }
     private func symbol(_ name:String)->String{
-        switch name {case "Light":return "sun.max";case "Dark":return "moon";case "System":return "display";case "AMOLED":return "moon.stars";default:return "paintpalette"}
+        switch name {case "Light":return "sun.max";case "Dark":return "moon";case "System":return "display";default:return "moon.stars"}
     }
     var body: some View {
-        LazyVGrid(columns:columns,spacing:8){
+        HStack(spacing:8){
             ForEach(names,id:\.self){name in
                 let active=store.theme==name
                 Button {store.theme=name} label:{
-                    VStack(spacing:9){
+                    VStack(spacing:10){
                         preview(name)
                         HStack(spacing:4){
                             Image(systemName:symbol(name))
-                            Text(store.tr(name)).lineLimit(1).minimumScaleFactor(0.7)
-                            if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)}
-                        }.font(.system(size:11,weight:.medium))
-                    }.padding(7).frame(maxWidth:.infinity)
-                    .background(Color.primary.opacity(active ? 0.045:0.018),in:RoundedRectangle(cornerRadius:13))
-                    .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(active ? store.themeAccent:Color.primary.opacity(0.12),lineWidth:active ? 1.8:1))
-                    .contentShape(RoundedRectangle(cornerRadius:13))
+                            Text(store.tr(name)).lineLimit(1).minimumScaleFactor(0.65)
+                            if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(.green).font(.system(size:10))}
+                        }.font(.system(size:12))
+                    }.padding(7).padding(.bottom,3).frame(maxWidth:.infinity)
+                    .background(Color.primary.opacity(0.015),in:RoundedRectangle(cornerRadius:12))
+                    .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(active ? store.themeAccent:Color.primary.opacity(0.14),lineWidth:active ? 1.8:1))
+                    .contentShape(RoundedRectangle(cornerRadius:12))
                 }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
                     .accessibilityAddTraits(active ? .isSelected:[])
             }
@@ -1238,12 +1241,12 @@ final class Store: ObservableObject {
         if accentName=="Custom", customRGB.count==3 {return Color(red:customRGB[0],green:customRGB[1],blue:customRGB[2])}
         switch accentName {
         case "Purple": return Color(red: 0.737, green: 0.486, blue: 1)
-        case "Blue": return .blue
-        case "Green": return .green
-        case "Teal": return OCPTheme.color(0x40B5B1)
-        case "Gray": return OCPTheme.color(0x969BA6)
-        case "Pink": return .pink
-        case "Orange": return .orange
+        case "Blue": return OCPTheme.color(0x6599E5)
+        case "Green": return OCPTheme.color(0x7EB981)
+        case "Teal": return OCPTheme.color(0x60B4AE)
+        case "Gray": return OCPTheme.color(0x969BA5)
+        case "Pink": return OCPTheme.color(0xD187AB)
+        case "Orange": return OCPTheme.color(0xDEA367)
         default: break
         }
         return OCPTheme.palette(theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua).accent
@@ -4271,8 +4274,10 @@ struct SettingsView: View {
     }
     private var detail: some View {
         VStack(alignment:.leading,spacing:0){
-            Text(tabTitle(selectedTab)).font(.system(size:16,weight:.semibold))
-                .padding(.horizontal,16).padding(.top,16).padding(.bottom,4)
+            if selectedTab != "Appearance" {
+                Text(tabTitle(selectedTab)).font(.system(size:16,weight:.semibold))
+                    .padding(.horizontal,16).padding(.top,16).padding(.bottom,4)
+            }
             selectedPage.id(selectedTab).frame(maxWidth:.infinity,maxHeight:.infinity)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }
@@ -4325,70 +4330,86 @@ private struct OCPAboutSettings: View {
 private struct OCPAppearanceSettings: View {
     @ObservedObject var store: Store
     @ClipboardViewState private var showCustomAccent=false
-    private func section<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
-        VStack(alignment:.leading,spacing:10){
-            Text(title).font(.system(size:13,weight:.semibold))
-            content()
-        }.frame(maxWidth:.infinity,alignment:.leading)
+    private let accentNames=["Theme","Blue","Teal","Green","Orange","Pink","Gray"]
+    private let accentHex:[String:UInt32]=["Blue":0x6599E5,"Teal":0x60B4AE,"Green":0x7EB981,"Orange":0xDEA367,"Pink":0xD187AB,"Gray":0x969BA5]
+    private var extraThemes:[String]{OCPTheme.names.filter{!["Light","Dark","System","AMOLED"].contains($0)}}
+    private func accentDot(_ name:String)->some View{
+        let color=name=="Theme" ? OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).accent : OCPTheme.color(accentHex[name] ?? 0xBA9CFF)
+        let active=store.accentName==name
+        return Button{store.accentName=name}label:{
+            Circle().fill(color).frame(width:26,height:26)
+                .overlay{if active {Image(systemName:"checkmark").font(.system(size:13,weight:.bold)).foregroundStyle(.white)}}
+                .padding(4).overlay(Circle().strokeBorder(active ? color:Color.clear,lineWidth:1.5))
+        }.buttonStyle(.plain).help(store.tr(name)).accessibilityLabel(store.tr(name))
+            .accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private func paletteDot(_ name:String)->some View{
+        let p=OCPTheme.palette(name)
+        let active=store.theme==name
+        return Button{store.theme=name;store.accentName="Theme"}label:{
+            Circle().fill(p.accent).frame(width:16,height:16)
+                .overlay{if active {Image(systemName:"checkmark").font(.system(size:9,weight:.bold)).foregroundStyle(p.canvas)}}
+                .padding(3).overlay(Circle().strokeBorder(active ? p.accent:Color.clear,lineWidth:1.2))
+        }.buttonStyle(.plain).help(store.tr(name)).accessibilityLabel(store.tr(name))
+            .accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private var appearanceCard:some View{
+        VStack(alignment:.leading,spacing:18){
+            HStack(spacing:9){
+                Image(systemName:"paintpalette").font(.system(size:19))
+                VStack(alignment:.leading,spacing:4){
+                    Text(store.local("Giao diện","Appearance")).font(.system(size:20,weight:.semibold))
+                    Text(store.local("Cá nhân hóa không gian làm việc","Personalize your workspace")).font(.system(size:12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength:0)
+                Button{store.theme="System";store.accentName="Theme";showCustomAccent=false}label:{
+                    Label(store.local("Đặt lại","Reset"),systemImage:"arrow.counterclockwise")
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            Divider().opacity(0.45)
+            Text(store.local("Chế độ hiển thị","Display mode")).font(.system(size:16,weight:.semibold))
+            OCPThemeGrid(store:store,names:["Light","Dark","System","AMOLED"])
+            Divider().opacity(0.45)
+            HStack{
+                VStack(alignment:.leading,spacing:4){
+                    Text(store.local("Màu nhấn","Accent color")).font(.system(size:16,weight:.semibold))
+                    Text(store.local("Áp dụng đồng nhất trên toàn ứng dụng","Apply consistently throughout the app")).font(.system(size:12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength:0)
+                Button(store.local("Mặc định","Default")){store.accentName="Theme";showCustomAccent=false}
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            HStack(spacing:11){
+                ForEach(accentNames,id:\.self){name in accentDot(name)}
+                Button{showCustomAccent.toggle()}label:{
+                    Circle().strokeBorder(Color.secondary,style:StrokeStyle(lineWidth:1,dash:[3,3])).frame(width:30,height:30)
+                        .overlay(Image(systemName:"plus").font(.system(size:15)).foregroundStyle(.secondary))
+                }.buttonStyle(.plain).accessibilityLabel(store.local("Màu tự chọn","Custom color"))
+            }
+            if showCustomAccent {SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))}
+            // Secondary palettes are compact swatches, never additional preview cards.
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:22,maximum:25),spacing:4)],alignment:.leading,spacing:4){
+                ForEach(extraThemes,id:\.self){name in paletteDot(name)}
+            }
+        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+            .background(OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).canvas,in:RoundedRectangle(cornerRadius:16))
+            .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.13),lineWidth:1))
     }
     var body: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:18){
-                HStack(spacing:10){
-                    Image(systemName:"paintpalette").font(.system(size:20))
-                    VStack(alignment:.leading,spacing:4){
-                        Text(store.local("Giao diện","Appearance")).font(.system(size:20,weight:.semibold))
-                        Text(store.local("Cá nhân hóa không gian làm việc","Personalize your workspace")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength:0)
-                    Button{store.theme="System";store.accentName="Theme"}label:{Label(store.local("Đặt lại","Reset"),systemImage:"arrow.counterclockwise")}
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                }
-                Divider().opacity(0.5)
-                section(store.local("Chế độ hiển thị","Display mode")){
-                    OCPThemeGrid(store:store,names:["Light","Dark","System","AMOLED"])
-                }
-                Divider().opacity(0.5)
+            VStack(alignment:.leading,spacing:14){
+                appearanceCard
                 VStack(alignment:.leading,spacing:10){
-                    HStack{
-                        VStack(alignment:.leading,spacing:4){
-                            Text(store.local("Màu nhấn","Accent color")).font(.system(size:15,weight:.semibold))
-                            Text(store.local("Áp dụng đồng nhất trên toàn ứng dụng","Apply consistently throughout the app")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(store.local("Mặc định","Default")){store.accentName="Theme"}.buttonStyle(.plain).foregroundStyle(.secondary)
-                    }
-                    HStack(spacing:12){
-                        ForEach(["Theme","Blue","Teal","Green","Orange","Pink","Gray"],id:\.self){name in
-                            let color:Color = name=="Theme" ? OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).accent : name=="Blue" ? .blue : name=="Teal" ? OCPTheme.color(0x40B5B1) : name=="Green" ? .green : name=="Orange" ? .orange : name=="Pink" ? .pink : OCPTheme.color(0x969BA6)
-                            Button{store.accentName=name}label:{
-                                Circle().fill(color).frame(width:25,height:25)
-                                    .overlay{if store.accentName==name {Image(systemName:"checkmark").font(.system(size:12,weight:.bold)).foregroundStyle(.white)}}
-                                    .padding(3).overlay(Circle().strokeBorder(store.accentName==name ? color:Color.clear,lineWidth:1.5))
-                            }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
-                        }
-                        Button{showCustomAccent.toggle()}label:{
-                            Circle().strokeBorder(Color.secondary,style:StrokeStyle(lineWidth:1,dash:[3,3])).frame(width:31,height:31)
-                                .overlay(Image(systemName:"plus").foregroundStyle(.secondary))
-                        }.buttonStyle(.plain).accessibilityLabel(store.local("Màu tự chọn","Custom color"))
-                    }
-                    if showCustomAccent || store.accentName=="Custom" {SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))}
-                }
-                Divider().opacity(0.5)
-                section(store.local("Giao diện màu khác","More themes")){
-                    OCPThemeGrid(store:store,names:OCPTheme.names.filter{!["System","Light","Dark","AMOLED"].contains($0)})
-                }
-                section(store.local("Hình nền cá nhân","Personal wallpaper")){
+                    Text(store.local("Hình nền cá nhân","Personal wallpaper")).font(.headline)
                     HStack {Button(store.local("Chọn ảnh…","Choose image…")){store.chooseWallpaper()};Button(store.local("Xóa ảnh","Remove image")){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
                     ResponsiveSettingSlider(value:$store.wallpaperOpacity,in:0...0.65,step:0.05){v in store.local("Độ hiện hình nền: ","Wallpaper visibility: ")+String(Int((v*100).rounded()))+"%"}
                     if let image=store.wallpaperImage{Image(nsImage:image).resizable().scaledToFit().frame(maxHeight:100)}
-                }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
-                section(store.local("Kích thước & độ trong suốt","Size & transparency")){
+                    Divider()
                     ResponsiveSettingSlider(value:$store.fontSize,in:11...20,step:1){v in store.local("Cỡ chữ: ","Text size: ")+String(Int(v))}
                     ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
                     ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
-                }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
-            }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+                }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
         }.ocpSettingsScroll()
     }
 }

@@ -145,7 +145,12 @@ jobs:
         run: |
           set -euo pipefail
           ln -s /Applications dist/stage/Applications
-          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -imagekey zlib-level=1 -ov dist/OpenClipboardPro-arm64.dmg
+          for attempt in 1 2 3 4; do
+            if hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -imagekey zlib-level=1 -ov dist/OpenClipboardPro-arm64.dmg; then break; fi
+            if [[ "$attempt" == 4 ]]; then exit 1; fi
+            rm -f dist/OpenClipboardPro-arm64.dmg
+            sleep "$((attempt * 3))"
+          done
           hdiutil verify dist/OpenClipboardPro-arm64.dmg
           (cd dist && shasum -a 256 OpenClipboardPro-arm64.dmg > OpenClipboardPro-arm64.dmg.sha256)
       - name: Fast native ARM64 launch and clipboard smoke
@@ -211,7 +216,12 @@ jobs:
         run: |
           set -euo pipefail
           test -L dist/stage/Applications
-          hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -imagekey zlib-level=1 -ov dist/OpenClipboardPro-universal.dmg
+          for attempt in 1 2 3 4; do
+            if hdiutil create -volname 'Open Clipboard Pro' -srcfolder dist/stage -format UDZO -imagekey zlib-level=1 -ov dist/OpenClipboardPro-universal.dmg; then break; fi
+            if [[ "$attempt" == 4 ]]; then exit 1; fi
+            rm -f dist/OpenClipboardPro-universal.dmg
+            sleep "$((attempt * 3))"
+          done
           hdiutil verify dist/OpenClipboardPro-universal.dmg
           (cd dist && shasum -a 256 OpenClipboardPro-universal.dmg > OpenClipboardPro-universal.dmg.sha256)
       - uses: actions/upload-artifact@v4

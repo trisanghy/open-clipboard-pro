@@ -17,6 +17,11 @@ assert(desktop.includes('self.hideAllClipboardWindows()') && desktop.includes('v
 assert(desktop.includes('NSEvent.addLocalMonitorForEvents(matching:mask)') && desktop.includes('RunLoop.main.add(timer,forMode:.common)'));
 assert(desktop.includes('names:["Light","Dark","System","AMOLED"]') && desktop.includes('showCustomAccent.toggle()'));
 assert(desktop.includes('OCPThemeGrid(store:store,names:') && !desktop.includes('themeExpanded.toggle()'));
+const appearance=desktop.split('private struct OCPAppearanceSettings: View {')[1].split('private struct OCPSoundSettings: View {')[0];
+const modeGrid=desktop.split('struct OCPThemeGrid: View {')[1].split('final class Store:')[0];
+assert(modeGrid.includes('HStack(spacing:8)') && !modeGrid.includes('LazyVGrid'));
+assert(appearance.includes('paletteDot(name)') && appearance.includes('frame(width:16,height:16)'));
+assert((appearance.match(/OCPThemeGrid\(/g)||[]).length===1 && !appearance.includes('Picker(store.tr("Custom accent")'));
 assert(desktop.includes('pointerURL("ocp-arm64")') && desktop.includes('pointerURL("ocp-verified")'));
 assert(desktop.includes('guard supportsARM64,p.architecture'));
 const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
