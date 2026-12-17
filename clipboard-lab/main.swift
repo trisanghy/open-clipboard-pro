@@ -36,28 +36,22 @@ private struct ClipboardViewState<Value>: DynamicProperty {
 
 // Shared scroll presentation for all native OCP windows and sheets.
 // Leave scrolling, selection, keyboard navigation and lazy list virtualization native.
-// Remove residual native scrollbar rails as well as SwiftUI indicators.
+// Use native narrow overlay indicators, without the legacy scrollbar rails.
 // Scope to OCP windows that contain a probe; never modify system scroll preferences.
 final class OCPNativeScrollChrome:NSView {
     private static let pendingWindows=NSHashTable<NSWindow>.weakObjects()
     static func strip(in view:NSView) {
         if let scroll=view as? NSScrollView {
-            // SwiftUI/AppKit can replace or re-enable scrollers after a layout pass.
-            for scroller in [scroll.verticalScroller,scroll.horizontalScroller].compactMap({$0}) {
-                if scroller.alphaValue != 0 { scroller.alphaValue=0 }
-                if !scroller.isHidden { scroller.isHidden=true }
-            }
+            // Preserve each view's enabled axes and AppKit's native thumb tracking.
+            // Overlay style avoids a reserved rail; use the small native rounded thumb.
             if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
-            if scroll.hasVerticalScroller { scroll.hasVerticalScroller=false }
-            if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller=false }
             if !scroll.autohidesScrollers { scroll.autohidesScrollers=true }
+            for scroller in [scroll.verticalScroller,scroll.horizontalScroller].compactMap({$0}) {
+                if scroller.controlSize != .small { scroller.controlSize = .small }
+            }
             if scroll.borderType != .noBorder { scroll.borderType = .noBorder }
             if scroll.drawsBackground { scroll.drawsBackground=false }
             if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground=false }
-        }
-        if let scroller=view as? NSScroller {
-            if scroller.alphaValue != 0 {scroller.alphaValue=0}
-            if !scroller.isHidden {scroller.isHidden=true}
         }
         for child in view.subviews { strip(in:child) }
     }
@@ -88,7 +82,7 @@ private final class OCPWindowHostingView<Content:View>:NSHostingView<Content> {
     override func layout(){super.layout();OCPNativeScrollChrome.refresh(in:window)}
 }
 
-// Settings: native scrollbar suppression without the repeated layout scans,
+// Settings: native overlay scrollbar styling without the repeated layout scans,
 // masks or fade effects used elsewhere. Coalesce per window and mount.
 final class OCPSettingsScrollChrome:NSView {
     private static let pendingWindows=NSHashTable<NSWindow>.weakObjects()
@@ -122,11 +116,11 @@ struct OCPSettingsScrollProbe:NSViewRepresentable {
 
 extension View {
     func ocpSettingsScroll()->some View {
-        self.scrollIndicators(.hidden)
+        self.scrollIndicators(.visible)
             .background(OCPSettingsScrollProbe().allowsHitTesting(false))
     }
     func ocpSoftScrollEdges(_ fade:CGFloat=10)->some View {
-        self.scrollIndicators(.hidden)
+        self.scrollIndicators(.visible)
             .background(OCPScrollChromeProbe().allowsHitTesting(false))
             .safeAreaInset(edge:.top,spacing:0){Color.clear.frame(height:fade).allowsHitTesting(false)}
             .safeAreaInset(edge:.bottom,spacing:0){Color.clear.frame(height:fade).allowsHitTesting(false)}
@@ -141,7 +135,7 @@ extension View {
     }
     // Do not fade editable text, caret or selection at the viewport boundaries.
     func ocpSoftEditorEdges()->some View {
-        self.scrollIndicators(.hidden)
+        self.scrollIndicators(.visible)
             .background(OCPScrollChromeProbe().allowsHitTesting(false))
             .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
     }
@@ -2692,7 +2686,7 @@ struct MainView: View {
             }.padding(8).background(panelColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 14).padding(.bottom, 8)
             if selected.count>1 { HStack {Text(store.language=="vi" ? "Đã chọn \(selected.count) mục" : "\(selected.count) selected").font(.caption);Spacer();Button(store.local("Dán tất cả","Paste all")){_=store.copyBatch(selected,direct:true)};Button(store.language=="vi" ? "Bỏ chọn (⌘D)":"Deselect (⌘D)"){deselectAll()} }.padding(.horizontal,14).padding(.bottom,6) }
             if visible.isEmpty { VStack(spacing: 10) { Spacer(); Image(systemName: search.isEmpty ? "clipboard" : "magnifyingglass").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary); Text(store.tr(search.isEmpty ? "No clippings yet" : "No matching clippings")).font(.headline); Text(store.tr(search.isEmpty ? "Copy text, an image or files to get started." : "Try another search or filter.")).font(.caption).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
-            else { ScrollView(.vertical,showsIndicators:false) {
+            else { ScrollView(.vertical,showsIndicators:true) {
                 LazyVStack(spacing:6){
                     ForEach(visible) { c in
                         ClipInteractiveRow(clip:c,store:store,onClick:{flags,clicks in rowClick(c,modifiers:flags,clicks:clicks)},commands:{rowCommands(c)})
@@ -4061,7 +4055,7 @@ struct SettingsView: View {
         key=="About" ? store.local("Giới thiệu & ứng dụng","About & Apps") : key=="Updates" ? store.local("Cập nhật","Updates"):store.tr(key)
     }
     private var settingsNavigation: some View {
-        ScrollView(.vertical,showsIndicators:false){
+        ScrollView(.vertical,showsIndicators:true){
             VStack(alignment:.leading,spacing:5) {
                 ForEach(tabs.indices,id:\.self){index in
                     let tab=tabs[index]
@@ -4352,7 +4346,11 @@ func runStorageSelfTest() throws {
     scrollFixture.hasHorizontalScroller=true
     scrollFixture.documentView=NSView(frame:NSRect(x:0,y:0,width:400,height:400))
     OCPNativeScrollChrome.strip(in:scrollFixture)
-    try verify(scrollFixture.borderType == .noBorder && scrollFixture.scrollerStyle == .overlay && !scrollFixture.hasVerticalScroller && !scrollFixture.hasHorizontalScroller && !scrollFixture.drawsBackground && !scrollFixture.contentView.drawsBackground,"settings native scrollbar chrome removed")
+    try verify(scrollFixture.borderType == .noBorder && scrollFixture.scrollerStyle == .overlay && scrollFixture.hasVerticalScroller && scrollFixture.hasHorizontalScroller && !scrollFixture.drawsBackground && !scrollFixture.contentView.drawsBackground,"borderless overlay scrollers preserve both enabled axes")
+    try verify(scrollFixture.verticalScroller?.controlSize == .small && scrollFixture.horizontalScroller?.controlSize == .small,"small native scroll thumbs")
+    scrollFixture.hasHorizontalScroller=false
+    OCPNativeScrollChrome.strip(in:scrollFixture)
+    try verify(scrollFixture.hasVerticalScroller && !scrollFixture.hasHorizontalScroller,"overlay styling does not add unwanted scroll axes")
     scrollFixture.contentView.scroll(to:NSPoint(x:0,y:50))
     try verify(scrollFixture.contentView.bounds.origin.y > 0,"settings borderless scroll remains functional")
     let phonePlain=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.string.rawValue:Data("phone".utf8)])],app:"Test",bundle:"")

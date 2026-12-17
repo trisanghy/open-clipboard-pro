@@ -1,3 +1,6 @@
+# macOS 0.2.62 — small borderless overlay scrollbars
+- Restore visible native scroll thumbs throughout OCP instead of hiding indicators; use small AppKit overlay scrollers without legacy rails or scroll-view borders. Preserve enabled axes, native dragging, wheel and trackpad behavior, and normal transient indicator visibility. Keep lazy history rows, current window behavior and approved QR layout unchanged. Preview only; native appearance/drag testing pending. Windows unchanged.
+
 # macOS 0.2.61 — nonactivating panels and borderless history viewport
 - Create history, every functional panel and floating notes with nonactivating NSPanel style from initialization; keep consistent all-Spaces/full-screen-auxiliary membership, order and key without switching the active app, accept first mouse and retry ordering once after the event. Restore levels on key loss and preserve independent windows. Replace the native history List with lazy scroll rows to eliminate its legacy rail; strip recreated native scrollers at hosting-window layout and key changes. QR layout unchanged. Preview only; native interactive fullscreen and scroll visual verification pending. Windows unchanged.
 

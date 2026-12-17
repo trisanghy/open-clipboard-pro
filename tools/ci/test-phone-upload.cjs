@@ -24,8 +24,13 @@ for(const style of ['historyWindowStyle','auxiliaryWindowStyle','noteWindowStyle
  assert(declaration.includes('.nonactivatingPanel'));
 }
 assert(desktop.includes('OCPWindowHostingView(rootView: MainView(store: store))'));
-assert(desktop.includes('else { ScrollView(.vertical,showsIndicators:false) {\n                LazyVStack(spacing:6)'));
-assert(desktop.includes('scroller.isHidden=true'));
+assert(desktop.includes('else { ScrollView(.vertical,showsIndicators:true) {\n                LazyVStack(spacing:6)'));
+const scrollChrome=desktop.split('final class OCPNativeScrollChrome:NSView')[1].split('struct OCPScrollChromeProbe')[0];
+assert(scrollChrome.includes('scroll.scrollerStyle = .overlay'));
+assert(scrollChrome.includes('scroller.controlSize = .small'));
+assert(!scrollChrome.includes('scroller.isHidden=true') && !scrollChrome.includes('scroller.alphaValue=0'));
+assert(!scrollChrome.includes('scroll.hasVerticalScroller=false') && !scrollChrome.includes('scroll.hasHorizontalScroller=false'));
+assert(!desktop.includes('self.scrollIndicators(.hidden)'));
 // Source contract checks: direct QR connection must retain initial consent,
 // session and token gates, and not leave a stale approval prompt in either UI.
 assert(source.includes('guard consent,!active,store.canManagePhoneClips'));
