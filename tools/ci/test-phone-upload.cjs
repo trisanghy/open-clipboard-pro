@@ -16,7 +16,13 @@ assert(desktop.includes('!auxiliaryWindows.values.contains(where:{$0.isVisible})
 assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(geo.size)'));
 assert(desktop.includes('Timer.scheduledTimer(withTimeInterval: 900, repeats: true)'));
 assert(desktop.includes('Date().timeIntervalSince(lastAutomaticCheck) >= 900'));
-assert(desktop.includes('async let arm = compatibleNativeUpdate()') && desktop.includes('UUID().uuidString'));
+// Both update channels are scanned independently; errors must remain visible.
+assert(desktop.includes('async let arm = scanNative()') && desktop.includes('async let universal = scanChannel("Universal")') && desktop.includes('UUID().uuidString'));
+assert(desktop.includes('for attempt in 0..<3') && desktop.includes('no-cache, no-store, max-age=0'));
+assert(desktop.includes('scanWarning=scan.warnings.joined') && desktop.includes('scanWarning.isEmpty,lastScan != nil'));
+assert(desktop.includes('check(refreshHistory:false)') && desktop.includes('30_000_000_000'));
+assert(desktop.includes('installedSource == "local" || build >') && desktop.includes('BuildInfo.commit != "local"'));
+assert(!desktop.includes('disabled(locked || loadingList || upToDate)'));
 assert(desktop.includes('self.hideAllClipboardWindows()') && desktop.includes('visible:!visible.isEmpty'));
 assert(desktop.includes('NSEvent.addLocalMonitorForEvents(matching:mask)') && desktop.includes('RunLoop.main.add(timer,forMode:.common)'));
 assert(desktop.includes('names:["Light","Dark","System","AMOLED"]') && desktop.includes('customDot("accent")') && desktop.includes('customDot("application")'));
