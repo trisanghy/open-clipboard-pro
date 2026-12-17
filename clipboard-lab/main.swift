@@ -4394,7 +4394,7 @@ private struct OCPApplicationColorEditor: View {
         GeometryReader{geo in
             let radius=Double(min(geo.size.width,geo.size.height)/2)
             ZStack{
-                Circle().fill(AngularGradient(gradient:Gradient(colors:[.red,.yellow,.green,.cyan,.blue,.magenta,.red]),center:.center,startAngle:.degrees(0),endAngle:.degrees(360)))
+                Circle().fill(AngularGradient(gradient:Gradient(colors:[.red,.yellow,.green,.cyan,.blue,Color(red:1,green:0,blue:1),.red]),center:.center,startAngle:.degrees(0),endAngle:.degrees(360)))
                 Circle().fill(RadialGradient(gradient:Gradient(colors:[.white,.white.opacity(0)]),center:.center,startRadius:0,endRadius:CGFloat(radius)))
                 Circle().fill(Color.black.opacity(1-brightness))
                 Circle().strokeBorder(Color.white,lineWidth:2).frame(width:12,height:12)

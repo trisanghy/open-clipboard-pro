@@ -4,6 +4,8 @@ const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
 const desktop=fs.readFileSync('clipboard-lab/main.swift','utf8');
+assert(!/\.magenta\b/.test(desktop), 'SwiftUI Color has no magenta member');
+assert(desktop.includes('Color(red:1,green:0,blue:1)'), 'Explicit RGB magenta in color wheel');
 assert(!/@State\b/.test(desktop) && !/@State\b/.test(source), 'Standalone CLT must not require SwiftUI State macro plugin');
 assert(desktop.includes('struct ClipboardViewState<Value>: DynamicProperty') && !desktop.includes('private struct ClipboardViewState<Value>'));
 assert(!desktop.includes('.sheet(') && !desktop.includes('beginSheet('));
