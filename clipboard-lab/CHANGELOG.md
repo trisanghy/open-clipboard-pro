@@ -1,3 +1,6 @@
+# macOS 0.2.66 — redesigned appearance and immediate manual update check
+- Group all themes into borderless appearance cards with larger window previews and dedicated accent, wallpaper and sizing sections. Outside clicks hide all managed windows, including notes, while preserving modal protection and clipboard capture. Restore 15-minute idle auto-update interval; manual refresh uses uncached verified pointers concurrently and does not block on historical builds. Native verification pending.
+
 # macOS 0.2.65 — prompt verified updates
 - Poll verified updates every 30 seconds in Updates and every minute when idle. Prefer immutable verified pointers, refresh mutable pointer cache keys, and select native ARM64 on Apple Silicon including Rosetta. Intel requires a compatible DMG. Preserve signing and installation gates. Native verification pending.
 

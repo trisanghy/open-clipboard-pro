@@ -142,7 +142,7 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.65"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.66"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -691,35 +691,44 @@ struct OCPToolbarButton: ButtonStyle {
 struct OCPThemeGrid: View {
     @ObservedObject var store: Store
     @Environment(\.colorScheme) private var systemScheme
+    var names:[String]=OCPTheme.names
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
-            ForEach(OCPTheme.names, id: \.self) { name in
-                let p = OCPTheme.palette(name, light: systemScheme == .light)
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:132),spacing:10)],spacing:10){
+            ForEach(names,id:\.self){name in
+                let p=OCPTheme.palette(name,light:systemScheme == .light)
+                let active=store.theme==name
                 Button {
-                    store.theme = name
-                    store.accentName = "Theme"
-                } label: {
-                    VStack(alignment:.leading,spacing:7) {
-                        HStack(spacing:5) {
-                            VStack(alignment:.leading,spacing:4) {
-                                Capsule().fill(p.accent).frame(width:24,height:4)
-                                RoundedRectangle(cornerRadius:3).fill(p.surface).frame(height:8)
-                                RoundedRectangle(cornerRadius:3).fill(p.surface).frame(height:8)
-                            }
-                            Spacer(minLength:3)
-                            Image(systemName:store.theme==name ? "checkmark.circle.fill":"circle")
-                                .foregroundStyle(p.accent).font(.system(size:14))
-                        }.padding(7).frame(height:43)
-                            .background(p.canvas,in:RoundedRectangle(cornerRadius:6))
-                        Text(store.tr(name)).font(.caption.weight(.medium))
-                            .foregroundStyle(OCPTheme.lightNames.contains(name) || (name == "System" && systemScheme == .light) ? Color.black : Color.white)
-                            .lineLimit(1)
-                    }.padding(7).frame(maxWidth:.infinity,alignment:.leading)
-                    .background(p.surface,in:RoundedRectangle(cornerRadius:9))
-                    .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(p.accent.opacity(store.theme==name ? 0.95:0),lineWidth:1.5))
-                    .contentShape(RoundedRectangle(cornerRadius:9))
+                    store.theme=name
+                    store.accentName="Theme"
+                } label:{
+                    VStack(alignment:.leading,spacing:8){
+                        HStack(spacing:5){
+                            VStack(alignment:.leading,spacing:5){
+                                Circle().fill(p.accent).frame(width:9,height:9)
+                                ForEach(0..<3){_ in Capsule().fill(p.accent.opacity(0.28)).frame(width:15,height:3)}
+                                Spacer(minLength:0)
+                            }.padding(7).frame(width:30).background(p.surface.opacity(0.9))
+                            VStack(alignment:.leading,spacing:5){
+                                HStack{Capsule().fill(p.accent).frame(width:28,height:4);Spacer(minLength:0)}
+                                ForEach(0..<3){index in
+                                    HStack(spacing:4){
+                                        RoundedRectangle(cornerRadius:3).fill(p.accent.opacity(index==0 ? 0.8:0.25)).frame(width:10,height:10)
+                                        Capsule().fill(p.accent.opacity(0.24)).frame(height:4)
+                                    }.padding(4).background(p.surface,in:RoundedRectangle(cornerRadius:5))
+                                }
+                            }.padding(6)
+                        }.frame(height:80).background(p.canvas,in:RoundedRectangle(cornerRadius:10)).clipShape(RoundedRectangle(cornerRadius:10))
+                        HStack(spacing:5){
+                            Text(store.tr(name)).font(.system(size:12,weight:active ? .semibold:.medium)).lineLimit(1)
+                            Spacer(minLength:0)
+                            Circle().fill(p.accent).frame(width:9,height:9)
+                            if active {Image(systemName:"checkmark.circle.fill").foregroundStyle(store.themeAccent)}
+                        }
+                    }.padding(8).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(active ? store.themeAccent.opacity(0.18):Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
+                    .contentShape(RoundedRectangle(cornerRadius:14))
                 }.buttonStyle(.plain).accessibilityLabel(store.tr(name))
-                    .accessibilityAddTraits(store.theme==name ? .isSelected:[])
+                    .accessibilityAddTraits(active ? .isSelected:[])
             }
         }
     }
@@ -1870,7 +1879,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && !auxiliaryWindows.values.contains(where:{$0.isVisible}) && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
-        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 60 else { return }
+        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
         lastAutomaticCheck = Date(); store.updateInProgress = true
         Task { @MainActor in
             defer { self.store.updateInProgress = false }
@@ -1946,13 +1955,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         outsideClickMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] _ in
             guard let self,let window=self.window else{return}
             let ownWindows=[window]+Array(self.auxiliaryWindows.values)+self.noteWindows.values.map{$0 as NSWindow}
-            var protectedFrames=ownWindows.filter{$0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace}.map(\.frame)
+            var protectedFrames=(ownWindows+NSApp.windows).filter{$0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace}.map(\.frame)
             if let status=self.statusItem?.button?.window,status.isVisible {protectedFrames.append(status.frame)}
-            if Self.shouldDismissHistoryOnOutsideClick(visible:window.isVisible && !window.isMiniaturized,
+            if Self.shouldDismissHistoryOnOutsideClick(visible:ownWindows.contains(where:{$0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace}),
                 blocked:self.historyDismissalBlocked,point:NSEvent.mouseLocation,protectedFrames:protectedFrames) {
-                self.hideHistoryWindow()
+                self.hideAllClipboardWindows()
             }
         }
+    }
+    private func hideAllClipboardWindows(){
+        presentationGeneration &+= 1
+        for panel in auxiliaryWindows.values where panel.isVisible {panel.orderOut(nil)}
+        let visibleNotes=noteWindows.filter{$0.value.isVisible}.map(\.key)
+        for id in visibleNotes {hideNote(id)}
+        hideHistoryWindow()
     }
     // Join the current full-screen Space before activating OCP. Do not combine
     // canJoinAllSpaces and moveToActiveSpace; restore the normal policy on resign.
@@ -2230,7 +2246,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateMenuBarVisibility()
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); configureOutsideClickMonitor(); store.startLive(); store.startStorageUsage()
         if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true" && !ProcessInfo.processInfo.arguments.contains("--temporary") {
-            updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkAutomaticUpdate() }
         }
         if !hidden {
@@ -3401,7 +3417,7 @@ enum OCPUpdater {
     struct VerifiedPointer:Decodable {let schema:Int;let revision:String;let preview:Preview}
     static func pointerURL(_ channel:String)->URL {
         var url=URLComponents(string:"https://raw.githubusercontent.com/\(repo)/updates/\(channel)/verified-update.json")!
-        url.queryItems=[URLQueryItem(name:"refresh",value:String(Int(Date().timeIntervalSince1970/30)))]
+        url.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
         return url.url!
     }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
@@ -3458,10 +3474,16 @@ enum OCPUpdater {
             identities.insert(key);digests.insert(c.digest);return true
         }
     }
+    static func compatibleNativeUpdate() async -> OCPUpdateChoice? {
+        guard supportsARM64 else{return nil}
+        return try? await staticVerifiedARM64()
+    }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
         var candidates:[OCPUpdateChoice]=[]
-        if supportsARM64,let arm=try? await staticVerifiedARM64(){candidates.append(arm)}
-        if let universal=try? await staticVerifiedPreview(){candidates.append(universal)}
+        async let arm = compatibleNativeUpdate()
+        async let universal = try? staticVerifiedPreview()
+        if let native=await arm {candidates.append(native)}
+        if let common=await universal {candidates.append(common)}
         // Both pointers pin verified immutable manifests; avoid API rate limits.
         if let first=normalizedCatalog(candidates).first {return first}
         do {
@@ -3828,7 +3850,7 @@ struct OCPUpdateView: View {
     private var choice:OCPUpdateChoice?{choices.first{$0.id==selected}}
     private var locked:Bool { busy || store.updateInProgress }
     private var upToDate:Bool {
-        guard !loadingList,let newest=choices.first else{return false}
+        guard !loadingList,notice.isEmpty,let newest=choices.first else{return false}
         return OCPUpdater.isInstalled(newest) || OCPUpdater.isDowngrade(newest)
     }
     private func mergeChoices(_ items:[OCPUpdateChoice], preserveExisting:Bool=true){
@@ -3838,15 +3860,23 @@ struct OCPUpdateView: View {
         else if !choices.contains(where:{$0.id==selected}){selected=choices.first?.id ?? ""}
     }
     private func check(){
-        guard !loadingList else { return }
+        guard !loadingList,!locked else { return }
         loadingList=true
+        notice=store.local("Đang kiểm tra bản mới…","Checking for a new build…")
         Task { @MainActor in
-            let first = try? await OCPUpdater.latestPublishedCI()
-            if let first=first {mergeChoices([first])}
-            let (items,errors)=await OCPUpdater.catalog()
-            if !items.isEmpty {mergeChoices(items+(first.map{[$0]} ?? []),preserveExisting:false)}
-            if choices.isEmpty && !locked { notice=errors.first ?? store.local("Chưa có DMG hợp lệ.","No verified DMG available.") }
-            loadingList=false
+            do {
+                let first=try await OCPUpdater.latestPublishedCI()
+                mergeChoices([first])
+                selected=choices.first?.id ?? ""
+                notice=""
+                loadingList=false
+                // History is supplemental: do not block the newest verified update.
+                let (items,_)=await OCPUpdater.catalog()
+                if !locked { mergeChoices(items) }
+            } catch {
+                notice=error.localizedDescription
+                loadingList=false
+            }
         }
     }
     private func latest(){
@@ -3962,18 +3992,7 @@ struct OCPUpdateView: View {
             Label(store.local("Tự mở lại · giữ chữ ký · tự dọn bộ cài","Relaunch · preserve signing · clean up installer"),systemImage:"checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).padding(12)
-        .task {
-            if choices.isEmpty { await Task.yield(); if !Task.isCancelled { check() } }
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { break }
-                guard !locked,!loadingList else { continue }
-                do {
-                    let newest=try await OCPUpdater.latestPublishedCI()
-                    guard !Task.isCancelled,!locked,!loadingList else { continue }
-                    mergeChoices([newest])
-                } catch { /* Keep verified choices; manual refresh remains available. */ }
-            }
-        }
+        .task { if !Task.isCancelled { check() } }
         .alert(store.local("Cài phiên bản cũ hơn?","Install older version?"),isPresented:$confirm){
             Button(store.tr("Cancel"),role:.cancel){pendingChoice=nil;localDMG=nil}
             Button(store.local("Cài bản cũ","Install older build")){
@@ -4252,39 +4271,50 @@ private struct OCPAboutSettings: View {
 }
 private struct OCPAppearanceSettings: View {
     @ObservedObject var store: Store
-    @ClipboardViewState private var themeExpanded=true
+    private func section<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
+        VStack(alignment:.leading,spacing:10){
+            Text(title).font(.system(size:13,weight:.semibold))
+            content()
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
     var body: some View {
-        ScrollView { VStack(alignment:.leading,spacing:12) {
-                Button {
-                    themeExpanded.toggle()
-                } label: {
-                    HStack(spacing: 10) {
-                        let preview = OCPTheme.palette(store.theme, light: NSApp.effectiveAppearance.bestMatch(from: [.aqua,.darkAqua]) == .aqua)
-                        Image(systemName: "paintpalette")
-                        Text(store.tr("Theme")).font(.headline)
-                        Spacer(minLength: 4)
-                        Circle().fill(preview.accent).frame(width: 16, height: 16)
-                        Text(store.tr(store.theme)).font(.subheadline).lineLimit(1)
-                        Image(systemName: themeExpanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
+        ScrollView {
+            VStack(alignment:.leading,spacing:18){
+                HStack{
+                    VStack(alignment:.leading,spacing:4){
+                        Text(store.local("Phong cách của bạn","Your appearance")).font(.system(size:20,weight:.semibold))
+                        Text(store.local("Chọn giao diện để áp dụng ngay","Choose a theme to apply instantly")).font(.caption).foregroundStyle(.secondary)
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(OCPTheme.palette(store.theme,light:OCPTheme.systemIsLight()).surface,in:RoundedRectangle(cornerRadius:8))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                if themeExpanded { OCPThemeGrid(store:store) }
-                Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? (store.language=="vi" ? "Tự chọn":"Custom"):store.tr($0)).tag($0)}}
-                SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
-                Divider()
-                Text(store.local("Hình nền cá nhân","Personal wallpaper")).font(.headline)
-                HStack {Button(store.local("Chọn ảnh…","Choose image…")){store.chooseWallpaper()};Button(store.local("Xóa ảnh","Remove image")){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
-                ResponsiveSettingSlider(value:$store.wallpaperOpacity,in:0...0.65,step:0.05){v in (store.language=="vi" ? "Độ hiện hình nền: ":"Wallpaper visibility: ")+String(Int((v*100).rounded()))+"%"}
-                if let image=store.wallpaperImage{Image(nsImage:image).resizable().scaledToFit().frame(maxHeight:100)}
-                Divider()
-                ResponsiveSettingSlider(value:$store.fontSize,in:11...20,step:1){v in (store.language=="vi" ? "Cỡ chữ: ":"Text size: ")+String(Int(v))}
-                ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
-                ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
-            }.padding(16).frame(maxWidth:.infinity,alignment:.leading) }.ocpSettingsScroll()
+                    Spacer()
+                    Label(store.tr(store.theme),systemImage:"checkmark.circle.fill")
+                        .font(.caption.weight(.medium)).foregroundStyle(store.themeAccent)
+                        .padding(8).background(store.themeAccent.opacity(0.12),in:Capsule())
+                }
+                section(store.local("Cơ bản","Essentials")){
+                    OCPThemeGrid(store:store,names:["System","Light","Dark","AMOLED"])
+                }
+                section(store.local("Tối & màu sắc","Dark & colorful")){
+                    OCPThemeGrid(store:store,names:OCPTheme.names.filter{!["System","Light","Dark","AMOLED"].contains($0) && !OCPTheme.lightNames.contains($0)})
+                }
+                section(store.local("Sáng & dịu","Light & soft")){
+                    OCPThemeGrid(store:store,names:OCPTheme.lightNames.filter{$0 != "Light"})
+                }
+                section(store.local("Màu nhấn","Accent color")){
+                    Picker(store.tr("Custom accent"),selection:$store.accentName){ForEach(["Theme","Purple","Blue","Green","Pink","Orange","Custom"],id:\.self){Text($0=="Custom" ? store.local("Tự chọn","Custom"):store.tr($0)).tag($0)}}
+                    SmoothAccentPicker(store:store,current:store.themeAccent,title:store.local("Vòng màu tự do","Custom color"))
+                }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
+                section(store.local("Hình nền cá nhân","Personal wallpaper")){
+                    HStack {Button(store.local("Chọn ảnh…","Choose image…")){store.chooseWallpaper()};Button(store.local("Xóa ảnh","Remove image")){store.removeWallpaper()}.disabled(store.wallpaperImage==nil)}
+                    ResponsiveSettingSlider(value:$store.wallpaperOpacity,in:0...0.65,step:0.05){v in store.local("Độ hiện hình nền: ","Wallpaper visibility: ")+String(Int((v*100).rounded()))+"%"}
+                    if let image=store.wallpaperImage{Image(nsImage:image).resizable().scaledToFit().frame(maxHeight:100)}
+                }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
+                section(store.local("Kích thước & độ trong suốt","Size & transparency")){
+                    ResponsiveSettingSlider(value:$store.fontSize,in:11...20,step:1){v in store.local("Cỡ chữ: ","Text size: ")+String(Int(v))}
+                    ResponsiveSettingSlider(value:$store.rowSize,in:52...110,step:2){v in store.tr("Row height")+": "+String(Int(v))}
+                    ResponsiveSettingSlider(value:$store.opacity,in:0.6...1,step:0.05){v in store.tr("Window opacity")+": "+String(Int((v*100).rounded()))+"%"}
+                }.padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
+            }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+        }.ocpSettingsScroll()
     }
 }
 private struct OCPSoundSettings: View {
