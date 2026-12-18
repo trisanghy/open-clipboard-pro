@@ -9,11 +9,11 @@ class OcpHistoryTest {
     @Test fun metadataAndBulkDelete() {
         val directory = temporaryClipboardDirectory()
         val store = ClipboardHistoryStore(directory)
-        val item = ClipboardEntry(text = "một", sourceToken = "one")
+        val item = ClipboardEntry(text = "một", capturedAt = ClipboardEpoch, sourceToken = "one")
         store.record(item, ClipboardEpoch)
         store.setPinned(true, item.id, ClipboardEpoch)
         store.updateOcp(item.id, "hai", "Tên", true, ClipboardEpoch)
-        store.recordCopy(ClipboardEntry(text = "hai", sourceToken = "two"), ClipboardEpoch)
+        store.recordCopy(ClipboardEntry(text = "hai", capturedAt = ClipboardEpoch, sourceToken = "two"), ClipboardEpoch)
         val actual = ClipboardHistoryStore(directory).load(ClipboardEpoch).single()
         assertEquals(item.id, actual.id)
         assertEquals("Tên", actual.title)

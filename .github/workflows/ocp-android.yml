@@ -24,6 +24,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Desktop wire compatibility regression checks
+        run: |
+          mkdir -p /tmp/ocp-wire-tests
+          javac -d /tmp/ocp-wire-tests android/overlay/OcpWire.java android/overlay/OcpLanClient.java android/overlay/OcpWireChecks.java
+          java -cp /tmp/ocp-wire-tests app.funput.funput.ocp.OcpWireChecks
       - name: Prepare pinned Funput source and OCP overlays
         run: bash android/prepare.sh
       - uses: gradle/actions/setup-gradle@v4
@@ -43,26 +48,26 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :ime:testDebugUnitTest :keyboard-ui:testDebugUnitTest :app:assembleDebug --console=plain \
-            "-Pfunput.versionName=0.2.0" "-Pfunput.versionCode=$((200 + GITHUB_RUN_NUMBER))"
+            "-Pfunput.versionName=0.3.0" "-Pfunput.versionCode=$((300 + GITHUB_RUN_NUMBER))"
       - name: Verify APK and checksums
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          cp android/.work/funput/platforms/android/app/build/outputs/apk/debug/app-debug.apk artifacts/OCP-Android-0.2.0.apk
+          cp android/.work/funput/platforms/android/app/build/outputs/apk/debug/app-debug.apk artifacts/OCP-Android-0.3.0.apk
           python3 - <<'PY'
           import zipfile
-          with zipfile.ZipFile("artifacts/OCP-Android-0.2.0.apk") as apk:
+          with zipfile.ZipFile("artifacts/OCP-Android-0.3.0.apk") as apk:
               names = set(apk.namelist())
               assert "AndroidManifest.xml" in names
               for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
                   assert f"lib/{abi}/libfunput_jni.so" in names, abi
           PY
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose artifacts/OCP-Android-0.2.0.apk
+          "$APKSIGNER" verify --verbose artifacts/OCP-Android-0.3.0.apk
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: OCP-Android-0.2.0-${{ github.run_number }}
+          name: OCP-Android-0.3.0-${{ github.run_number }}
           path: artifacts/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

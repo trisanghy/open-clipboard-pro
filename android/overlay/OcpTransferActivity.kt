@@ -1,0 +1,304 @@
+package app.funput.funput
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.WindowManager
+import android.widget.*
+import androidx.core.content.FileProvider
+import app.funput.funput.ime.clipboard.model.ClipboardEntry
+import app.funput.funput.ime.clipboard.persistence.ClipboardHistoryStore
+import app.funput.funput.ime.settings.ClipboardSettings
+import app.funput.funput.ocp.*
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+
+/** Explicit foreground sharing. Never monitors editor or overwrites the clipboard on receipt. */
+class OcpTransferActivity : Activity() {
+    private val network=Executors.newSingleThreadExecutor()
+    private val io=Executors.newSingleThreadExecutor()
+    private lateinit var trust: OcpTrust
+    private lateinit var media: OcpMediaStore
+    private lateinit var ip: EditText
+    private lateinit var status: TextView
+    private lateinit var list: ListView
+    private var files=emptyList<File>()
+    @Volatile private var client: OcpLanClient?=null
+    private var pinWait: CompletableFuture<String?>?=null
+    private var pinDialog: AlertDialog?=null
+    private var started=false
+    private var pendingAction: (() -> Unit)?=null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        trust=OcpTrust(this);media=OcpMediaStore(this)
+        val root=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            val p=(12*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)
+        }
+        fun btn(label:String,click:()->Unit)=Button(this).apply{text=label;setOnClickListener{click()}}
+        fun bar(vararg buttons:Button)=LinearLayout(this).apply { buttons.forEach{addView(it,LinearLayout.LayoutParams(0,-2,1f))} }
+        root.addView(TextView(this).apply{text="LAN và tệp";textSize=22f})
+        root.addView(TextView(this).apply{text="Cho phép ghép đôi trên OCP máy tính, nhập IP và PIN, rồi xác nhận ở máy tính. Kết nối khi màn hình này đang mở."})
+        ip=EditText(this).apply{hint="192.168.x.x";isSingleLine=true;inputType=InputType.TYPE_CLASS_PHONE}
+        root.addView(ip)
+        status=TextView(this).apply{text="Chưa kết nối"};root.addView(status)
+        root.addView(bar(btn("Ghép đôi"){permitted{pair()}},btn("Kết nối lại"){permitted{reconnect()}}))
+        root.addView(bar(btn("Dừng"){stopLink("Đã dừng · xóa hàng đợi")},btn("Quên máy"){forget()}))
+        root.addView(bar(btn("Gửi chữ"){chooseText()},btn("Nhập tệp/ảnh"){pick()}))
+        root.addView(btn("Nhập clipboard hiện tại"){importClipboard()})
+        root.addView(TextView(this).apply{text="Tệp đã lưu · chạm để xem, copy, chia sẻ, gửi hoặc xóa"})
+        list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        list.setOnItemClickListener{_,_,position,_->files.getOrNull(position)?.let(::fileActions)}
+        setContentView(root)
+    }
+    override fun onStart(){super.onStart();started=true;refresh()}
+    override fun onStop(){started=false;pendingAction=null;stopLink("Đã dừng");super.onStop()}
+    override fun onDestroy(){network.shutdownNow();io.shutdownNow();super.onDestroy()}
+    private fun notice(text:String){if(started)status.text=text}
+    private fun post(c:OcpLanClient,text:String)=runOnUiThread{if(started&&client===c)notice(text)}
+    private fun permitted(action:()->Unit){
+        val permission="android.permission.ACCESS_LOCAL_NETWORK"
+        if(Build.VERSION.SDK_INT>=37&&checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED){
+            pendingAction=action;requestPermissions(arrayOf(permission),37)
+        }else action()
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode!=37)return
+        val action=pendingAction;pendingAction=null
+        if(started&&grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)action?.invoke()
+        else notice("Chưa cấp quyền mạng cục bộ.")
+    }
+    private fun stopLink(message:String){
+        val old=client;client=null
+        pinWait?.complete(null);pinWait=null;pinDialog?.dismiss();pinDialog=null
+        old?.close();notice(message)
+    }
+    private fun newLink():OcpLanClient{stopLink("Đang chuẩn bị…");return OcpLanClient().also{client=it}}
+    private fun pair(){
+        val address=ip.text.toString().trim()
+        if(runCatching{OcpWire.privateIp(address)}.isFailure){notice("Cần IPv4 nội bộ hợp lệ.");return}
+        AlertDialog.Builder(this).setTitle("Ghép đôi với máy tính?")
+            .setMessage("Chỉ ghép với máy bạn tin cậy. Có thể nhận mục yêu thích từ máy đó. Android không tự gửi lịch sử. Ghép đôi mới thay khóa cũ.")
+            .setNegativeButton("Hủy",null).setPositiveButton("Tiếp tục"){_,_->
+                val c=newLink()
+                network.execute{
+                    try{
+                        post(c,"Đang ghép đôi…")
+                        val result=c.pair(address){attempts,deadline->prompt(c,attempts,deadline)}
+                        try{
+                            if(client!==c)return@execute
+                            trust.save(address,result.trust)
+                            if(result.favorites.isNotEmpty()){
+                                runCatching{saveTexts(OcpWire.decodeTexts(result.favorites,4*OcpWire.MIB),true)}
+                                    .onFailure{post(c,"Không nhập được mục yêu thích")}
+                            }
+                            c.live(address,result.trust,{receive(c,it)},{post(c,it)})
+                        }finally{result.trust.fill(0)}
+                    }catch(_:Exception){c.close();post(c,"Ghép đôi thất bại hoặc hết hạn. Thử lại.")}
+                }
+            }.show()
+    }
+    private fun prompt(c:OcpLanClient,attempts:Int,deadline:Long):String?{
+        val future=CompletableFuture<String?>()
+        runOnUiThread{
+            if(!started||client!==c){future.complete(null);return@runOnUiThread}
+            pinWait=future
+            val field=EditText(this).apply{
+                inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                filters=arrayOf(android.text.InputFilter.LengthFilter(6));isSingleLine=true
+                importantForAutofill=android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            }
+            pinDialog=AlertDialog.Builder(this).setTitle("PIN trên máy tính · còn "+attempts+" lượt")
+                .setView(field).setNegativeButton("Hủy"){_,_->future.complete(null)}
+                .setPositiveButton("Xác nhận"){_,_->future.complete(field.text.toString())}
+                .setOnCancelListener{future.complete(null)}.show()
+        }
+        return try{future.get((deadline-System.currentTimeMillis()).coerceAtLeast(1),TimeUnit.MILLISECONDS)}
+        catch(_:Exception){null}
+        finally{runOnUiThread{if(pinWait===future){pinDialog?.dismiss();pinWait=null;pinDialog=null}}}
+    }
+    private fun reconnect(){
+        val c=newLink()
+        network.execute{
+            try{
+                val peer=trust.load()?:throw IllegalStateException()
+                try{
+                    if(client!==c)return@execute
+                    runOnUiThread{if(client===c)ip.setText(peer.ip)}
+                    c.live(peer.ip,peer.secret,{receive(c,it)},{post(c,it)})
+                }finally{peer.secret.fill(0)}
+            }catch(_:Exception){c.close();post(c,"Chưa có khóa hợp lệ. Hãy ghép đôi lại.")}
+        }
+    }
+    private fun forget(){
+        stopLink("Đã dừng")
+        network.execute{
+            val ok=runCatching{trust.forget()}.isSuccess
+            runOnUiThread{notice(if(ok)"Đã quên máy. Xóa ghép đôi ở máy tính nữa." else "Không xóa được khóa.")}
+        }
+    }
+    private fun history():ClipboardHistoryStore{
+        val p=runBlocking{ClipboardSettings(applicationContext).preferences.first()}
+        check(p.enabled);return ClipboardHistoryStore.from(applicationContext,p.expiry)
+    }
+    private fun saveTexts(texts:List<String>,favorite:Boolean){
+        val store=history()
+        for(text in texts.filter{it.length in 1..100_000}){
+            val result=store.recordCopy(ClipboardEntry(text=text,sourceToken="ocp-lan-"+UUID.randomUUID(),isFavorite=favorite))
+            check(result.any{it.text==text})
+        }
+    }
+    private fun receive(c:OcpLanClient,packet:ByteArray):Boolean{
+        if(client!==c)return false
+        try{
+            if(OcpWire.isMedia(packet)){
+                media.save(OcpWire.decodeMedia(packet));post(c,"Đã lưu tệp từ LAN");runOnUiThread{refresh()}
+            }else{
+                val texts=OcpWire.decodeTexts(packet,OcpWire.MIB)
+                if(texts.size!=1||texts[0].length>100_000){post(c,"Bỏ qua văn bản vượt giới hạn Android");return true}
+                saveTexts(texts,false);post(c,"Đã lưu chữ từ LAN; không ghi đè clipboard")
+            }
+            return true
+        }catch(_:Exception){post(c,"Không lưu được dữ liệu LAN · kiểm tra dung lượng/lịch sử");return false}
+    }
+    private fun chooseText(){
+        val c=client?:run{notice("Kết nối LAN trước.");return}
+        io.execute{
+            val result=runCatching{history().load()}
+            runOnUiThread{
+                if(!started||client!==c)return@runOnUiThread
+                val items=result.getOrNull().orEmpty()
+                if(items.isEmpty()){notice("Không có lịch sử chữ hoặc lịch sử bị tắt.");return@runOnUiThread}
+                AlertDialog.Builder(this).setTitle("Chọn văn bản để gửi")
+                    .setItems(items.map{it.title.ifEmpty{it.text}.take(100)}.toTypedArray()){_,index->
+                        AlertDialog.Builder(this).setMessage("Gửi nội dung này đến máy tính đã ghép?")
+                            .setNegativeButton("Hủy",null).setPositiveButton("Gửi"){_,_->
+                                val ok=runCatching{c.offer(OcpWire.encodeText(items[index].text))}.getOrDefault(false)
+                                notice(if(ok)"Đã xếp hàng gửi" else "Không thể xếp hàng gửi")
+                            }.show()
+                    }.show()
+            }
+        }
+    }
+    private fun pick(){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},20)}
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=20||resultCode!=RESULT_OK)return
+        val uri=data?.data?:return
+        importUri(uri)
+    }
+    private fun importClipboard(){
+        val cm=getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val clip=runCatching{cm.primaryClip}.getOrNull()
+        if(clip==null||clip.itemCount!=1){notice("Không có nội dung đơn lẻ có thể nhập.");return}
+        if(clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE")==true){
+            notice("Không nhập clipboard được đánh dấu nhạy cảm.");return
+        }
+        val item=clip.getItemAt(0)
+        val source=item.uri
+        if(source!=null && source.scheme=="content"){importUri(source);return}
+        val text=item.text?.toString()
+        if(text.isNullOrEmpty()||text.length>100_000){notice("Nội dung không hỗ trợ hoặc quá dài.");return}
+        io.execute{
+            val ok=runCatching{saveTexts(listOf(text),false)}.isSuccess
+            runOnUiThread{notice(if(ok)"Đã nhập văn bản" else "Không lưu được văn bản")}
+        }
+    }
+    private fun importUri(uri:Uri){
+        if(uri.scheme!="content"){notice("Chỉ hỗ trợ URI nội dung Android.");return}
+        io.execute{
+            val ok=runCatching{
+                media.importUri(contentResolver,uri)
+            }.isSuccess
+            runOnUiThread{notice(if(ok)"Đã lưu tệp" else "Không đọc được hoặc vượt 5 MiB / quota");refresh()}
+        }
+    }
+    private fun refresh(){
+        if(!started)return
+        io.execute{
+            val snapshot=media.list()
+            runOnUiThread{
+                if(!started||isDestroyed)return@runOnUiThread
+                files=snapshot;list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,files.map{it.name+" · "+it.length()+" B"})
+            }
+        }
+    }
+    private fun fileActions(file:File){
+        AlertDialog.Builder(this).setTitle(file.name).setItems(arrayOf("Xem ảnh / mở tệp","Copy tệp","Chia sẻ","Gửi qua LAN","Xóa")){_,n->
+            when(n){
+                0->openFile(file)
+                1->copyFile(file)
+                2->shareFile(file)
+                3->sendFile(file)
+                4->AlertDialog.Builder(this).setMessage("Xóa tệp đã lưu?").setNegativeButton("Hủy",null)
+                    .setPositiveButton("Xóa"){_,_->
+                        runCatching{revokeUriPermission(uri(file),Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+                        io.execute{val ok=media.remove(file);runOnUiThread{notice(if(ok)"Đã xóa" else "Không xóa được");refresh()}}
+                    }.show()
+            }
+        }.show()
+    }
+    private fun uri(file:File):Uri=FileProvider.getUriForFile(this,packageName+".ocp.files",file)
+    private fun mime(file:File):String=android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(file.extension.lowercase(java.util.Locale.ROOT))?:"application/octet-stream"
+    private fun openFile(file:File){
+        if(mime(file).startsWith("image/")){
+            io.execute{
+                val bitmap=runCatching{
+                    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeFile(file.path,bounds)
+                    require(bounds.outWidth in 1..8192&&bounds.outHeight in 1..8192&&bounds.outWidth.toLong()*bounds.outHeight<=16_000_000)
+                    var sample=1;while(bounds.outWidth/sample>1000||bounds.outHeight/sample>1000)sample*=2
+                    BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply{inSampleSize=sample})
+                }.getOrNull()
+                runOnUiThread{
+                    if(!started)return@runOnUiThread
+                    if(bitmap==null)notice("Không xem trước được ảnh")else AlertDialog.Builder(this).setTitle(file.name)
+                        .setView(ImageView(this).apply{setImageBitmap(bitmap);adjustViewBounds=true}).setPositiveButton("Đóng",null).show()
+                }
+            };return
+        }
+        runCatching{startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri(file),mime(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}
+            .onFailure{notice("Không có ứng dụng mở loại tệp này.")}
+    }
+    private fun copyFile(file:File){
+        runCatching{(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newUri(contentResolver,file.name,uri(file)))}
+            .onSuccess{notice("Đã copy URI tệp; ứng dụng đích phải hỗ trợ.")}.onFailure{notice("Không copy được tệp.")}
+    }
+    private fun shareFile(file:File){
+        runCatching{
+            val u=uri(file);startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply{
+                type=mime(file);putExtra(Intent.EXTRA_STREAM,u);clipData=ClipData.newUri(contentResolver,file.name,u)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },"Chia sẻ"))
+        }.onFailure{notice("Không chia sẻ được.")}
+    }
+    private fun sendFile(file:File){
+        val c=client?:run{notice("Kết nối LAN trước.");return}
+        AlertDialog.Builder(this).setMessage("Gửi "+file.name+" đến máy đã ghép?")
+            .setNegativeButton("Hủy",null).setPositiveButton("Gửi"){_,_->
+                io.execute{
+                    val ok=runCatching{
+                        val bytes=file.inputStream().use{OcpMediaStore.readBounded(it,5*OcpWire.MIB)}
+                        c.offer(OcpWire.encodeMedia(OcpWire.Media(file.name,bytes,OcpWire.validPng(bytes))))
+                    }.getOrDefault(false)
+                    post(c,if(ok)"Đã xếp hàng gửi" else "Tệp quá lớn hoặc hàng đợi đầy")
+                }
+            }.show()
+    }
+}

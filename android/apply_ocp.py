@@ -23,8 +23,8 @@ def overlay(src, dst):
 
 gradle = root / "app/build.gradle.kts"
 change(gradle, 'applicationId = "app.funput.funput"', 'applicationId = "io.github.trisanghy.ocp"')
-change(gradle, '?: 27', '?: 200')
-change(gradle, '?: "1.2026.70"', '?: "0.2.0"')
+change(gradle, '?: 27', '?: 300')
+change(gradle, '?: "1.2026.70"', '?: "0.3.0"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -37,8 +37,45 @@ change(manifest, '        <activity\n            android:name=".MainActivity"', 
             android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MainActivity"''')
-# This version is local-only. Keep upstream IME permission removal and remove app's Internet permission.
-change(manifest, '    <uses-permission android:name="android.permission.INTERNET" />', '')
+# Direct LAN requires Android's network permission. Target 37 additionally requests local network access at runtime.
+change(manifest, '    <uses-permission android:name="android.permission.INTERNET" />', '''    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />''')
+change(manifest, '        <activity\n            android:name="app.funput.funput.OcpClipboardActivity"', '''        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.ocp.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/ocp_file_paths" />
+        </provider>
+        <activity
+            android:name="app.funput.funput.OcpImportActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="app.funput.funput.OcpTransferActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name="app.funput.funput.OcpClipboardActivity"''')
+change(manifest, '        <activity\n            android:name=".MainActivity"', '''        <activity-alias
+            android:name="app.funput.funput.OcpClipboardLauncher"
+            android:targetActivity="app.funput.funput.OcpClipboardActivity"
+            android:label="OCP Clipboard"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity
+            android:name=".MainActivity"''')
 model = ime_java / "model/ClipboardEntry.kt"
 change(model, '    val sourceToken: String,', '    val sourceToken: String,\n    val isFavorite: Boolean = false,\n    val title: String = "",')
 codec = ime_java / "persistence/ClipboardHistoryJsonCodec.kt"
@@ -48,7 +85,7 @@ store = ime_java / "persistence/ClipboardHistoryStore.kt"
 change(store, '        val items = prune(listOf(entry) + current.items.filter { it.text != entry.text }, now)', '''        val previous = current.items.firstOrNull { it.text == entry.text }
         val merged = if (previous == null) entry else entry.copy(
             id = previous.id, isPinned = previous.isPinned || entry.isPinned,
-            isFavorite = previous.isFavorite || entry.isFavorite, title = previous.title,
+            isFavorite = previous.isFavorite || entry.isFavorite, title = previous.title.ifEmpty { entry.title },
         )
         val items = prune(listOf(merged) + current.items.filter { it.text != entry.text }, now)''')
 change(store, '    /** Removes one entry while preserving the last captured source token. */', '''    /** Updates local metadata and text atomically; duplicate edited text is rejected. */
@@ -95,8 +132,14 @@ overlay("OcpClipboardActivity.kt", app / "java/app/funput/funput/OcpClipboardAct
 overlay("OcpClipboardSearch.kt", ime_java / "model/OcpClipboardSearch.kt")
 overlay("OcpClipboardSearchTest.kt", root / "ime/src/test/java/app/funput/funput/ime/clipboard/model/OcpClipboardSearchTest.kt")
 overlay("OcpHistoryTest.kt", root / "ime/src/test/java/app/funput/funput/ime/clipboard/persistence/OcpHistoryTest.kt")
+# Android port of the desktop wire protocol; runtime networking is confined to its explicit transfer screen.
+for name in ("OcpWire.java", "OcpLanClient.java", "OcpTrust.kt", "OcpMediaStore.kt"):
+    overlay(name, app / "java/app/funput/funput/ocp" / name)
+overlay("OcpTransferActivity.kt", app / "java/app/funput/funput/OcpTransferActivity.kt")
+overlay("OcpImportActivity.kt", app / "java/app/funput/funput/OcpImportActivity.kt")
+overlay("ocp_file_paths.xml", app / "res/xml/ocp_file_paths.xml")
 # Include the original license in the APK assets and a visible credit inside the manager.
 assets = app / "assets"
 assets.mkdir(exist_ok=True)
 shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
-print("OCP v0.2.0 overlays applied")
+print("OCP v0.3.0 overlays applied")

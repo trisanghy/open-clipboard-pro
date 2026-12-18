@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -30,9 +31,12 @@ class OcpClipboardActivity : Activity() {
     private var filter = 0
     private var selecting = false
     private val selected = linkedSetOf<UUID>()
+    private val queue = mutableListOf<UUID>()
+    private val queuePrefs by lazy { getSharedPreferences("ocp_queue", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        queue.addAll(queuePrefs.getString("ids", "").orEmpty().split(",").mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.distinct().take(50))
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -46,10 +50,12 @@ class OcpClipboardActivity : Activity() {
         fun bar(vararg buttons: Button) = LinearLayout(this).apply {
             buttons.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
         }
-        root.addView(TextView(this).apply { text = "OCP Clipboard • 0.2.0"; textSize = 22f })
+        root.addView(TextView(this).apply { text = "OCP Clipboard • 0.3.0"; textSize = 22f })
         root.addView(TextView(this).apply { text = "Lịch sử cục bộ • Bộ gõ Funput (MIT)" })
         search = EditText(this).apply { hint = "Tìm không dấu / gần đúng"; isSingleLine = true }
         root.addView(search)
+        root.addView(bar(button("LAN / Tệp") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
+            button("Ghi chú") { addNote() }, button("Hàng đợi") { queueMenu() }))
         root.addView(bar(button("Tất cả") { filter = 0; render() },
             button("Ghim") { filter = 1; render() }, button("Yêu thích") { filter = 2; render() }))
         selectButton = button("Chọn nhiều") {
@@ -117,7 +123,7 @@ class OcpClipboardActivity : Activity() {
                 OcpClipboardSearch.matches(it.text, it.title, search.text.toString())
         }
         selectButton.text = if (selecting) "Thoát chọn" else "Chọn nhiều"
-        status.text = "${visible.size}/${items.size} mục • ${selected.size} đã chọn"
+        status.text = "${visible.size}/${items.size} mục • ${selected.size} đã chọn • ${queue.size} chờ"
         val labels = visible.map {
             (if (it.id in selected) "☑ " else if (selecting) "☐ " else "") +
                 (if (it.isPinned) "📌 " else "") + (if (it.isFavorite) "★ " else "") +
@@ -159,9 +165,75 @@ class OcpClipboardActivity : Activity() {
             }.show()
     }
 
-    private fun copy(text: String) {
-        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("OCP", text))
-        toast("Đã sao chép")
+    private fun copy(text: String): Boolean {
+        val ok = runCatching {
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("OCP", text))
+        }.isSuccess
+        toast(if (ok) "Đã sao chép" else "Không sao chép được")
+        return ok
+    }
+
+    private fun addNote() {
+        val title = EditText(this).apply { hint = "Tiêu đề"; isSingleLine = true }
+        val body = EditText(this).apply { hint = "Nội dung"; minLines = 3 }
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(body) }
+        AlertDialog.Builder(this).setTitle("Ghi chú ghim").setView(form)
+            .setNegativeButton("Hủy", null).setPositiveButton("Lưu") { _, _ ->
+                val t = body.text.toString(); val name = title.text.toString().ifBlank { "Ghi chú" }
+                if (t.isEmpty() || t.length > 100_000 || name.length > 120 || items.any { it.text == t })
+                    toast("Nội dung trùng, rỗng hoặc quá dài")
+                else load { store ->
+                    store.recordCopy(ClipboardEntry(text = t, title = name, isPinned = true,
+                        sourceToken = "ocp-note-" + UUID.randomUUID()))
+                }
+            }.show()
+    }
+
+    private fun persistQueue() {
+        queuePrefs.edit().putString("ids", queue.joinToString(",")).apply()
+        render()
+    }
+
+    private fun queueMenu() {
+        AlertDialog.Builder(this).setTitle("Hàng đợi sao chép · " + queue.size)
+            .setItems(arrayOf("Thêm mục đã chọn", "Copy mục tiếp theo", "Xem và đổi thứ tự", "Xóa hàng đợi")) { _, n ->
+                when(n) {
+                    0 -> {
+                        selected.filter { id -> items.any { it.id == id } }.forEach { id ->
+                            if (queue.size < 50 && id !in queue) queue.add(id)
+                        }
+                        persistQueue()
+                    }
+                    1 -> {
+                        while (queue.isNotEmpty() && items.none { it.id == queue.first() }) queue.removeAt(0)
+                        val next = queue.firstOrNull()?.let { id -> items.firstOrNull { it.id == id } }
+                        if (next == null) toast("Hàng đợi trống hoặc mục đã hết hạn")
+                        else if (copy(next.text)) queue.removeAt(0)
+                        persistQueue()
+                    }
+                    2 -> showQueue()
+                    3 -> AlertDialog.Builder(this).setMessage("Xóa hàng đợi, giữ lịch sử?")
+                        .setNegativeButton("Hủy", null).setPositiveButton("Xóa") { _, _ -> queue.clear(); persistQueue() }.show()
+                }
+            }.show()
+    }
+
+    private fun showQueue() {
+        if (queue.isEmpty()) { toast("Hàng đợi trống"); return }
+        val labels = queue.mapIndexed { index, id ->
+            (index + 1).toString() + ". " + (items.firstOrNull { it.id == id }?.let { it.title.ifEmpty { it.text }.take(100) } ?: "Mục không còn tồn tại")
+        }
+        AlertDialog.Builder(this).setTitle("Thứ tự hàng đợi").setItems(labels.toTypedArray()) { _, i ->
+            AlertDialog.Builder(this).setItems(arrayOf("Lên", "Xuống", "Bỏ khỏi hàng đợi")) { _, n ->
+                when(n) {
+                    0 -> if (i > 0) java.util.Collections.swap(queue, i, i-1)
+                    1 -> if (i < queue.lastIndex) java.util.Collections.swap(queue, i, i+1)
+                    2 -> queue.removeAt(i)
+                }
+                persistQueue()
+                showQueue()
+            }.show()
+        }.setNegativeButton("Đóng", null).show()
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
