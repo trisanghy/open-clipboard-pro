@@ -40,6 +40,30 @@ public final class OcpLanClient implements Closeable {
         try{s.connect(new InetSocketAddress(OcpWire.privateIp(ip),port),5000);s.setSoTimeout(timeout);s.setTcpNoDelay(true);return s;}
         catch(IOException e){s.close();throw e;}
     }
+
+    /** Authenticated LAN discovery compatible with the desktop live worker. */
+    private String discover(byte[] trust) throws Exception {
+        try (DatagramSocket udp=new DatagramSocket()) {
+            udp.setBroadcast(true);
+            udp.setSoTimeout(1200);
+            byte[] nonce=OcpWire.random(32);
+            byte[] message=OcpWire.cat(nonce,OcpWire.derive(trust,nonce,"discover-client-v2"));
+            DatagramPacket request=new DatagramPacket(message,message.length,
+                InetAddress.getByName("255.255.255.255"),43873);
+            udp.send(request);
+            long deadline=System.currentTimeMillis()+1200;
+            byte[] answer=new byte[32];
+            while(System.currentTimeMillis()<deadline&&!closed){
+                DatagramPacket response=new DatagramPacket(answer,answer.length);
+                try{udp.receive(response);}catch(SocketTimeoutException e){break;}
+                if(response.getLength()!=32||!OcpWire.eq(Arrays.copyOf(answer,32),
+                    OcpWire.derive(trust,nonce,"discover-host-v2")))continue;
+                String candidate=response.getAddress().getHostAddress();
+                try{OcpWire.privateIp(candidate);return candidate;}catch(IOException ignored){}
+            }
+        }
+        return null;
+    }
     public Pairing pair(String ip,PinPrompt prompt)throws Exception {
         final long end=System.currentTimeMillis()+120000;
         try(Socket s=connect(ip,43872,8000)){
@@ -76,7 +100,19 @@ public final class OcpLanClient implements Closeable {
         if(trust.length!=32)return;
         while(!closed){
             status.update("Đang kết nối LAN…");
-            try(Socket s=connect(ip,43874,10000)){
+            String target=ip;
+            try{
+                try{OcpWire.privateIp(target);}
+                catch(IOException invalid){target=null;}
+                Socket socket=null;
+                if(target!=null){try{socket=connect(target,43874,10000);}catch(IOException ignored){}}
+                if(socket==null){
+                    status.update("Đang tìm máy tính trong LAN…");
+                    target=discover(trust);
+                    if(target==null)throw new IOException("discovery");
+                    socket=connect(target,43874,10000);
+                }
+                try(Socket s=socket){
                 DataInputStream in=new DataInputStream(new BufferedInputStream(s.getInputStream()));
                 DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
                 byte[] own=OcpWire.random(32);out.write(own);out.flush();byte[] host=OcpWire.read(in,32);
@@ -94,6 +130,7 @@ public final class OcpLanClient implements Closeable {
                     if(OcpWire.body(OcpWire.receive(in,hk,128),'A',seq).length!=0)throw new IOException("ACK");
                     ack(sending);
                     if(sending.length>0)status.update("Đã nhận ACK từ máy tính");
+                }
                 }
             }catch(Exception e){if(!closed)status.update("Mất kết nối · thử lại");}
             finally{active=null;}
