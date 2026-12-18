@@ -14,6 +14,7 @@ public static class OCPTest {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,StringBuilder l);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
 }
 '@
@@ -70,6 +71,27 @@ foreach ($arch in @('i686','x86_64')) {
     Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value) -ne [IntPtr]::Zero } "launch $arch"
     $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
     Wait-For { (Count-Items $h) -eq 0 } "isolated empty history $arch"
+    # Actual settings window and all eight pages (not tray menu).
+    Capture-Window $h "windows-$arch-empty"
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]604,[IntPtr]::Zero)
+    Wait-For { [OCPTest]::FindWindow('OCPSettings',[NullString]::Value) -ne [IntPtr]::Zero } "settings window $arch"
+    $settings=[OCPTest]::FindWindow('OCPSettings',[NullString]::Value)
+    $pages=@('general','appearance','sounds','shortcuts','privacy','data','updates','about')
+    $controls=@(2011,2030,2100,2140,2160,2180,2184,2186)
+    for($page=0;$page -lt 8;$page++){
+      [void][OCPTest]::SendMessage($settings,0x111,[IntPtr](2000+$page),[IntPtr]::Zero)
+      if ([OCPTest]::GetDlgItem($settings,$controls[$page]) -eq [IntPtr]::Zero){throw "Missing Settings control: $($pages[$page]) $arch"}
+      if ($arch -eq 'x86_64'){Capture-Window $settings "windows-$arch-settings-$($pages[$page])"}
+    }
+    # Exercise the actual appearance action, not just a picture.
+    [void][OCPTest]::SendMessage($settings,0x111,[IntPtr]2001,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($settings,0x111,[IntPtr]2030,[IntPtr]::Zero)
+    $theme=(Get-ItemProperty -Path HKCU:\Software\OpenClipboardPro -Name Theme).Theme
+    if($theme -ne 0){throw "Appearance setting did not persist $arch"}
+    Capture-Window $settings "windows-$arch-settings-light"
+    [void][OCPTest]::SendMessage($settings,0x111,[IntPtr]2031,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($settings,0x111,[IntPtr]2010,[IntPtr]::Zero)
+    Wait-For { [OCPTest]::FindWindow('OCPSettings',[NullString]::Value) -eq [IntPtr]::Zero } "settings close $arch"
     $initial=Count-Items $h
     $token=[Guid]::NewGuid().ToString('N')
     $a="OCP $arch pinned $token — tiếng Việt"
@@ -90,6 +112,7 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $editor 2
     Wait-For { (Editor-Window) -eq [IntPtr]::Zero } "save edited item $arch"
     Copy-Check $h $edited "edited clipboard payload $arch"
+    Capture-Window $h "windows-$arch-history"
     # Validate real clipboard contents after combining two selected rows.
     $list=[OCPTest]::GetDlgItem($h,101)
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
@@ -106,6 +129,12 @@ foreach ($arch in @('i686','x86_64')) {
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]1)
     [void][OCPTest]::SendMessage($list,0x19E,[IntPtr]1,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]115,[IntPtr]::Zero)
+    # The main queue tab displays a real synchronized list instead of opening a popup.
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]602,[IntPtr]::Zero)
+    $inline=[OCPTest]::GetDlgItem($h,617)
+    if($inline -eq [IntPtr]::Zero -or [OCPTest]::SendMessage($inline,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2){throw "Inline queue count mismatch $arch"}
+    Capture-Window $h "windows-$arch-queue"
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]600,[IntPtr]::Zero)
     # FindWindow can see the top-level HWND before WM_CREATE creates its listbox.
     # Complete the open command synchronously, then verify the child HWND and exact contents.
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]119,[IntPtr]::Zero)
@@ -162,7 +191,7 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $h 500
     Wait-For { $p.HasExited } "corrupt history clean exit $arch"
     if ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($historyFile)) -ne [Convert]::ToBase64String($broken)) { throw "Corrupt history overwritten $arch" }
-    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection, queue reorder/remove"
+    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection, queue reorder/remove, 8 settings pages, appearance persistence, inline queue"
   } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
   }
