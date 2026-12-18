@@ -52,7 +52,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach($arch in @('i686','x86_64')){
-            foreach($view in @('empty','history','queue','settings-light')){
+            foreach($view in @('empty','history','queue','settings-light','preview','notes-manager')){
               if(!(Test-Path "dist/windows-$arch-$view.png")){throw "Missing native capture $arch $view"}
             }
           }

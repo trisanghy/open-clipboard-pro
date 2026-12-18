@@ -113,6 +113,19 @@ foreach ($arch in @('i686','x86_64')) {
     Wait-For { (Editor-Window) -eq [IntPtr]::Zero } "save edited item $arch"
     Copy-Check $h $edited "edited clipboard payload $arch"
     Capture-Window $h "windows-$arch-history"
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]603,[IntPtr]::Zero)
+    Wait-For { [OCPTest]::FindWindow('OCPNativePreview',[NullString]::Value) -ne [IntPtr]::Zero } "native preview $arch"
+    $preview=[OCPTest]::FindWindow('OCPNativePreview',[NullString]::Value)
+    $previewText=[System.Text.StringBuilder]::new(2048)
+    [void][OCPTest]::SendMessage([OCPTest]::GetDlgItem($preview,2),0xD,[IntPtr]2048,$previewText)
+    if($previewText.ToString() -ne $edited){throw "Preview payload mismatch $arch"}
+    Capture-Window $preview "windows-$arch-preview"
+    [void][OCPTest]::SendMessage($preview,0x111,[IntPtr]1,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]118,[IntPtr]::Zero)
+    Wait-For { [OCPTest]::FindWindow('OCPNotesManager',[NullString]::Value) -ne [IntPtr]::Zero } "notes manager $arch"
+    $manager=[OCPTest]::FindWindow('OCPNotesManager',[NullString]::Value)
+    Capture-Window $manager "windows-$arch-notes-manager"
+    [void][OCPTest]::SendMessage($manager,0x111,[IntPtr]5,[IntPtr]::Zero)
     # Validate real clipboard contents after combining two selected rows.
     $list=[OCPTest]::GetDlgItem($h,101)
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
@@ -191,7 +204,7 @@ foreach ($arch in @('i686','x86_64')) {
     Cmd $h 500
     Wait-For { $p.HasExited } "corrupt history clean exit $arch"
     if ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes($historyFile)) -ne [Convert]::ToBase64String($broken)) { throw "Corrupt history overwritten $arch" }
-    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection, queue reorder/remove, 8 settings pages, appearance persistence, inline queue"
+    Write-Host "PASS $arch : serialization, capture, pin, edit, note restore, corrupt history protection, queue reorder/remove, 8 settings pages, appearance persistence, inline queue, notes manager, native preview"
   } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
   }

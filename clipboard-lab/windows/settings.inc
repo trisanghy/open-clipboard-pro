@@ -50,6 +50,7 @@ static int settingsPage=0,settingsSC=0;
 static Shortcut draftSC{};
 static wstring settingsNotice;
 static HFONT settingsHead=nullptr;
+static HWND settingsTips=nullptr;
 static const wchar_t* settingsTitle(int i){static const wchar_t* a[]={L"General",L"Appearance",L"Sounds",L"Shortcuts",L"Privacy",L"Data",L"Updates",L"About"};if(i==6)return local(L"Cập nhật",L"Updates");if(i==7)return local(L"Giới thiệu & ứng dụng",L"About & apps");return tr(a[max(0,min(7,i))]);}
 static HWND settingChild(HWND h,const wchar_t* cls,const wstring& value,DWORD flags,int id,int x,int y,int w,int height){
  HWND c=CreateWindowW(cls,value.c_str(),WS_CHILD|WS_VISIBLE|flags,x,y,w,height,h,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);
@@ -66,9 +67,11 @@ static const wchar_t* soundNames[]={L"Minimal",L"Mechanical",L"Digital",L"Water"
 static bool startAtLogin(){HKEY k;if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_QUERY_VALUE,&k)!=ERROR_SUCCESS)return false;bool ok=RegQueryValueExW(k,L"OpenClipboardPro",nullptr,nullptr,nullptr,nullptr)==ERROR_SUCCESS;RegCloseKey(k);return ok;}
 static bool setLogin(bool enable){HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return false;LONG e;if(enable){wchar_t exe[32768]{};DWORD n=GetModuleFileNameW(nullptr,exe,32768);wstring value=L"\""+wstring(exe,n)+L"\" --background";e=n&&n<32768?RegSetValueExW(k,L"OpenClipboardPro",0,REG_SZ,(BYTE*)value.c_str(),(DWORD)((value.size()+1)*sizeof(wchar_t))):ERROR_INVALID_DATA;}else{e=RegDeleteValueW(k,L"OpenClipboardPro");if(e==ERROR_FILE_NOT_FOUND)e=ERROR_SUCCESS;}RegCloseKey(k);return e==ERROR_SUCCESS;}
 static wstring toggled(const wchar_t* s,bool enabled){return wstring(enabled?L"✓  ":L"○  ")+s;}
+static void settingTip(HWND c,const wchar_t* text){if(!settingsTips||!c)return;TOOLINFOW ti{};ti.cbSize=sizeof(ti);ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;ti.hwnd=GetParent(c);ti.uId=(UINT_PTR)c;ti.lpszText=(LPWSTR)text;SendMessageW(settingsTips,TTM_ADDTOOLW,0,(LPARAM)&ti);}
 static void buildSettings(HWND h){
+ if(settingsTips){DestroyWindow(settingsTips);settingsTips=nullptr;}
  for(HWND c=GetWindow(h,GW_CHILD);c;){HWND next=GetWindow(c,GW_HWNDNEXT);DestroyWindow(c);c=next;}
- RECT r{};GetClientRect(h,&r);int width=r.right,height=r.bottom, x=224, w=max(360,width-x-20);
+ RECT r{};GetClientRect(h,&r);int width=r.right,height=r.bottom, x=224, w=max(360,width-x-20);settingsTips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,h,nullptr,GetModuleHandleW(nullptr),nullptr);
  for(int i=0;i<8;i++)sb(h,S_NAV+i,settingsTitle(i),12,69+i*45,194,40);
  sb(h,S_DONE,tr(L"Done"),width-111,14,91,33);
  sl(h,settingsTitle(settingsPage),x,70,w,32,true);
@@ -87,14 +90,14 @@ static void buildSettings(HWND h){
   row(S_TRAY,toggled(local(L"Hiện icon khay hệ thống",L"Show tray icon"),showTrayIcon),451);
   label(local(L"Ứng dụng vẫn chạy nền khi ẩn cửa sổ.",L"The app stays running when its window is hidden."),490,36);
  }else if(settingsPage==1){
-  label(local(L"Chế độ hiển thị",L"Display mode"),106);int modes[]={0,1,3,2};for(int j=0;j<4;j++){int k=modes[j];sb(h,S_MODE+k,paletteNames[k],x+j*w/4,130,w/4-5,53);}
-  label(local(L"Màu nhấn",L"Accent color"),191);for(int j=0;j<7;j++)sb(h,S_ACCENT+j,L"",x+j*39,217,34,30);sb(h,S_ACCENT_CUSTOM,L"+",x+7*39,217,34,30);
-  label(local(L"Màu ứng dụng",L"Application color"),252);for(int j=0;j<16;j++){int cell=w/8;sb(h,S_PALETTE+j+4,paletteNames[j+4],x+(j%8)*cell,277+(j/8)*37,cell-4,33);}sb(h,S_APP_CUSTOM,local(L"Màu tùy chọn…",L"Custom color…"),x,355,w/2-5);sb(h,S_RESET,local(L"Đặt lại",L"Reset"),x+w/2+4,355,w/2-4);
-  pair(S_WALL,local(L"Chọn hình nền…",L"Choose wallpaper…"),S_WALL_REMOVE,local(L"Xóa hình nền",L"Remove wallpaper"),395);
-  adjust(S_WALL_MINUS,S_WALL_PLUS,local(L"Độ hiện hình nền: ",L"Wallpaper visibility: ")+to_wstring(wallpaperOpacity)+L"%",434);
-  adjust(S_FONT_MINUS,S_FONT_PLUS,local(L"Cỡ chữ: ",L"Text size: ")+to_wstring(textSize),469);
-  adjust(S_ROW_MINUS,S_ROW_PLUS,local(L"Chiều cao mục: ",L"Row height: ")+to_wstring(rowHeight),504);
-  adjust(S_OP_MINUS,S_OP_PLUS,local(L"Độ trong suốt: ",L"Window opacity: ")+to_wstring(windowOpacity)+L"%",539);
+  label(local(L"Chế độ hiển thị",L"Display mode"),106);int modes[]={0,1,3,2};for(int j=0;j<4;j++){int k=modes[j];sb(h,S_MODE+k,k==0?local(L"Sáng",L"Light"):k==1?local(L"Tối",L"Dark"):k==3?local(L"Hệ thống",L"System"):L"AMOLED",x+j*w/4,130,w/4-5,53);}
+  label(local(L"Màu nhấn",L"Accent color"),191);for(int j=0;j<7;j++){auto sw=sb(h,S_ACCENT+j,accentLabels[j],x+j*39,217,34,30);settingTip(sw,accentLabels[j]);}sb(h,S_ACCENT_CUSTOM,L"+",x+7*39,217,34,30);
+  label(local(L"Màu ứng dụng",L"Application color"),252);for(int j=0;j<16;j++){int cell=w/16;auto sw=sb(h,S_PALETTE+j+4,paletteNames[j+4],x+j*cell,277,cell-4,31);settingTip(sw,paletteNames[j+4]);}sb(h,S_APP_CUSTOM,local(L"Màu tùy chọn…",L"Custom color…"),x,316,w/2-5);sb(h,S_RESET,local(L"Đặt lại",L"Reset"),x+w/2+4,316,w/2-4);
+  pair(S_WALL,local(L"Chọn hình nền…",L"Choose wallpaper…"),S_WALL_REMOVE,local(L"Xóa hình nền",L"Remove wallpaper"),358);
+  adjust(S_WALL_MINUS,S_WALL_PLUS,local(L"Độ hiện hình nền: ",L"Wallpaper visibility: ")+to_wstring(wallpaperOpacity)+L"%",401);
+  adjust(S_FONT_MINUS,S_FONT_PLUS,local(L"Cỡ chữ: ",L"Text size: ")+to_wstring(textSize),438);
+  adjust(S_ROW_MINUS,S_ROW_PLUS,local(L"Chiều cao mục: ",L"Row height: ")+to_wstring(rowHeight),475);
+  adjust(S_OP_MINUS,S_OP_PLUS,local(L"Độ trong suốt: ",L"Window opacity: ")+to_wstring(windowOpacity)+L"%",512);
  }else if(settingsPage==2){
   row(S_SOUND,toggled(tr(L"Enable sounds"),soundEnabled),108);
   label(tr(L"Sound theme"),145);row(S_SOUND_THEME,soundNames[soundTheme],170);adjust(S_VOL_MINUS,S_VOL_PLUS,wstring(tr(L"Sound volume"))+L": "+to_wstring(soundVolume)+L"%",211);
@@ -147,7 +150,7 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
  case WM_CTLCOLOREDIT:{SetTextColor((HDC)w,inkColor());SetBkColor((HDC)w,panelColor());return (LRESULT)panelBrush;}
  case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;int id=d->CtlID;RECT rect=d->rcItem;bool nav=id>=S_NAV&&id<S_NAV+8,active=nav&&id==S_NAV+settingsPage;COLORREF bg=nav?blendColor(baseColor(),panelColor(),.38):baseColor();COLORREF face=active?selectedColor():panelColor();COLORREF fg=active?accent():inkColor();
   if(id>=S_MODE&&id<S_MODE+4){int n=id-S_MODE;face=rgbhex(palettes[n].surface);fg=palettes[n].light?RGB(25,30,40):RGB(240,242,245);active=theme==n;}
-  if(id>=S_PALETTE+4&&id<S_PALETTE+20){int n=id-S_PALETTE;face=rgbhex(palettes[n].surface);fg=palettes[n].light?RGB(25,30,40):RGB(240,242,245);active=theme==n;}
+  if(id>=S_PALETTE+4&&id<S_PALETTE+20){int n=id-S_PALETTE;solid(d->hDC,rect,bg);RECT sw=rect;InflateRect(&sw,-3,-4);rounded(d->hDC,sw,rgbhex(palettes[n].accent),25);if(theme==n)textAt(d->hDC,rect,L"✓",uiFont,RGB(25,25,30),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);return TRUE;}
   if(id>=S_ACCENT&&id<S_ACCENT+7){int i=id-S_ACCENT;COLORREF color=i?accentOptions[i]:rgbhex(palettes[paletteIndex()].accent);solid(d->hDC,rect,bg);RECT q=rect;InflateRect(&q,-5,-3);rounded(d->hDC,q,color,24);if((i&&customAccent==color)||(!i&&customAccent==0xFFFFFFFF))textAt(d->hDC,rect,L"✓",uiFont,RGB(25,25,30),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);return TRUE;}
   if(id==S_DONE){face=selectedColor();fg=accent();}
   solid(d->hDC,rect,bg);RECT q=rect;InflateRect(&q,-1,-1);if(!nav||active||hoveredButton==d->hwndItem)rounded(d->hDC,q,(hoveredButton==d->hwndItem||(d->itemState&ODS_SELECTED))?blendColor(face,accent(),.12):face,9);
@@ -193,7 +196,7 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
   else if(id>=2300&&id<2300+(int)(sizeof(ocpDiscoverApps)/sizeof(ocpDiscoverApps[0]))){wstring url=wstring(L"https://github.com/trisanghy/")+ocpDiscoverApps[id-2300].repo;ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
   else return 0;settingsPersist(h);return 0;}
  case WM_CLOSE:DestroyWindow(h);return 0;
- case WM_DESTROY:settingsWindow=nullptr;settingsNotice.clear();return 0;
+ case WM_DESTROY:if(settingsTips){DestroyWindow(settingsTips);settingsTips=nullptr;}settingsWindow=nullptr;settingsNotice.clear();return 0;
  }return DefWindowProcW(h,m,w,l);
 }
 static void openSettings(){
@@ -203,3 +206,42 @@ static void openSettings(){
  settingsPage=0;settingsWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Settings"),WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,x,y,width,height,window,nullptr,wc.hInstance,nullptr);if(settingsWindow){ShowWindow(settingsWindow,SW_SHOW);SetForegroundWindow(settingsWindow);}
 }
 static void footerMenu(){RECT r{};GetWindowRect(GetDlgItem(window,UI_MORE),&r);HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,UI_MENU,tr(L"Settings"));AppendMenuW(m,MF_STRING,UI_RENAME,local(L"Đổi tên gợi nhớ",L"Rename clipping"));AppendMenuW(m,MF_STRING,BULK_DELETE,local(L"Chọn nhiều mục để xóa…",L"Select multiple to delete…"));AppendMenuW(m,MF_STRING,CLEAR,local(L"Xóa lịch sử không ghim/yêu thích",L"Clear unpinned, non-favorite history"));AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING,QUIT,tr(L"Quit"));UINT n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_BOTTOMALIGN|TPM_RIGHTALIGN,r.right,r.top,0,window,nullptr);DestroyMenu(m);if(n)SendMessageW(window,WM_COMMAND,n,0);}
+// Dedicated preview and notes list, sharing the same Windows palette rather than tray menus.
+static HWND nativePreview=nullptr,notesManager=nullptr;
+static Clip previewSnapshot;
+static HWND themedChild(HWND h,const wchar_t* cls,const wstring& t,DWORD style,int id,int x,int y,int w,int ht){return settingChild(h,cls,t,style,id,x,y,w,ht);}
+static LRESULT themedWindowColors(HWND h,UINT m,WPARAM w,LPARAM l){
+ if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX){SetTextColor((HDC)w,inkColor());SetBkColor((HDC)w,m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLOREDIT?panelColor():baseColor());return (LRESULT)(m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLOREDIT?panelBrush:baseBrush);}return DefWindowProcW(h,m,w,l);
+}
+static void utilityHeader(HWND h,HDC dc,RECT r,const wchar_t* title,int icon){solid(dc,r,baseColor());glyph(dc,25,26,icon,accent());textAt(dc,{45,6,r.right-83,46},title,titleFont,inkColor());solid(dc,{12,49,r.right-12,50},panelColor());}
+static LRESULT CALLBACK nativePreviewProc(HWND h,UINT m,WPARAM w,LPARAM l){
+ switch(m){
+ case WM_CREATE:applyBorderless(h);sb(h,1,tr(L"Close"),0,0,70,30);if(!imagePart(previewSnapshot)){auto body=label(previewSnapshot);if(body.size()>100000)body.resize(100000);if(kindOf(previewSnapshot)==4){auto files=clipText(previewSnapshot);if(!files.empty())body=files;}themedChild(h,L"EDIT",body,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL|WS_TABSTOP,2,14,64,400,300);}return 0;
+ case WM_NCCALCSIZE:case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;
+ case WM_NCHITTEST:return borderHit(h,l,50);
+ case WM_SIZE:{int a=LOWORD(l),b=HIWORD(l);MoveWindow(GetDlgItem(h,1),a-82,10,70,30,TRUE);if(auto e=GetDlgItem(h,2))MoveWindow(e,14,64,a-28,max(60,b-106),TRUE);InvalidateRect(h,nullptr,FALSE);return 0;}
+ case WM_ERASEBKGND:return 1;
+ case WM_PAINT:{PAINTSTRUCT ps;auto dc=BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);utilityHeader(h,dc,r,tr(L"Preview"),3);if(auto p=imagePart(previewSnapshot)){RECT frame{14,63,r.right-14,r.bottom-42};rounded(dc,frame,panelColor(),12);InflateRect(&frame,-8,-8);drawImage(dc,frame,*p);}textAt(dc,{14,r.bottom-36,r.right-14,r.bottom-9},previewSnapshot.source+L"  "+clipTime(previewSnapshot),smallFont,muted());EndPaint(h,&ps);return 0;}
+ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;buttonFace(d,tr(L"Close"),0,false,true,baseColor(),accent(),selectedColor());return TRUE;}
+ case WM_COMMAND:if(LOWORD(w)==1){DestroyWindow(h);return 0;}break;
+ case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={360,280};return 0;
+ case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:nativePreview=nullptr;previewSnapshot=Clip{};return 0;
+ }return themedWindowColors(h,m,w,l);
+}
+static void openNativePreview(){int i=selected();if(i<0||queueTab)return;if(nativePreview)DestroyWindow(nativePreview);previewSnapshot=history[i];WNDCLASSW c{};c.lpfnWndProc=nativePreviewProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPNativePreview";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&c);nativePreview=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Preview"),WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,530,460,window,nullptr,c.hInstance,nullptr);if(nativePreview)ShowWindow(nativePreview,SW_SHOW);}
+static void refreshNotesManager(HWND h){HWND list=GetDlgItem(h,1);SendMessageW(list,LB_RESETCONTENT,0,0);for(auto& n:notes){wstring t=n.title.empty()?clipText(n.content):n.title;if(t.empty())t=tr(L"New note");for(auto& c:t)if(c==L'\r'||c==L'\n'||c==L'\t')c=L' ';if(t.size()>180)t.resize(180);t=(n.visible?L"●  ":L"○  ")+t;auto row=SendMessageW(list,LB_ADDSTRING,0,(LPARAM)t.c_str());if(row!=LB_ERR&&row!=LB_ERRSPACE)SendMessageW(list,LB_SETITEMDATA,row,n.id);}if(!notes.empty())SendMessageW(list,LB_SETCURSEL,0,0);}
+static LRESULT CALLBACK notesManagerProc(HWND h,UINT m,WPARAM w,LPARAM l){
+ switch(m){
+ case WM_CREATE:applyBorderless(h);themedChild(h,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,1,13,58,400,250);sb(h,2,tr(L"New note"),13,315,100);sb(h,3,local(L"Mở ghi chú",L"Open note"),117,315,105);sb(h,4,tr(L"Delete"),226,315,80);sb(h,5,tr(L"Close"),310,315,80);refreshNotesManager(h);SetTimer(h,1,1200,nullptr);return 0;
+ case WM_NCCALCSIZE:case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;
+ case WM_NCHITTEST:return borderHit(h,l,50);
+ case WM_SIZE:{int a=LOWORD(l),b=HIWORD(l);MoveWindow(GetDlgItem(h,1),13,58,a-26,max(60,b-111),TRUE);for(int i=0;i<4;i++)MoveWindow(GetDlgItem(h,i+2),13+i*(a-26)/4,b-44,(a-26)/4-4,31,TRUE);return 0;}
+ case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={390,275};return 0;
+ case WM_ERASEBKGND:return 1;case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);utilityHeader(h,dc,r,tr(L"Notes"),13);EndPaint(h,&ps);return 0;}
+ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;buttonFace(d,input(d->hwndItem),0,false,d->CtlID==2,baseColor(),d->CtlID==2?accent():inkColor(),selectedColor());return TRUE;}
+ case WM_TIMER:if(GetForegroundWindow()==h&&SendDlgItemMessageW(h,1,LB_GETCOUNT,0,0)!=(LRESULT)notes.size())refreshNotesManager(h);return 0;
+ case WM_COMMAND:{int id=LOWORD(w);if(id==5){DestroyWindow(h);return 0;}if(id==2){createNote(nullptr);refreshNotesManager(h);return 0;}if(id==3||id==4||(id==1&&HIWORD(w)==LBN_DBLCLK)){auto row=SendDlgItemMessageW(h,1,LB_GETCURSEL,0,0);if(row<0)return 0;uint32_t noteId=(uint32_t)SendDlgItemMessageW(h,1,LB_GETITEMDATA,row,0);auto n=noteById(noteId);if(!n)return 0;if(id==4){if(!notesReadable||MessageBoxW(h,tr(L"Delete this note?"),L"Open Clipboard Pro",MB_YESNO|MB_ICONQUESTION)!=IDYES)return 0;auto found=noteWindows.find(noteId);if(found!=noteWindows.end())SendMessageW(found->second,WM_CLOSE,0,0);auto it=find_if(notes.begin(),notes.end(),[&](const Note& item){return item.id==noteId;});if(it!=notes.end()){Note backup=*it;auto index=it-notes.begin();notes.erase(it);if(!saveNotes())notes.insert(notes.begin()+index,move(backup));}refreshNotesManager(h);}else showNote(noteId);return 0;}break;}
+ case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:KillTimer(h,1);notesManager=nullptr;return 0;
+ }return themedWindowColors(h,m,w,l);
+}
+static void openNotesManager(){if(notesManager){refreshNotesManager(notesManager);SetForegroundWindow(notesManager);return;}WNDCLASSW c{};c.lpfnWndProc=notesManagerProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPNotesManager";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&c);notesManager=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Notes"),WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,490,420,window,nullptr,c.hInstance,nullptr);if(notesManager)ShowWindow(notesManager,SW_SHOW);}
