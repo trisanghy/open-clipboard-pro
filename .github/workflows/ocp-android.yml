@@ -1,0 +1,73 @@
+name: OCP Android APK
+on:
+  push:
+    branches: [android]
+    paths:
+      - 'android/**'
+      - '.github/workflows/ocp-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ocp-android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    if: github.ref == 'refs/heads/android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare pinned Funput source and OCP overlays
+        run: bash android/prepare.sh
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK and Rust targets
+        working-directory: android/.work/funput
+        run: |
+          set -eu
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-37.2" "ndk;29.0.14206865"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Unit tests and debug APK
+        working-directory: android/.work/funput/platforms/android
+        run: |
+          chmod +x gradlew
+          ./gradlew :ime:testDebugUnitTest :keyboard-ui:testDebugUnitTest :app:assembleDebug --console=plain \
+            "-Pfunput.versionName=0.2.0" "-Pfunput.versionCode=$((200 + GITHUB_RUN_NUMBER))"
+      - name: Verify APK and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cp android/.work/funput/platforms/android/app/build/outputs/apk/debug/app-debug.apk artifacts/OCP-Android-0.2.0.apk
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("artifacts/OCP-Android-0.2.0.apk") as apk:
+              names = set(apk.namelist())
+              assert "AndroidManifest.xml" in names
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
+                  assert f"lib/{abi}/libfunput_jni.so" in names, abi
+          PY
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose artifacts/OCP-Android-0.2.0.apk
+          (cd artifacts && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OCP-Android-0.2.0-${{ github.run_number }}
+          path: artifacts/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test-reports-${{ github.run_number }}
+          path: android/.work/funput/platforms/android/**/build/test-results/
+          if-no-files-found: warn

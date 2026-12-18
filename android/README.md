@@ -1,0 +1,9 @@
+# Open Clipboard Pro Keyboard v0.2.0 — experimental
+Build source: Funput MIT at the exact commit in funput-revision.txt. The preparation script fetches that commit, applies tracked OCP patches and includes the original license in APK assets. No copy of all upstream binaries or credentials is committed. Namespace remains upstream for compatibility, but the package ID is io.github.trisanghy.ocp.
+ 
+Implemented source overlay: existing Funput Telex/VNI keyboard, existing local text clipboard capture/paste/pin/delete, OCP manager accessed via OCP button in clipboard panel, accent-insensitive and one-edit/transposition search, favorites, titles, editing, multi-select/delete and copy joined text. The manager shares the existing history, excludes Android backups, and blocks screenshots. v0.2.0 is local-only; app Internet permission removed (merged manifest still needs audit). Upstream news/network features may not function. No keystroke sync, no LAN sync, no image/file/rich capture or multi-device yet. Existing upstream capture preferences govern history; sensitive handling is best effort, not a guarantee. Data is private app storage, not yet encrypted at rest.
+ 
+## Build
+Run `bash android/prepare.sh`, then `cd android/.work/funput/platforms/android && ./gradlew :ime:testDebugUnitTest :keyboard-ui:testDebugUnitTest :app:assembleDebug` with upstream JDK 21, SDK 37.2, NDK 29.0.14206865 and Rust targets installed.
+ 
+CI: .github/workflows/ocp-android.yml. Debug APK, checksum, tests and ABI verification. CI debug key may change between runners, requiring uninstall for updates (backup not implemented); do not treat this as Stable. No release signing or publishing. Verify the exact workflow run, package manifest, and actual device before claiming success. No modification to main or desktop builds.
