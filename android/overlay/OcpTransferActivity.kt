@@ -35,12 +35,28 @@ class OcpTransferActivity : Activity() {
     private lateinit var ip: EditText
     private lateinit var status: TextView
     private lateinit var list: ListView
+    private lateinit var autoButton: Button
     private var files=emptyList<File>()
     @Volatile private var client: OcpLanClient?=null
     private var pinWait: CompletableFuture<String?>?=null
     private var pinDialog: AlertDialog?=null
     private var started=false
     private var pendingAction: (() -> Unit)?=null
+    private val prefs by lazy { getSharedPreferences("ocp_transfer", MODE_PRIVATE) }
+    private var autoSync=false
+    private var lastAutoText:String?=null
+    private val clipboardListener=ClipboardManager.OnPrimaryClipChangedListener {
+        if(!started||!autoSync)return@OnPrimaryClipChangedListener
+        val cm=getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val clip=runCatching{cm.primaryClip}.getOrNull() ?: return@OnPrimaryClipChangedListener
+        if(clip.itemCount!=1||clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE")==true)return@OnPrimaryClipChangedListener
+        val text=clip.getItemAt(0).text?.toString() ?: return@OnPrimaryClipChangedListener
+        if(text.isEmpty()||text.length>100_000||text==lastAutoText)return@OnPrimaryClipChangedListener
+        lastAutoText=text
+        val c=client ?: return@OnPrimaryClipChangedListener
+        val ok=runCatching{c.offer(OcpWire.encodeText(text))}.getOrDefault(false)
+        notice(if(ok)"Đã xếp hàng đồng bộ clipboard" else "Clipboard mới chưa được gửi (chưa kết nối/hàng đợi đầy)")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,6 +74,9 @@ class OcpTransferActivity : Activity() {
         root.addView(ip)
         status=TextView(this).apply{text="Chưa kết nối"};root.addView(status)
         root.addView(bar(btn("Ghép đôi"){permitted{pair()}},btn("Kết nối lại"){permitted{reconnect()}}))
+        autoSync=prefs.getBoolean("auto_sync",false)
+        autoButton=btn(autoLabel()){autoSync=!autoSync;prefs.edit().putBoolean("auto_sync",autoSync).apply();autoButton.text=autoLabel()}
+        root.addView(autoButton)
         root.addView(bar(btn("Dừng"){stopLink("Đã dừng · xóa hàng đợi")},btn("Quên máy"){forget()}))
         root.addView(bar(btn("Gửi chữ"){chooseText()},btn("Nhập tệp/ảnh"){pick()}))
         root.addView(btn("Nhập clipboard hiện tại"){importClipboard()})
@@ -66,10 +85,11 @@ class OcpTransferActivity : Activity() {
         list.setOnItemClickListener{_,_,position,_->files.getOrNull(position)?.let(::fileActions)}
         setContentView(root)
     }
-    override fun onStart(){super.onStart();started=true;refresh()}
-    override fun onStop(){started=false;pendingAction=null;stopLink("Đã dừng");super.onStop()}
+    override fun onStart(){super.onStart();started=true;(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipboardListener);refresh()}
+    override fun onStop(){(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipboardListener);started=false;pendingAction=null;stopLink("Đã dừng");super.onStop()}
     override fun onDestroy(){network.shutdownNow();io.shutdownNow();super.onDestroy()}
     private fun notice(text:String){if(started)status.text=text}
+    private fun autoLabel()=if(autoSync)"Tự đồng bộ clipboard: BẬT (chỉ khi màn hình mở)" else "Tự đồng bộ clipboard: TẮT"
     private fun post(c:OcpLanClient,text:String)=runOnUiThread{if(started&&client===c)notice(text)}
     private fun permitted(action:()->Unit){
         val permission="android.permission.ACCESS_LOCAL_NETWORK"
