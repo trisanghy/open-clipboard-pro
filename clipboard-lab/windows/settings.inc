@@ -45,7 +45,7 @@ enum { S_NAV=2000,S_DONE=2010,S_LANG,S_LIMIT,S_PLAIN,S_CLICK,S_START,S_TOP,S_TRA
  S_SOUND=2100,S_SOUND_THEME,S_VOL_MINUS,S_VOL_PLUS,S_CUE=2110,S_SAMPLE=2120,S_SYSTEM_SOUND=2130,
  S_SC_ACTION=2140,S_SC_KEY,S_SC_CTRL,S_SC_ALT,S_SC_SHIFT,S_SC_WIN,S_SC_ENABLE,S_SC_SAVE,S_SC_RECORD,S_SC_RESET,
  S_PRIV_PAUSE=2160,S_EXCLUDED,S_EXCLUDED_SAVE,S_CLEAR,S_BULK,
- S_LAN=2180,S_BACKUP_EXPORT,S_BACKUP_IMPORT,S_DATA_DIR,S_RELEASES,S_LICENSE,S_REPO,S_PHONE_INFO };
+ S_LAN=2180,S_BACKUP_EXPORT,S_BACKUP_IMPORT,S_DATA_DIR,S_RELEASES,S_UPDATE_CHECK,S_AUTO_UPDATE,S_LICENSE,S_REPO,S_PHONE_INFO };
 static int settingsPage=0,settingsSC=0;
 static Shortcut draftSC{};
 static wstring settingsNotice;
@@ -126,8 +126,8 @@ static void buildSettings(HWND h){
   row(S_DATA_DIR,local(L"Mở thư mục dữ liệu",L"Open data folder"),400);
   label(local(L"Quản lý QR qua Internet: hiện chỉ có trên macOS.",L"Internet QR management is currently macOS-only."),446,55);
  }else if(settingsPage==6){
-  label(L"Open Clipboard Pro v" OCP_VERSION,110);label(L"Build " OCP_BUILD,144);row(S_RELEASES,local(L"Xem phiên bản phát hành đã xác minh",L"View verified releases"),190);
-  label(local(L"Tải bản Windows từ trang phát hành. Không tự tải hoặc cài đặt khi chưa có xác nhận.",L"Download Windows builds from the releases page. No automatic download or install without confirmation."),235,76);
+  label(L"Open Clipboard Pro v" OCP_VERSION,100);label(L"Build " OCP_BUILD,134);row(S_RELEASES,local(L"Mở trang Stable đã xác minh",L"Open verified Stable releases"),180);row(S_UPDATE_CHECK,local(L"Kiểm tra bản mới ngay",L"Check for updates now"),222);row(S_AUTO_UPDATE,toggled(local(L"Tự động kiểm tra khi ứng dụng đang chạy nền",L"Automatically check while the app is in the background"),automaticUpdates),264);
+  label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum trước khi thay thế.",L"Install only after confirmation. Downloads use install/windows.ps1 and verify the checksum before replacing the app."),310,84);
  }else{
   label(L"Open Clipboard Pro",108,26);label(L"Trisanghy · MIT · Native Win32 / C++",142);label(L"v" OCP_VERSION L" · build " OCP_BUILD,175);
   pair(S_REPO,L"GitHub",S_LICENSE,local(L"Giấy phép",L"License"),215);
@@ -192,6 +192,8 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
   else if(id==S_LAN){openLAN();return 0;}
   else if(id==S_BACKUP_EXPORT||id==S_BACKUP_IMPORT){backupDialog(id==S_BACKUP_EXPORT);return 0;}
   else if(id==S_DATA_DIR){auto dir=path.substr(0,path.find_last_of(L"\\"));ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
+  else if(id==S_UPDATE_CHECK){settingsNotice=local(L"Đang kiểm tra bản Stable…",L"Checking for Stable updates…");requestUpdateCheck(false);buildSettings(h);return 0;}
+  else if(id==S_AUTO_UPDATE){automaticUpdates=!automaticUpdates;settingsPersist(h);return 0;}
   else if(id==S_RELEASES||id==S_REPO||id==S_LICENSE){ShellExecuteW(h,L"open",id==S_RELEASES?L"https://github.com/trisanghy/open-clipboard-pro/releases":id==S_REPO?L"https://github.com/trisanghy/open-clipboard-pro":L"https://github.com/trisanghy/open-clipboard-pro/blob/main/LICENSE",nullptr,nullptr,SW_SHOWNORMAL);return 0;}
   else if(id>=2300&&id<2300+(int)(sizeof(ocpDiscoverApps)/sizeof(ocpDiscoverApps[0]))){wstring url=wstring(L"https://github.com/trisanghy/")+ocpDiscoverApps[id-2300].repo;ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
   else return 0;settingsPersist(h);return 0;}
