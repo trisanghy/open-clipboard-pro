@@ -7,10 +7,15 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.WindowManager
 import android.widget.*
 import androidx.core.content.FileProvider
@@ -23,6 +28,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -35,7 +41,7 @@ class OcpTransferActivity : Activity() {
     private lateinit var ip: EditText
     private lateinit var status: TextView
     private lateinit var list: ListView
-    private lateinit var autoButton: Button
+    private lateinit var autoButton: TextView
     private var files=emptyList<File>()
     @Volatile private var client: OcpLanClient?=null
     private var pinWait: CompletableFuture<String?>?=null
@@ -64,15 +70,29 @@ class OcpTransferActivity : Activity() {
         trust=OcpTrust(this);media=OcpMediaStore(this)
         val root=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
-            val p=(12*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)
+            setBackgroundColor(Color.parseColor("#15171E"))
+            val p=dp(16);setPadding(p,p,p,p)
         }
-        fun btn(label:String,click:()->Unit)=Button(this).apply{text=label;setOnClickListener{click()}}
-        fun bar(vararg buttons:Button)=LinearLayout(this).apply { buttons.forEach{addView(it,LinearLayout.LayoutParams(0,-2,1f))} }
-        root.addView(TextView(this).apply{text="LAN và tệp";textSize=22f})
-        root.addView(TextView(this).apply{text="Cho phép ghép đôi trên OCP máy tính, nhập IP và PIN, rồi xác nhận ở máy tính. Kết nối khi màn hình này đang mở."})
-        ip=EditText(this).apply{hint="192.168.x.x";isSingleLine=true;inputType=InputType.TYPE_CLASS_PHONE}
-        root.addView(ip)
-        status=TextView(this).apply{text="Chưa kết nối"};root.addView(status)
+        fun btn(label:String,click:()->Unit)=TextView(this).apply{
+            text=label;setTextColor(Color.parseColor("#F4F4F7"));setTextSize(TypedValue.COMPLEX_UNIT_SP,13f)
+            typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER;minHeight=dp(42);setPadding(dp(10),dp(8),dp(10),dp(8))
+            background=rounded("#242833",12);setOnClickListener{click()}
+        }
+        fun bar(vararg buttons:TextView)=LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL;setPadding(0,dp(4),0,dp(4))
+            buttons.forEachIndexed{index,view->val lp=LinearLayout.LayoutParams(0,-2,1f);if(index>0)lp.marginStart=dp(8);addView(view,lp)}
+        }
+        val header=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        val icon=ImageView(this).apply{setImageDrawable(applicationInfo.loadIcon(packageManager));setPadding(dp(7),dp(7),dp(7),dp(7));background=rounded("#242833",14)}
+        header.addView(icon,LinearLayout.LayoutParams(dp(48),dp(48)))
+        val heading=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),0,0,0)}
+        heading.addView(TextView(this).apply{text="LAN và tệp";setTextColor(Color.parseColor("#F4F4F7"));setTextSize(TypedValue.COMPLEX_UNIT_SP,20f);typeface=Typeface.DEFAULT_BOLD})
+        heading.addView(TextView(this).apply{text="Kết nối bảo mật với Open Clipboard Pro";setTextColor(Color.parseColor("#ADB1BF"));setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)})
+        header.addView(heading,LinearLayout.LayoutParams(0,-2,1f));root.addView(header)
+        root.addView(TextView(this).apply{text="Ghép đôi trong mạng nội bộ · không tự gửi lịch sử";setTextColor(Color.parseColor("#ADB1BF"));setTextSize(TypedValue.COMPLEX_UNIT_SP,12f);setPadding(0,dp(14),0,dp(6))})
+        ip=EditText(this).apply{hint="Địa chỉ IP máy tính · 192.168.x.x";setHintTextColor(Color.parseColor("#7F8798"));setTextColor(Color.parseColor("#F4F4F7"));setTextSize(TypedValue.COMPLEX_UNIT_SP,14f);isSingleLine=true;inputType=InputType.TYPE_CLASS_PHONE;background=rounded("#242833",13);setPadding(dp(14),0,dp(14),0)}
+        root.addView(ip,LinearLayout.LayoutParams(-1,dp(48)))
+        status=TextView(this).apply{text="Chưa kết nối";setTextColor(Color.parseColor("#ADB1BF"));setTextSize(TypedValue.COMPLEX_UNIT_SP,12f);setPadding(dp(4),dp(10),dp(4),dp(4))};root.addView(status)
         root.addView(bar(btn("Ghép đôi"){permitted{pair()}},btn("Kết nối lại"){permitted{reconnect()}}))
         autoSync=prefs.getBoolean("auto_sync",false)
         autoButton=btn(autoLabel()){autoSync=!autoSync;prefs.edit().putBoolean("auto_sync",autoSync).apply();autoButton.text=autoLabel()}
@@ -80,8 +100,8 @@ class OcpTransferActivity : Activity() {
         root.addView(bar(btn("Dừng"){stopLink("Đã dừng · xóa hàng đợi")},btn("Quên máy"){forget()}))
         root.addView(bar(btn("Gửi chữ"){chooseText()},btn("Nhập tệp/ảnh"){pick()}))
         root.addView(btn("Nhập clipboard hiện tại"){importClipboard()})
-        root.addView(TextView(this).apply{text="Tệp đã lưu · chạm để xem, copy, chia sẻ, gửi hoặc xóa"})
-        list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(TextView(this).apply{text="Tệp đã lưu · chạm để xem, copy, chia sẻ, gửi hoặc xóa";setTextColor(Color.parseColor("#ADB1BF"));setTextSize(TypedValue.COMPLEX_UNIT_SP,12f);setPadding(dp(4),dp(10),0,dp(4))})
+        list=ListView(this);list.setBackgroundColor(Color.TRANSPARENT);list.divider=null;list.dividerHeight=0;root.addView(list,LinearLayout.LayoutParams(-1,0,1f))
         list.setOnItemClickListener{_,_,position,_->files.getOrNull(position)?.let(::fileActions)}
         setContentView(root)
     }
@@ -255,7 +275,15 @@ class OcpTransferActivity : Activity() {
             val snapshot=media.list()
             runOnUiThread{
                 if(!started||isDestroyed)return@runOnUiThread
-                files=snapshot;list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,files.map{it.name+" · "+it.length()+" B"})
+                files=snapshot;list.adapter=object:BaseAdapter(){
+                    override fun getCount()=files.size
+                    override fun getItem(position:Int)=files[position]
+                    override fun getItemId(position:Int)=position.toLong()
+                    override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup?):android.view.View=TextView(this@OcpTransferActivity).apply{
+                        val file=files[position];text="▧  ${file.name}\n    ${file.length()} B"
+                        setTextColor(Color.parseColor("#F4F4F7"));setTextSize(TypedValue.COMPLEX_UNIT_SP,13f);setPadding(dp(14),dp(12),dp(14),dp(12));background=rounded("#242833",13)
+                    }
+                }
             }
         }
     }
@@ -321,4 +349,6 @@ class OcpTransferActivity : Activity() {
                 }
             }.show()
     }
+    private fun dp(value:Int):Int=(value*resources.displayMetrics.density).roundToInt()
+    private fun rounded(color:String,radius:Int)=GradientDrawable().apply{setColor(Color.parseColor(color));cornerRadius=dp(radius).toFloat()}
 }
