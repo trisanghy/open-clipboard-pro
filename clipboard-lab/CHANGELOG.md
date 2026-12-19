@@ -1,3 +1,7 @@
+# macOS/Windows 0.2.81 — restore iOS upload speed
+- Increase iOS Safari upload frames from 256 KiB to 4 MiB while retaining retries, timeout protection, and server offset confirmation.
+- Keep Android/desktop at 8 MiB and remove the version mismatch from the app metadata.
+
 # macOS/Windows 0.2.78 — Windows updater build fix
 - Add the missing WinHTTP header required by the native Windows updater worker.
 
