@@ -1,1 +1,1 @@
-{"architecture": "arm64", "version": "0.2.78", "sha256": "ac06483ceb0ff1d9a9c7be48ca7e01114dddfa95ef3d9543303158fbb0249ee3", "source_sha": "6356465f0c7824106d3a76a20ca622a8426f7b25", "build": 213, "run_id": 50499102450, "run_attempt": 1}
+{"architecture": "arm64", "version": "0.2.79", "sha256": "df36ccffa2119f570b03cad65af5b092f24e843c2dff943daac5f987e9377fc0", "source_sha": "e86fef1d99b8484f07eb46a9462fbaa8af88b53c", "build": 215, "run_id": 50500012073, "run_attempt": 1}
