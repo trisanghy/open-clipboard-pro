@@ -1,4 +1,4 @@
-# Windows native v0.2.7 candidate
+# Windows native v0.2.73 preview
 
 ## 🌐 Languages / Ngôn ngữ
 
@@ -14,6 +14,12 @@ Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công c�
 /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p"'
 ```
 
+**Windows preview downloads (tested by GitHub Actions)**
+
+- [x64 portable EXE](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/windows-preview-builds/windows/OpenClipboardPro-x86_64-portable.exe)
+- [x64 installer EXE](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/windows-preview-builds/windows/OpenClipboardPro-x86_64-setup.exe)
+- [SHA256SUMS.txt](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/windows-preview-builds/windows/SHA256SUMS.txt)
+
 **Windows — CMD / PowerShell**
 
 ```bat
@@ -23,4 +29,4 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
 
 
-See [Vietnamese README](../../README.md) / [English README](../../README.en.md), [LAN setup](../../docs/LAN-PAIRING.md) and [feature parity](../../docs/PARITY.md). Native x86/x64 Win32; Windows 7 SP1 is an unverified API target. Vietnamese default, 50 sound themes / 250 cues, multi-selection (Ctrl+A, Ctrl+D, Shift/Ctrl-click), batch paste up to 1,000 items and 1 GiB input on x64 (64 MiB on x86), native file groups, encrypted LAN sync. Automatic threshold defaults to 5 MiB, freely editable; 0 removes the configured threshold, actual packet capacity is RAM/peer bounded. Update both peers. DPAPI history and notes, backups, 23 configurable shortcuts. Native interaction and current build verification pending.
+See [Vietnamese README](../../README.md) / [English README](../../README.en.md), [LAN setup](../../docs/LAN-PAIRING.md) and [feature parity](../../docs/PARITY.md). Native x86/x64 Win32; Windows 7 SP1 is an unverified API target. Vietnamese default, 50 sound themes / 250 cues, multi-selection (Ctrl+A, Ctrl+D, Shift/Ctrl-click), batch paste up to 1,000 items and 1 GiB input on x64 (64 MiB on x86), native file groups, encrypted LAN sync. Automatic threshold defaults to 5 MiB, freely editable; 0 removes the configured threshold, actual packet capacity is RAM/peer bounded. DPAPI history and notes, backups, 23 configurable shortcuts. GitHub Actions builds and smoke-tests both architectures; the x64 preview additionally publishes a single-file portable EXE and a per-user NSIS installer EXE. The verified preview files are available on the [windows-preview-builds branch](https://github.com/trisanghy/open-clipboard-pro/tree/windows-preview-builds/windows).
