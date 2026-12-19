@@ -1,5 +1,25 @@
 name: Open Clipboard Pro - Windows portable preview
 on:
+  # Build Windows previews directly whenever the native Windows source or
+  # this workflow changes. The workflow_call form remains for a verified
+  # macOS-triggered build.
+  push:
+    branches: [main]
+    paths:
+      - 'clipboard-lab/windows/**'
+      - 'clipboard-lab/lan/**'
+      - 'tools/ci/windows-smoke.ps1'
+      - '.github/workflows/clipboard-windows.yml'
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Optional exact source SHA (defaults to the dispatched commit)
+        required: false
+        type: string
+      mac_build:
+        description: Optional verified macOS build number
+        required: false
+        type: string
   workflow_call:
     inputs:
       source_sha:
@@ -11,8 +31,8 @@ on:
         required: true
         type: string
 env:
-  OCP_SOURCE_SHA: ${{ inputs.source_sha }}
-  OCP_MAC_BUILD: ${{ inputs.mac_build }}
+  OCP_SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+  OCP_MAC_BUILD: ${{ inputs.mac_build || github.run_number }}
 permissions:
   contents: read
 concurrency:
@@ -26,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ env.OCP_SOURCE_SHA }}
       - run: sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 && sudo apt-get install -y --no-install-recommends g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix nsis
       - name: Cross-compile Win32 x86 and x64
         shell: bash
