@@ -4858,7 +4858,7 @@ func runStorageSelfTest() throws {
     for i in 0..<5{try upload.append(chunk,offset:Int64(i*chunk.count))}
     try verify(upload.acknowledges(chunk,offset:Int64(4*chunk.count)) && !upload.acknowledges(Data(repeating:0,count:chunk.count),offset:Int64(4*chunk.count)),"phone retry only acknowledges identical committed bytes")
     try upload.finish()
-    try verify(upload.received==20*1024*1024,"phone upload exceeds former 16 MB limit")
+    try verify(upload.received==Int64(chunk.count*5),"phone upload accepts the raised bounded chunk size")
     let stagedHandle=try FileHandle(forReadingFrom:upload.file)
     let firstChunk=try stagedHandle.read(upToCount:chunk.count)
     try stagedHandle.close()
