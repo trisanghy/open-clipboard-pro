@@ -89,7 +89,7 @@ class FakeXHR {
  }
  abort(){this.onabort()}
 }
-const fakeFile={name:'ảnh thử.jpeg',size:content.length,slice:(a,b)=>({arrayBuffer:async()=>Uint8Array.from(content.subarray(a,b)).buffer})};
+const fakeFile={name:'ảnh thử.jpeg',size:content.length,slice:(a,b)=>content.subarray(a,b)};
 nodes.files.files=[fakeFile];
 const ctx={console,Blob,TextEncoder,navigator:{userAgent:'Chrome'},XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
 vm.createContext(ctx);vm.runInContext(uploadScript,ctx);

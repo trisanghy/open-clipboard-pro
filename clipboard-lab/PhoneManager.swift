@@ -1400,7 +1400,8 @@ $("dropzone").addEventListener("drop",e=>{
 function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
  const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=120000;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
- xhr.upload.onprogress=e=>onProgress(Math.min(buffer.byteLength,e.loaded));
+ const total=typeof buffer.size==="number"?buffer.size:buffer.byteLength;
+ xhr.upload.onprogress=e=>onProgress(Math.min(total,e.loaded));
  const done=()=>{if(currentXHR===xhr)currentXHR=null};
  xhr.onload=()=>{done();if(xhr.status===200){resolve(Number(xhr.responseText));return}if(xhr.status===403){endSession()}const err=Error(tr("Tải tệp lỗi HTTP ","Upload HTTP error ")+xhr.status);err.http=xhr.status;err.retryable=xhr.status===408||xhr.status===429||xhr.status>=500;reject(err)};
  xhr.onerror=xhr.ontimeout=()=>{done();const err=Error(tr("Kết nối tải lên bị gián đoạn.","Upload connection interrupted."));err.retryable=true;reject(err)};
@@ -1492,7 +1493,9 @@ async function uploadFiles(prepare){
   for(let offset=0;offset<f.size;){
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    const end=Math.min(offset+chunk,f.size);progress(offset);
-   const buffer=await f.slice(offset,end).arrayBuffer();
+   // Send the Blob directly. iOS Safari can stall an ArrayBuffer upload at 0 B
+   // for large Photos/Files items, while Blob requests stream correctly.
+   const buffer=f.slice(offset,end);
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    let next;
    for(let attempt=0;attempt<3;attempt++){
