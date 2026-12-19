@@ -13,8 +13,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.core.content.ContextCompat
@@ -31,6 +37,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
 class OcpClipboardActivity : Activity() {
@@ -44,7 +51,7 @@ class OcpClipboardActivity : Activity() {
     private lateinit var rows: ListView
     private lateinit var search: EditText
     private lateinit var status: TextView
-    private lateinit var selectButton: Button
+    private lateinit var selectButton: TextView
     private var items = emptyList<ClipboardEntry>()
     private var visible = emptyList<ClipboardEntry>()
     private var filter = 0
@@ -75,23 +82,65 @@ class OcpClipboardActivity : Activity() {
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = (12 * resources.displayMetrics.density).toInt()
+            setBackgroundColor(Color.parseColor("#15171E"))
+            val p = dp(16)
             setPadding(p, p, p, p)
         }
-        fun button(label: String, click: () -> Unit) = Button(this).apply {
+        fun button(label: String, click: () -> Unit) = TextView(this).apply {
             text = label
+            setTextColor(Color.parseColor("#F4F4F7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = rounded("#242833", 12)
+            isClickable = true
             setOnClickListener { click() }
         }
-        fun bar(vararg buttons: Button) = LinearLayout(this).apply {
-            buttons.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+        fun bar(vararg buttons: TextView) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+            buttons.forEachIndexed { index, view ->
+                val lp = LinearLayout.LayoutParams(0, -2, 1f)
+                if (index > 0) lp.marginStart = dp(8)
+                addView(view, lp)
+            }
         }
-        root.addView(TextView(this).apply { text = "OCP Clipboard • $VERSION_NAME"; textSize = 22f })
-        root.addView(TextView(this).apply { text = "Lịch sử cục bộ • Bộ gõ Funput (MIT)" })
-        search = EditText(this).apply { hint = "Tìm không dấu / gần đúng"; isSingleLine = true }
-        root.addView(search)
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val appIcon = ImageView(this).apply {
+            setImageDrawable(applicationInfo.loadIcon(packageManager))
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = rounded("#242833", 14)
+            contentDescription = "OCP"
+        }
+        header.addView(appIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        title.addView(TextView(this).apply { text = "Open Clipboard"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); typeface = Typeface.DEFAULT_BOLD })
+        title.addView(TextView(this).apply { text = "OCP Keyboard  •  $VERSION_NAME"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(44)))
+        root.addView(header)
+
+        val intro = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded("#242833", 16); setPadding(dp(16), dp(14), dp(16), dp(14)) }
+        intro.addView(TextView(this).apply { text = "Clipboard manager"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); typeface = Typeface.DEFAULT_BOLD })
+        intro.addView(TextView(this).apply { text = "Lịch sử cục bộ · tìm kiếm nhanh · không tự gửi dữ liệu"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(0, dp(4), 0, 0) })
+        val introLp = LinearLayout.LayoutParams(-1, -2); introLp.topMargin = dp(16); root.addView(intro, introLp)
+
+        search = EditText(this).apply {
+            hint = "Tìm clipboard…"
+            setHintTextColor(Color.parseColor("#7F8798"))
+            setTextColor(Color.parseColor("#F4F4F7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            isSingleLine = true
+            background = rounded("#242833", 13)
+            setPadding(dp(14), 0, dp(14), 0)
+            compoundDrawablePadding = dp(8)
+            setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
+        }
+        val searchLp = LinearLayout.LayoutParams(-1, dp(48)); searchLp.topMargin = dp(12); root.addView(search, searchLp)
         root.addView(bar(button("LAN / Tệp") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
             button("Ghi chú") { addNote() }, button("Hàng đợi") { queueMenu() }))
-        root.addView(button("Cài đặt") { settings() })
         root.addView(bar(button("Tất cả") { filter = 0; render() },
             button("Ghim") { filter = 1; render() }, button("Yêu thích") { filter = 2; render() }))
         selectButton = button("Chọn nhiều") {
@@ -111,9 +160,13 @@ class OcpClipboardActivity : Activity() {
                     selected.clear(); load { it.removeOcp(ids) }
                 }.show()
         }, button("Đóng") { finish() }))
-        status = TextView(this)
+        status = TextView(this).apply { setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(dp(4), dp(8), dp(4), dp(8)) }
         root.addView(status)
         rows = ListView(this)
+        rows.setBackgroundColor(Color.TRANSPARENT)
+        rows.divider = null
+        rows.dividerHeight = 0
+        rows.setPadding(0, dp(4), 0, 0)
         root.addView(rows, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         rows.setOnItemClickListener { _, _, position, _ ->
             val entry = visible.getOrNull(position) ?: return@setOnItemClickListener
@@ -158,6 +211,64 @@ class OcpClipboardActivity : Activity() {
         }
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun rounded(color: String, radius: Int): GradientDrawable =
+        GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(radius).toFloat() }
+
+    private inner class HistoryAdapter : BaseAdapter() {
+        override fun getCount() = visible.size
+        override fun getItem(position: Int) = visible[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val entry = getItem(position)
+            val row = LinearLayout(this@OcpClipboardActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                background = rounded(if (entry.id in selected) "#3B3156" else "#242833", 13)
+            }
+            val mark = TextView(this@OcpClipboardActivity).apply {
+                text = when {
+                    entry.id in selected -> "✓"
+                    entry.isPinned -> "⌖"
+                    entry.isFavorite -> "★"
+                    else -> "•"
+                }
+                setTextColor(Color.parseColor(if (entry.id in selected || entry.isPinned || entry.isFavorite) "#BA9CFF" else "#7F8798"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                gravity = Gravity.CENTER
+            }
+            row.addView(mark, LinearLayout.LayoutParams(dp(30), -1))
+            val body = LinearLayout(this@OcpClipboardActivity).apply { orientation = LinearLayout.VERTICAL }
+            val heading = entry.title.ifEmpty { entry.text.lineSequence().firstOrNull().orEmpty() }.ifBlank { "Clipboard item" }
+            body.addView(TextView(this@OcpClipboardActivity).apply {
+                text = heading.take(100)
+                setTextColor(Color.parseColor("#F4F4F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            body.addView(TextView(this@OcpClipboardActivity).apply {
+                text = entry.text.replace("\n", " ").take(180)
+                setTextColor(Color.parseColor("#ADB1BF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(3), 0, 0)
+            })
+            body.addView(TextView(this@OcpClipboardActivity).apply {
+                text = entry.capturedAt.toString().replace("T", " ").take(16) + " UTC"
+                setTextColor(Color.parseColor("#7F8798"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setPadding(0, dp(4), 0, 0)
+            })
+            row.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+            return row
+        }
+    }
+
     private fun render() {
         if (!::rows.isInitialized) return
         visible = items.filter {
@@ -166,13 +277,7 @@ class OcpClipboardActivity : Activity() {
         }
         selectButton.text = if (selecting) "Thoát chọn" else "Chọn nhiều"
         status.text = "${visible.size}/${items.size} mục • ${selected.size} đã chọn • ${queue.size} chờ"
-        val labels = visible.map {
-            (if (it.id in selected) "☑ " else if (selecting) "☐ " else "") +
-                (if (it.isPinned) "📌 " else "") + (if (it.isFavorite) "★ " else "") +
-                (if (it.title.isNotEmpty()) it.title + "\n" else "") +
-                it.text.take(240) + "\n" + it.capturedAt.toString().replace("T", " ").take(19) + " UTC"
-        }
-        rows.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        rows.adapter = HistoryAdapter()
     }
 
     private fun actions(entry: ClipboardEntry) {
