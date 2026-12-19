@@ -32,7 +32,7 @@ jobs:
           # Publish an explicit x64 portable binary and a per-user NSIS installer.
           # Keep the architecture-named EXEs for the native smoke matrix.
           cp dist/OpenClipboardPro-x86_64.exe dist/OpenClipboardPro-x86_64-portable.exe
-          makensis clipboard-lab/windows/installer-x64.nsi
+          (cd dist && makensis ../clipboard-lab/windows/installer-x64.nsi)
           test -s dist/OpenClipboardPro-x86_64-portable.exe
           test -s dist/OpenClipboardPro-x86_64-setup.exe
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
