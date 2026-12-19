@@ -57,6 +57,13 @@ class OcpClipboardActivity : Activity() {
     private var selecting = false
     private val selected = linkedSetOf<UUID>()
     private val queue = mutableListOf<UUID>()
+    private val installedVersionName by lazy {
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+    }
+    private val installedVersionCode by lazy {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    }
     private val queuePrefs by lazy { getSharedPreferences("ocp_queue", MODE_PRIVATE) }
     private val updatePrefs by lazy { getSharedPreferences("ocp_update", MODE_PRIVATE) }
     private var updateDownloadId = -1L
@@ -117,7 +124,7 @@ class OcpClipboardActivity : Activity() {
         header.addView(appIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
         val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
         title.addView(TextView(this).apply { text = "Open Clipboard"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); typeface = Typeface.DEFAULT_BOLD })
-        title.addView(TextView(this).apply { text = "OCP Keyboard  •  ${BuildConfig.VERSION_NAME}"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
+        title.addView(TextView(this).apply { text = "OCP Keyboard  •  $installedVersionName"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(44)))
         root.addView(header)
@@ -386,7 +393,7 @@ class OcpClipboardActivity : Activity() {
     private fun settings() {
         AlertDialog.Builder(this)
             .setTitle("Cài đặt OCP")
-            .setMessage("Phiên bản ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n\nBản cập nhật Android được tải từ GitHub Releases chính thức của Open Clipboard Pro.")
+            .setMessage("Phiên bản $installedVersionName ($installedVersionCode)\n\nBản cập nhật Android được tải từ GitHub Releases chính thức của Open Clipboard Pro.")
             .setNegativeButton("Đóng", null)
             .setPositiveButton("Kiểm tra bản mới") { _, _ -> checkForUpdate() }
             .show()
@@ -425,7 +432,7 @@ class OcpClipboardActivity : Activity() {
             if (connection.responseCode !in 200..299) return null
             val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             val version = release.optString("tag_name").removePrefix("v").trim()
-            if (version.isBlank() || !isNewerVersion(version, BuildConfig.VERSION_NAME)) return null
+            if (version.isBlank() || !isNewerVersion(version, installedVersionName)) return null
             val assets = release.optJSONArray("assets") ?: return null
             var apkUrl: String? = null
             var apkSha256: String? = null
@@ -528,7 +535,7 @@ class OcpClipboardActivity : Activity() {
             ?: return "APK không đọc được hoặc bị hỏng."
         if (archive.packageName != packageName) return "APK không thuộc Open Clipboard Pro."
         val nextCode = if (android.os.Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
-        if (nextCode <= BuildConfig.VERSION_CODE.toLong()) return "Bản tải về không mới hơn bản đang dùng."
+        if (nextCode <= installedVersionCode) return "Bản tải về không mới hơn bản đang dùng."
         val installed = packageManager.getPackageInfo(packageName, flags)
         if (certificateDigests(installed) != certificateDigests(archive)) {
             return "Chữ ký APK không trùng bản đang cài. Cần phát hành bằng đúng keystore OCP; không thể cài đè an toàn."
