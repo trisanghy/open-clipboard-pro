@@ -79,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ env.OCP_SOURCE_SHA }}
       - uses: actions/download-artifact@v4
         with:
           name: clipboard-windows-build
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ env.OCP_SOURCE_SHA }}
       - uses: actions/download-artifact@v4
         with:
           name: clipboard-windows-tested
