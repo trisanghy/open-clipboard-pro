@@ -1,6 +1,28 @@
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if (Get-Process -Name 'OpenClipboardPro','OpenClipboardPro-x86_64','OpenClipboardPro-i686' -ErrorAction SilentlyContinue) { throw 'Quit Open Clipboard Pro before updating.' }
+function Stop-RunningClipboardPro {
+    $names = @('OpenClipboardPro', 'OpenClipboardPro-x86_64', 'OpenClipboardPro-i686')
+    $running = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+    foreach ($process in $running) {
+        if (-not $process.HasExited) {
+            try { [void]$process.CloseMainWindow() } catch { }
+        }
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        $remaining = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    foreach ($process in $remaining) {
+        try { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    Start-Sleep -Milliseconds 500
+    if (@(Get-Process -Name $names -ErrorAction SilentlyContinue).Count -gt 0) {
+        throw 'Open Clipboard Pro could not be closed for the update.'
+    }
+}
+Stop-RunningClipboardPro
 $repo='trisanghy/open-clipboard-pro'
 try { $r=Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" } catch { throw 'No official stable release available or GitHub unreachable.' }
 if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^v?\d+\.\d+\.\d+$') { throw 'No stable release available.' }
