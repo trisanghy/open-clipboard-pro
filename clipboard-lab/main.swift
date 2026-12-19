@@ -1475,6 +1475,8 @@ final class Store: ObservableObject {
     var timer: Timer?
     var syncTimer: Timer?
     var pendingSave: DispatchWorkItem?
+    private var liveOutbox:[Data] = []
+    private var liveOutboxURL: URL { dir.appendingPathComponent("lan-outbox.json") }
     private var saveGeneration: UInt64 = 0
     // Accessed exclusively on the serial disk queue.
     private var persistedGeneration: UInt64?
@@ -1482,7 +1484,7 @@ final class Store: ObservableObject {
     weak var controller: Controller?
     init(directory: URL? = nil) {
         dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Open Clipboard Pro", isDirectory: true)
-        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted } } catch { historyReadable = false; self.error = "Original history retained; could not read local history: \(error.localizedDescription)" }
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted }; if let d=try? Data(contentsOf: liveOutboxURL),let q=try? JSONDecoder().decode([Data].self,from:d) { liveOutbox=Array(q.suffix(32)) } } catch { historyReadable = false; self.error = "Original history retained; could not read local history: \(error.localizedDescription)" }
         loadNotes(); rebuildIndex(); loadQueues(); prune()
         timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in self?.poll() }
         timer?.tolerance = 0.08
@@ -1719,10 +1721,25 @@ final class Store: ObservableObject {
         func n(_ i:Int)->Int { Int(d[i])<<24 | Int(d[i+1])<<16 | Int(d[i+2])<<8 | Int(d[i+3]) }
         let w=n(16),h=n(20);return w>0 && h>0 && w<=8192 && h<=8192 && w*h<=16_000_000
     }
+    private func persistLiveOutbox(){if let d=try? JSONEncoder().encode(liveOutbox){try? d.write(to:liveOutboxURL,options:.atomic)} }
+    private func queueLivePacket(_ data:Data){
+        guard data.count<=liveWireLimit else{return}
+        if liveOutbox.count>=32 { liveOutbox.removeFirst() }
+        liveOutbox.append(data);persistLiveOutbox()
+    }
+    private func flushLiveOutbox(){
+        guard livePaired,!paused,ocp_live_status()==2 else{return}
+        while let data=liveOutbox.first {
+            let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
+            guard ok != 0 else{break}
+            liveOutbox.removeFirst()
+        }
+        persistLiveOutbox()
+    }
     private func sendLivePacket(_ data:Data){
         guard livePaired,!paused,data.count<=liveWireLimit else{return}
         let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
-        if ok==0{liveNotice=language=="vi" ? "Hàng đợi LAN đầy hoặc kết nối chưa sẵn sàng.":"LAN queue full or link unavailable."}
+        if ok==0 { queueLivePacket(data);liveNotice=language=="vi" ? "Đã giữ dữ liệu; sẽ tự đồng bộ khi máy kia kết nối lại.":"Saved for automatic sync when the other machine reconnects." }
     }
     private func mediaFiles(_ urls:[URL])->Data? {
         guard !urls.isEmpty,urls.count<=32 else{return nil}
@@ -1816,6 +1833,7 @@ final class Store: ObservableObject {
         let nstatus=Int(ocp_live_status());if liveStatus != nstatus {liveStatus=nstatus}
         ocp_live_pause(paused ? 1:0)
         guard livePaired,!paused,historyReadable else{return}
+        flushLiveOutbox()
         poll()
         let n=ocp_live_take(nil,0);guard n>0,n<=liveWireLimit else{return}
         var data=[UInt8](repeating:0,count:Int(n))
