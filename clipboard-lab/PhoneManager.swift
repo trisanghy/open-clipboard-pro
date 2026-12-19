@@ -1375,7 +1375,7 @@ if(x.assets.length){const details=node("details"),summary=node("summary",tr("Đ�
 if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt số định dạng hỗ trợ.","Some files are unavailable, folders or exceed the supported format count."),"hint"));
 const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),()=>copyText(x.text,snippet)));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Mac?","Delete this item on Mac?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
 $("duration").onclick=()=>{const v=$("minutes").value.trim();if(!/^[0-9]+$/.test(v)||/^0+$/.test(v)){msg(tr("Nhập số phút lớn hơn 0.","Enter positive minutes."),true);return}run({action:"duration",text:v})};$("minutes").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();$("duration").click()}};$("unlimited").onclick=()=>run({action:"duration",text:"0"});$("stop").onclick=()=>{if(confirm(tr("Dừng chia sẻ trên Mac?","Stop sharing on Mac?")))run({action:"stop"})};
-$("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>$("files").click();
+$("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>{$("files").value="";$("files").click()};
 $("folderupload").onclick=()=> $("folders").click();
 const isFileDrag=e=>Array.from(e.dataTransfer?.types||[]).includes("Files");
 let dragDepth=0;
@@ -1398,7 +1398,7 @@ $("dropzone").addEventListener("drop",e=>{
  }return files});
 });
 function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
- const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=30000;
+ const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=120000;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
  xhr.upload.onprogress=e=>onProgress(Math.min(buffer.byteLength,e.loaded));
  const done=()=>{if(currentXHR===xhr)currentXHR=null};
@@ -1477,7 +1477,11 @@ async function uploadFiles(prepare){
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
-  if(typeof Blob!=="undefined"&&f instanceof Blob){
+  const progress=n=>msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
+  // iOS Safari is reliable with bounded XHR chunks but can leave a direct
+  // Blob XHR at 0 B while the Photos picker is still handing off the file.
+  const safariUpload=/Safari/i.test(navigator.userAgent)&&!/Chrome|CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent);
+  if(typeof Blob!=="undefined"&&f instanceof Blob&&!safariUpload){
    try{progress(0);update(await uploadStream("/upload-stream/"+upload,f,n=>progress(n)));upload=null;continue}
    catch(e){if(uploadCancelled||ended)throw e;try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{};upload=null;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");msg(tr("Truyền streaming không khả dụng; chuyển sang chế độ an toàn.","Streaming unavailable; using resumable chunks."))}
   }
@@ -1485,7 +1489,6 @@ async function uploadFiles(prepare){
   // the same 8 MiB limit as OCPPhoneUpload removes hundreds of request/response
   // round trips for large videos while retaining bounded memory and resumability.
   const path="/upload/"+upload,chunk=8*1024*1024;
-  const progress=n=>msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
   for(let offset=0;offset<f.size;){
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    const end=Math.min(offset+chunk,f.size);progress(offset);

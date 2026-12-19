@@ -1,3 +1,7 @@
+# macOS/Windows 0.2.74 — Safari upload reliability and automatic LAN delivery
+- Fix iOS Safari file selection and uploads stuck at 0 B. Reset the file picker before each selection, use resumable 8 MiB XHR chunks on Safari with a longer timeout, and retain direct streaming for supported desktop browsers.
+- Keep the Mac and Windows build version aligned at 0.2.74.
+
 # macOS — unified borderless controls
 - Use sidebar-style soft fills for Settings and utility-window buttons, checkboxes, text fields and selection menus. Remove redundant privacy-list app placeholders and decorative outlines from theme cards and credits. Retain the color-wheel selection marker, native menu actions and existing settings bindings.
 
