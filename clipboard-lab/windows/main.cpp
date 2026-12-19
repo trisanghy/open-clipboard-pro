@@ -1248,8 +1248,48 @@ static bool ocpDiscoverCommand(HWND h,int id) {
 }
 
 static bool automaticUpdates=true;
-static void requestUpdateCheck(bool){ShellExecuteW(window,L"open",L"https://github.com/trisanghy/open-clipboard-pro/releases",nullptr,nullptr,SW_SHOWNORMAL);}
+static LONG updateBusy=0;
+static void requestUpdateCheck(bool silent);
 #include "settings.inc"
+
+
+struct UpdateResult{bool silent=false,success=false,newer=false;wstring version,error;};
+static bool parseVersion(const wstring& value,int out[3]){
+ size_t a=value.find_first_not_of(L"vV");if(a==wstring::npos)return false;
+ wstring s=value.substr(a),part;size_t p=0;
+ for(int i=0;i<3;i++){size_t e=s.find(L'.',p);part=s.substr(p,e==wstring::npos?s.size()-p:e-p);if(part.empty()||part.size()>3||any_of(part.begin(),part.end(),[](wchar_t c){return c<L'0'||c>L'9';}))return false;out[i]=_wtoi(part.c_str());if(e==wstring::npos)return i==2;p=e+1;}return false;
+}
+static bool newerVersion(const wstring& candidate){
+ int a[3]{},b[3]{};if(!parseVersion(candidate,a)||!parseVersion(OCP_VERSION,b))return false;
+ for(int i=0;i<3;i++)if(a[i]!=b[i])return a[i]>b[i];return false;
+}
+static bool fetchLatestStable(wstring& version,wstring& error){
+ HINTERNET session=WinHttpOpen(L"OpenClipboardPro/" OCP_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+ if(!session){error=L"Không mở được kết nối cập nhật.";return false;}
+ HINTERNET conn=WinHttpConnect(session,L"api.github.com",INTERNET_DEFAULT_HTTPS_PORT,0);
+ HINTERNET req=conn?WinHttpOpenRequest(conn,L"GET",L"/repos/trisanghy/open-clipboard-pro/releases/latest",nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE):nullptr;
+ bool ok=false;vector<BYTE> body;
+ if(req){
+  WinHttpAddRequestHeaders(req,L"Accept: application/vnd.github+json\r\nUser-Agent: OpenClipboardPro\r\n",-1,WINHTTP_ADDREQ_FLAG_ADD|WINHTTP_ADDREQ_FLAG_REPLACE);
+  if(WinHttpSendRequest(req,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)&&WinHttpReceiveResponse(req,nullptr)){
+   DWORD status=0,size=sizeof(status);
+   if(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&size,WINHTTP_NO_HEADER_INDEX)&&status==200){
+    for(;;){DWORD available=0;if(!WinHttpQueryDataAvailable(req,&available)||!available)break;size_t old=body.size();body.resize(old+available);DWORD read=0;if(!WinHttpReadData(req,body.data()+old,available,&read)){body.clear();break;}body.resize(old+read);if(read==0)break;}
+    if(!body.empty()){int n=MultiByteToWideChar(CP_UTF8,0,(LPCCH)body.data(),(int)body.size(),nullptr,0);if(n>0){wstring json(n,L'\0');MultiByteToWideChar(CP_UTF8,0,(LPCCH)body.data(),(int)body.size(),json.data(),n);size_t k=json.find(L"\"tag_name\"");if(k!=wstring::npos){size_t colon=json.find(L':',k),q=json.find(L'\"',colon+1),e=q==wstring::npos?wstring::npos:json.find(L'\"',q+1);if(q!=wstring::npos&&e!=wstring::npos){version=json.substr(q+1,e-q-1);if(!version.empty()&&(version[0]==L'v'||version[0]==L'V'))version.erase(0,1);int parsed[3]{};ok=parseVersion(version,parsed);}}}}}
+  }
+  WinHttpCloseHandle(req);
+ }
+ if(conn)WinHttpCloseHandle(conn);WinHttpCloseHandle(session);if(!ok)error=L"Không đọc được bản Stable mới nhất.";return ok;
+}
+static void launchStableUpdater(){
+ wstring args=L"-NoProfile -ExecutionPolicy Bypass -Command \"Start-Sleep -Seconds 2; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))\"";
+ ShellExecuteW(window,L"open",L"powershell.exe",args.c_str(),nullptr,SW_SHOWNORMAL);quitting=true;DestroyWindow(window);
+}
+static DWORD WINAPI updateWorker(void* p){
+ bool silent=(INT_PTR)p!=0;auto* result=new UpdateResult;result->silent=silent;result->success=fetchLatestStable(result->version,result->error);result->newer=result->success&&newerVersion(result->version);InterlockedExchange(&updateBusy,0);if(window)PostMessageW(window,WM_APP+20,0,(LPARAM)result);else delete result;return 0;
+}
+static void requestUpdateCheck(bool silent){if(InterlockedCompareExchange(&updateBusy,1,0)!=0)return;if(!QueueUserWorkItem(updateWorker,(void*)(INT_PTR)(silent?1:0),WT_EXECUTEDEFAULT))InterlockedExchange(&updateBusy,0);}
+
 
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(taskbarCreated&&m==taskbarCreated){trayAdded=false;applyTrayVisibility();return 0;}switch(m){
 case WM_NCCALCSIZE:return 0;
