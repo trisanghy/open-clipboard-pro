@@ -1036,6 +1036,20 @@ private final class OCPPhoneSession:ObservableObject {
             if Date().timeIntervalSince(last)>=60{self.close(id)}else{self.checkIdle(id)}
         }
     }
+    private func streamUpload(_ c:NWConnection,_ id:UUID,_ uploadID:UUID,_ headers:[String:String],_ first:Data,_ remaining:Int){
+        guard active,isUnexpired,connections[id] != nil,headers["authorization"]=="Bearer "+token,
+              let pending=upload,pending.id==uploadID,first.count<=remaining else{problem(c,id,400,"invalid_upload_stream");return}
+        do { if !first.isEmpty {try pending.append(first,offset:pending.received)} }
+        catch { problem(c,id,507,"upload_storage");return }
+        lastActivity[id]=Date()
+        let left=remaining-first.count
+        if left==0 { route(c,id,"POST","/upload/\(uploadID.uuidString)/finish",headers,Data());return }
+        c.receive(minimumIncompleteLength:1,maximumLength:262144){[weak self] chunk,_,done,error in
+            guard let self=self,self.connections[id] != nil else{return}
+            guard let chunk=chunk,!chunk.isEmpty else{if done||error != nil{self.close(id)};return}
+            self.streamUpload(c,id,uploadID,headers,chunk,left)
+        }
+    }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
         guard active,isUnexpired,connections[id] != nil else {close(id);return}
         c.receive(minimumIncompleteLength:1,maximumLength:262144){[weak self] chunk,_,done,error in
@@ -1058,7 +1072,14 @@ private final class OCPPhoneSession:ObservableObject {
                 let transfer=headers["transfer-encoding"]?.lowercased()
                 guard transfer==nil || (transfer=="chunked" && headers["content-length"]==nil) else{self.problem(c,id,400,"invalid_framing");return}
                 let length=Int(headers["content-length"] ?? "0") ?? -1
-                guard length>=0,length<=self.maxBody else{self.problem(c,id,length>self.maxBody ? 413:400,"invalid_framing");return}
+                let streamPath=String(request[1]),streamID=streamPath.hasPrefix("/upload-stream/") ? UUID(uuidString:String(streamPath.dropFirst("/upload-stream/".count))) : nil
+                let streaming=String(request[0])=="POST" && streamID != nil
+                guard !streaming || streamPath.hasPrefix("/upload-stream/") else{self.problem(c,id,400,"invalid_framing");return}
+                guard length>=0,(streaming || length<=self.maxBody) else{self.problem(c,id,length>self.maxBody ? 413:400,"invalid_framing");return}
+                if streaming {
+                    guard transfer == nil,let streamID=streamID,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
+                    self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
+                }
                 if let expect=headers["expect"]{
                     guard expect.lowercased()=="100-continue",headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty else{self.problem(c,id,417,"invalid_framing");return}
                     if self.continuedRequests.insert(id).inserted{
@@ -1386,6 +1407,15 @@ function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)
  xhr.onabort=()=>{done();reject(Error(tr("Đã hủy tải.","Upload cancelled.")))};
  xhr.send(buffer)
 })}
+function uploadStream(path,file,onProgress){return new Promise((resolve,reject)=>{
+ const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=0;
+ xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
+ xhr.upload.onprogress=e=>onProgress(Math.min(file.size,e.loaded));
+ const done=()=>{if(currentXHR===xhr)currentXHR=null};
+ xhr.onload=()=>{done();if(xhr.status===200){try{resolve(JSON.parse(xhr.responseText))}catch{reject(Error("Invalid upload response"))};return}if(xhr.status===403)endSession();const err=Error(tr("Tải tệp lỗi HTTP ","Upload HTTP error ")+xhr.status);err.http=xhr.status;err.retryable=xhr.status===408||xhr.status===429||xhr.status>=500;reject(err)};
+ xhr.onerror=xhr.ontimeout=()=>{done();const err=Error(tr("Kết nối tải lên bị gián đoạn.","Upload connection interrupted."));err.retryable=true;reject(err)};
+ xhr.onabort=()=>{done();reject(Error(tr("Đã hủy tải.","Upload cancelled.")))};xhr.send(file)
+})}
 // Stored ZIP/ZIP64: stream CRC in bounded slices and keep source File blobs as
 // parts. Never execute, extract, or interpret uploaded content on the Mac.
 function zipName(name){if(!name||name==="."||name===".."||/[\/\\\u0000]/.test(name))throw Error(tr("Tên tệp hoặc thư mục không hợp lệ.","Invalid file or folder name."));return name}
@@ -1447,6 +1477,10 @@ async function uploadFiles(prepare){
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
+  if(typeof Blob!=="undefined"&&f instanceof Blob){
+   try{progress(0);update(await uploadStream("/upload-stream/"+upload,f,n=>progress(n)));upload=null;continue}
+   catch(e){if(uploadCancelled||ended)throw e;try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{};upload=null;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");msg(tr("Truyền streaming không khả dụng; chuyển sang chế độ an toàn.","Streaming unavailable; using resumable chunks."))}
+  }
   // Use the largest bounded upload frame accepted by the Mac. Keeping this at
   // the same 8 MiB limit as OCPPhoneUpload removes hundreds of request/response
   // round trips for large videos while retaining bounded memory and resumability.
