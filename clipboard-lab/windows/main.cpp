@@ -521,6 +521,14 @@ static Bytes encode(const vector<Clip>& h){Bytes b;put(b,0x3343504f);put(b,(uint
 static bool decode(const Bytes& b,vector<Clip>& h){Reader r{b};uint32_t magic=r.num();if(magic!=0x3143504f&&magic!=0x3243504f&&magic!=0x3343504f)return false;size_t n=r.num();if(!r.ok||n>10000)return false;vector<Clip> tmp;for(size_t i=0;i<n;i++){Clip c;c.fav=r.num()!=0;if(magic!=0x3143504f)c.pin=r.num();c.source=r.text();if(magic==0x3343504f){c.title=r.text();uint64_t lo=r.num(),hi=r.num();c.captured=lo|(hi<<32);}size_t k=r.num();if(!r.ok||!k||k>formats.size())return false;for(size_t j=0;j<k;j++){Part p;p.name=r.text();if(find(formats.begin(),formats.end(),p.name)==formats.end())return false;p.data=r.data(partCap);if(!r.ok||p.data.empty())return false;c.parts.push_back(move(p));}tmp.push_back(move(c));}if(!r.ok||r.i!=b.size())return false;h.swap(tmp);return true;}
 static bool crypt(const Bytes& b,Bytes& out,bool enc){DATA_BLOB a{(DWORD)b.size(),const_cast<BYTE*>(b.data())},z{};BOOL ok=enc?CryptProtectData(&a,L"Open Clipboard Pro",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&z):CryptUnprotectData(&a,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&z);if(!ok)return false;out.assign(z.pbData,z.pbData+z.cbData);LocalFree(z.pbData);return true;}
 static bool writeEncrypted(const wstring& dest,const Bytes& b){if(dest.empty())return false;Bytes cipher;if(b.size()>cap||!crypt(b,cipher,true))return false;wstring tmp=dest+L".tmp";HANDLE h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE)return false;DWORD n=0;BOOL ok=WriteFile(h,cipher.data(),(DWORD)cipher.size(),&n,nullptr)&&n==cipher.size()&&FlushFileBuffers(h);CloseHandle(h);if(ok)ok=MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);if(!ok)DeleteFileW(tmp.c_str());return ok;}
+static vector<Bytes> liveOutbox;
+static wstring liveOutboxPath(){return path.empty()?L"":path.substr(0,path.find_last_of(L"\\")+1)+L"lan-outbox.dat";}
+static bool syncRead(const wstring&,size_t,Bytes&);
+static Bytes encodeLiveOutbox(){Bytes b;put(b,0x314f434f);put(b,(uint32_t)liveOutbox.size());for(const auto& p:liveOutbox)putBytes(b,p);return b;}
+static void loadLiveOutbox(){liveOutbox.clear();Bytes cipher,data;if(!syncRead(liveOutboxPath(),cap+1024*1024,cipher)||!crypt(cipher,data,false))return;Reader r{data};if(r.num()!=0x314f434f)return;auto n=r.num();if(!r.ok||n>32)return;for(uint32_t i=0;i<n;i++){auto p=r.data(cap);if(!r.ok||p.empty()||p.size()>size_t(ocp_live_receive_limit())+65536)return;liveOutbox.push_back(move(p));}if(!r.ok||r.i!=data.size())liveOutbox.clear();}
+static void saveLiveOutbox(){if(liveOutbox.empty()){DeleteFileW(liveOutboxPath().c_str());return;}writeEncrypted(liveOutboxPath(),encodeLiveOutbox());}
+static void queueLive(const Bytes& b){if(b.empty()||b.size()>size_t(ocp_live_receive_limit())+65536)return;if(liveOutbox.size()>=32)liveOutbox.erase(liveOutbox.begin());liveOutbox.push_back(b);saveLiveOutbox();}
+static void flushLive();
 static bool save(){return historyReadable&&writeEncrypted(path,encode(history));}
 static wstring notesPath(){return path.empty()?L"":path.substr(0,path.find_last_of(L"\\")+1)+L"notes.dat";}
 static Bytes encodeNotes(const vector<Note>& items){Bytes b;put(b,0x314e434f);put(b,(uint32_t)items.size());for(const auto& n:items){put(b,n.id);put(b,n.floating);put(b,n.visible);put(b,n.color);put(b,(uint32_t)n.rect.left);put(b,(uint32_t)n.rect.top);put(b,(uint32_t)n.rect.right);put(b,(uint32_t)n.rect.bottom);putText(b,n.title);putBytes(b,encode({n.content}));}return b;}
@@ -540,6 +548,7 @@ static void load(){
  Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);CloseHandle(h);
  historyReadable=ok&&actual==n&&crypt(b,d,false)&&decode(d,history);
  if(historyReadable){for(const auto& c:history)pinCounter=max(pinCounter,c.pin);}
+ loadLiveOutbox();
 }
 static bool equal(const Clip& a,const Clip& b){if(a.parts.size()!=b.parts.size())return false;for(size_t i=0;i<a.parts.size();i++)if(a.parts[i].name!=b.parts[i].name||a.parts[i].data!=b.parts[i].data)return false;return true;}
 static wstring input(HWND h){int n=GetWindowTextLengthW(h);wstring s(n+1,0);GetWindowTextW(h,&s[0],n+1);s.resize(n);return s;}
@@ -973,6 +982,13 @@ static void startLive(){Bytes encrypted,record;if(syncRead(livePath(),4096,encry
 static bool persistLive(Bytes& record){if(record.size()!=33||!writeEncrypted(livePath(),record))return false;startLive();return livePaired;}
 static bool forgetLive(){auto p=livePath();if(!DeleteFileW(p.c_str())&&GetLastError()!=ERROR_FILE_NOT_FOUND)return false;ocp_live_stop();livePaired=false;return true;}
 static size_t liveWireLimit(){return size_t(ocp_live_receive_limit())+65536;}
+static void flushLive(){
+ if(!livePaired||paused||ocp_live_status()!=2)return;
+ while(!liveOutbox.empty()){
+  auto& b=liveOutbox.front();if(!ocp_live_offer(b.data(),(int)b.size()))break;liveOutbox.erase(liveOutbox.begin());
+ }
+ saveLiveOutbox();
+}
 static bool validLANName(const wstring& s){
  if(s.empty()||s.size()>120||s==L"."||s==L".."||s.back()==L'.'||s.back()==L' ')return false;
  for(wchar_t c:s)if(c<32||wcschr(L"/\\:*?\"<>|",c))return false;
@@ -1032,10 +1048,11 @@ static void offerLive(const Clip& c){
  if(!media)if(auto p=transferImage){media=true;Bytes png;ok=pngFromPart(*p,png,liveLimitBytes())&&png.size()<=liveLimitBytes();if(ok){b={79,67,80,77,1};b.insert(b.end(),png.begin(),png.end());}}
  if(!media){auto item=find_if(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"text";});if(item==c.parts.end())return;wstring t=asText(item->data);ok=!t.empty()&&syncEncode({t},b)&&b.size()<=1024*1024;}
  if(!ok){if(media)SetWindowTextW(status,vietnamese?L"Ảnh/tệp vượt ngưỡng cài đặt/giới hạn kỹ thuật hoặc chưa đọc được":L"Image/file exceeds configured/technical limit or cannot be read");return;}
- if(!ocp_live_offer(b.data(),(int)b.size()))SetWindowTextW(status,vietnamese?L"Hàng đợi LAN đầy hoặc chưa sẵn sàng":L"LAN queue full or unavailable");
+ if(!ocp_live_offer(b.data(),(int)b.size())){queueLive(b);SetWindowTextW(status,vietnamese?L"Đã giữ dữ liệu; sẽ tự đồng bộ khi máy kia kết nối lại":L"Saved for automatic sync when the other machine reconnects");}
 }
 static void liveTick(){
  if(!livePaired)return;ocp_live_pause(paused?1:0);if(paused||!historyReadable)return;
+ flushLive();
  int n=ocp_live_take(nullptr,0);if(n<=0||n>(int)liveWireLimit())return;Bytes b(n);
  if(ocp_live_take(b.data(),n)!=n)return;bool canReplace=GetClipboardSequenceNumber()==sequence;
  Clip c;c.source=L"Open Clipboard LAN";c.captured=nowStamp();if(!receiveMedia(b,c)){vector<wstring> texts;if(!syncDecode(b,texts)||texts.size()!=1)return;c.parts={textPart(texts[0])};}
