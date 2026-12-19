@@ -131,7 +131,7 @@ jobs:
           fi
           mkdir -p "$tmp/windows"
           # Do not overwrite a newer Windows preview if a prior run finishes late.
-          if [[ -s "$tmp/windows/latest.json" ]]; then
+          if [[ -s "$tmp/windows/latest.json" && "${{ github.event_name }}" == "workflow_call" ]]; then
             previous="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mac_build",0))' "$tmp/windows/latest.json")"
             if (( previous > OCP_MAC_BUILD )); then echo "Newer Windows preview already published"; exit 0; fi
           fi
