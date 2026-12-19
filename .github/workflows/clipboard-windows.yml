@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha }}
-      - run: sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 && sudo apt-get install -y --no-install-recommends g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
+      - run: sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 && sudo apt-get install -y --no-install-recommends g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix nsis
       - name: Cross-compile Win32 x86 and x64
         shell: bash
         run: |
@@ -39,6 +39,13 @@ jobs:
             "$arch-w64-mingw32-g++-posix" -std=c++17 -DOCP_BUILD="L\"$OCP_MAC_BUILD-${OCP_SOURCE_SHA:0:7}\"" -finput-charset=UTF-8 -Os -municode -mwindows -static -static-libgcc -static-libstdc++ -Wl,--subsystem,windows:6.01 clipboard-lab/windows/main.cpp clipboard-lab/lan/lan.cpp -o "dist/OpenClipboardPro-$arch.exe" -lcomctl32 -lcrypt32 -lshell32 -ladvapi32 -lole32 -lgdi32 -luser32 -lgdiplus -lcomdlg32 -lbcrypt -lwinmm -lws2_32
             "$arch-w64-mingw32-objdump" -p "dist/OpenClipboardPro-$arch.exe" > "dist/imports-$arch.txt"
           done
+          # The x64 binary is the supported portable package. Keep the original
+          # architecture-named build for smoke tests and publish an explicit
+          # portable filename plus a per-user NSIS installer.
+          cp dist/OpenClipboardPro-x86_64.exe dist/OpenClipboardPro-x86_64-portable.exe
+          makensis clipboard-lab/windows/installer-x64.nsi
+          test -s dist/OpenClipboardPro-x86_64-portable.exe
+          test -s dist/OpenClipboardPro-x86_64-setup.exe
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
