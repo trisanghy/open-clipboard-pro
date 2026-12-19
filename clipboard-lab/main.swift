@@ -1721,25 +1721,40 @@ final class Store: ObservableObject {
         func n(_ i:Int)->Int { Int(d[i])<<24 | Int(d[i+1])<<16 | Int(d[i+2])<<8 | Int(d[i+3]) }
         let w=n(16),h=n(20);return w>0 && h>0 && w<=8192 && h<=8192 && w*h<=16_000_000
     }
-    private func persistLiveOutbox(){if let d=try? JSONEncoder().encode(liveOutbox){try? d.write(to:liveOutboxURL,options:.atomic)} }
+    private func persistLiveOutbox(){
+        let snapshot=liveOutbox,url=liveOutboxURL
+        disk.async {
+            // This is potentially large; do not serialize or write it on the UI/network run loop.
+            if snapshot.isEmpty{try? FileManager.default.removeItem(at:url);return}
+            if let d=try? JSONEncoder().encode(snapshot){try? d.write(to:url,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)}
+        }
+    }
     private func queueLivePacket(_ data:Data){
-        guard data.count<=liveWireLimit else{return}
-        if liveOutbox.count>=32 { liveOutbox.removeFirst() }
+        // Do not discard previously queued data or allow the retry queue to grow without bound.
+        let budget=128*1024*1024
+        guard !data.isEmpty,data.count<=liveWireLimit,liveOutbox.count<32,
+              data.count<=budget,liveOutbox.reduce(0,{$0+$1.count})<=budget-data.count else{
+            liveNotice=language=="vi" ? "Hàng đợi LAN đã đầy; mục này chưa được gửi. Thử lại khi kết nối.":"LAN retry queue is full; item not sent. Retry when connected.";return
+        }
         liveOutbox.append(data);persistLiveOutbox()
+        liveNotice=language=="vi" ? "Đã xếp hàng; sẽ tự đồng bộ khi máy kia kết nối lại.":"Queued for automatic sync when the other machine reconnects."
     }
     private func flushLiveOutbox(){
-        guard livePaired,!paused,ocp_live_status()==2 else{return}
+        guard livePaired,!paused,!liveOutbox.isEmpty,ocp_live_status()==2 else{return}
+        let before=liveOutbox.count
         while let data=liveOutbox.first {
             let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
             guard ok != 0 else{break}
             liveOutbox.removeFirst()
         }
-        persistLiveOutbox()
+        // The 200 ms timer must never rewrite an unchanged outbox.
+        if liveOutbox.count != before {persistLiveOutbox()}
     }
     private func sendLivePacket(_ data:Data){
         guard livePaired,!paused,data.count<=liveWireLimit else{return}
+        if !liveOutbox.isEmpty {queueLivePacket(data);return}
         let ok=data.withUnsafeBytes{ocp_live_offer($0.bindMemory(to:UInt8.self).baseAddress,Int32(data.count))}
-        if ok==0 { queueLivePacket(data);liveNotice=language=="vi" ? "Đã giữ dữ liệu; sẽ tự đồng bộ khi máy kia kết nối lại.":"Saved for automatic sync when the other machine reconnects." }
+        if ok==0 {queueLivePacket(data)}
     }
     private func mediaFiles(_ urls:[URL])->Data? {
         guard !urls.isEmpty,urls.count<=32 else{return nil}
@@ -1803,10 +1818,12 @@ final class Store: ObservableObject {
         guard FileManager.default.createFile(atPath:temporary.path,contents:bytes,attributes:[.posixPermissions:0o600]) else{throw CocoaError(.fileWriteUnknown)}
         if FileManager.default.fileExists(atPath:trustURL.path){_ = try FileManager.default.replaceItemAt(trustURL,withItemAt:temporary)}
         else{try FileManager.default.moveItem(at:temporary,to:trustURL)}
+        // An explicit new pairing must not inherit pending data from a different peer.
+        liveOutbox.removeAll();persistLiveOutbox()
         startLive()
     }
     func forgetPairing(){
-        do{if FileManager.default.fileExists(atPath:trustURL.path){try FileManager.default.removeItem(at:trustURL)};ocp_live_stop();livePaired=false;liveStatus=0;liveTimer?.invalidate();liveTimer=nil;liveNotice=""}
+        do{if FileManager.default.fileExists(atPath:trustURL.path){try FileManager.default.removeItem(at:trustURL)};ocp_live_stop();livePaired=false;liveStatus=0;liveTimer?.invalidate();liveTimer=nil;liveOutbox.removeAll();persistLiveOutbox();liveNotice=""}
         catch{liveNotice=error.localizedDescription}
     }
     private func startLiveTimer(){
@@ -4881,6 +4898,22 @@ func runStorageSelfTest() throws {
     let firstChunk=try stagedHandle.read(upToCount:chunk.count)
     try stagedHandle.close()
     try verify(firstChunk==chunk,"phone staged bytes preserved")
+    // Exercise the exact mobile regression boundaries with varying bytes and a short tail.
+    let mobileBytes=Data((0..<(1536*1024+17)).map{UInt8(truncatingIfNeeded:$0 ^ ($0>>8))})
+    let mobileUpload=try OCPPhoneUpload(name:"mobile.mov",size:Int64(mobileBytes.count),root:root)
+    var mobileOffset=0
+    while mobileOffset<mobileBytes.count {
+        let end=min(mobileOffset+256*1024,mobileBytes.count),part=mobileBytes.subdata(in:mobileOffset..<end)
+        try mobileUpload.append(part,offset:Int64(mobileOffset))
+        try verify(mobileUpload.acknowledges(part,offset:Int64(mobileOffset)),"exact mobile chunk acknowledgement")
+        mobileOffset=end
+    }
+    try mobileUpload.finish()
+    let receivedMobile=try Data(contentsOf:mobileUpload.file)
+    try verify(receivedMobile==mobileBytes,"mobile upload crosses 512 KiB and 1 MiB with exact bytes")
+    let emptyMobile=try OCPPhoneUpload(name:"empty.txt",size:0,root:root)
+    try emptyMobile.finish()
+    try verify(emptyMobile.received==0,"empty phone upload")
     let symlink=root.appendingPathComponent("phone-link")
     try FileManager.default.createSymbolicLink(at:symlink,withDestinationURL:phoneFile)
     try verify(OCPPhoneTransfer.FileAsset.capture(symlink)==nil && OCPPhoneTransfer.FileAsset.capture(root)==nil,"phone refuses symlinks and directories")

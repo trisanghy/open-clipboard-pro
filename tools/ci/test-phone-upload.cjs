@@ -75,25 +75,92 @@ assert(!source.includes('awaitingApproval') && !source.includes('approvePhone()'
 const phoneButton=source.split('private struct OCPPhoneButton:ButtonStyle')[1].split('func ocpPhoneTunnelSelfTest')[0];
 assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay('));
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
-assert(source.includes('xhr.timeout=60000') && source.includes('chunk=safariUpload?512*1024:8*1024*1024') && source.includes('const attempts=safariUpload?5:3') && source.includes('progress(offset+e)') && source.includes('$('+'"files"'+').value=""'), 'Safari upload fallback, sub-MiB chunks, retry, progress and picker reset');
-const uploadScript=script.slice(script.indexOf('function uploadChunk('),script.indexOf('setInterval(()=>{if(ended'));
-const content=crypto.randomBytes(17*1024*1024+123); let received=Buffer.alloc(0), pending=null, dropped=false, calls=0, messages=[];
-const nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
-class FakeXHR {
- constructor(){this.upload={};this.status=0}
- open(method,path){this.path=path} setRequestHeader(){}
- send(buffer){calls++;const offset=Number(this.path.split('/').pop()), data=Buffer.from(buffer); assert(data.length<=8*1024*1024); this.upload.onprogress?.({loaded:data.length});
-  if(offset===received.length){pending={offset,data};received=Buffer.concat([received,data])}else assert(pending && offset===pending.offset && pending.data.equals(data));
-  if(!dropped && offset===8*1024*1024){dropped=true;return queueMicrotask(()=>this.onerror())}
-  this.status=200;this.responseText=String(received.length);queueMicrotask(()=>this.onload());
+assert(source.includes('chunk=ios?256*1024:8*1024*1024') && source.includes('attempts=5') && source.includes('attempt===attempts-1'));
+assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await readUploadSlice(f,offset,end,ios)'));
+assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
+assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
+assert(!script.includes('uploadStream("/upload-stream/'));
+assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
+const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
+const id='12345678-1234-1234-1234-123456789012';
+function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
+function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommit=false,dropFinish=false,failRead=false,cancel=false}){
+ let ctx,active=null,completed=[],attempts=0,maxChunk=0,reads=0,requests=0,finishAttempts=0,cancels=0;
+ let readFailed=false,ackDropped=false,finishDropped=false,failed=0;
+ const messages=[],nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
+ const uuid=()=>id.slice(0,-4)+String(completed.length+1).padStart(4,'0');
+ class FakeReader {
+  readAsArrayBuffer(blob){reads++;
+   if(failRead&&!readFailed){readFailed=true;this.error=Error('provider failed');return queueMicrotask(()=>this.onerror())}
+   blob.arrayBuffer().then(result=>{this.result=result;this.onload()},err=>{this.error=err;this.onerror()});
+  }
+  abort(){this.onabort()}
  }
- abort(){this.onabort()}
+ function handle(path,buffer){
+  attempts++;assert(active,'active upload required');assert(buffer instanceof ArrayBuffer,'network receives fully materialized ArrayBuffer, never lazy Blob');
+  const offset=Number(path.split('/').pop()),data=Buffer.from(buffer);maxChunk=Math.max(maxChunk,data.length);
+  assert(data.length<=expectedChunk,'bounded payload');
+  if(cancel){ctx.uploadCancelled=true;return {abort:true}}
+  if(failed<failures){failed++;return {error:true}}
+  if(offset===active.received){active.chunks.push(data);active.last={offset,data};active.received+=data.length;}
+  else assert(active.last && offset===active.last.offset && active.last.data.equals(data),'retry is byte-identical');
+  if(dropAfterCommit&&!ackDropped){ackDropped=true;return {error:true}}
+  return {status:200,text:String(active.received)}
+ }
+ class FakeXHR {
+  constructor(){this.status=0}
+  open(method,path){this.path=path}
+  setRequestHeader(){}
+  send(buffer){const res=handle(this.path,buffer);queueMicrotask(()=>{if(res.abort)this.onabort();else if(res.error)this.onerror();else{this.status=res.status;this.responseText=res.text;this.onload()}})}
+  abort(){this.onabort()}
+ }
+ const fetch=async(path,opts)=>{const res=handle(path,opts.body);if(res.error||res.abort)throw Error('connection lost');return {status:res.status,ok:true,text:async()=>res.text}};
+ const response=(text,json)=>({text:async()=>text,json:async()=>json});
+ const request=async(path,opts={})=>{
+  requests++;
+  if(path==='/upload/start'){
+   assert(!active);active={id:uuid(),name:decodeURIComponent(opts.headers['X-OCP-Filename']),size:Number(opts.headers['X-OCP-Size']),received:0,chunks:[]};
+   return response(active.id);
+  }
+  if(path.endsWith('/status')){assert(active);return response(String(active.received))}
+  if(path.endsWith('/cancel')){cancels++;active=null;return response('')}
+  if(path.endsWith('/finish')){
+   finishAttempts++;
+   if(active){assert.equal(active.received,active.size);completed.push({name:active.name,data:Buffer.concat(active.chunks)});active=null;}
+   if(dropFinish&&!finishDropped){finishDropped=true;throw Error('lost finish response')}
+   return response('',{items:[]});
+  }
+  throw Error('unexpected request: '+path)
+ };
+ ctx={console,Blob,ArrayBuffer,TextEncoder,FileReader:FakeReader,AbortController,navigator:{userAgent:ua,platform,maxTouchPoints:touch},XMLHttpRequest:FakeXHR,fetch,$:name=>nodes[name]||(nodes[name]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:(value,error=false)=>messages.push({value,error}),setBusy:()=>{},bytes:n=>String(n),setTimeout:(fn,ms)=>setTimeout(fn,ms<3000?0:ms),clearTimeout,confirm:()=>true,endSession:()=>{ctx.ended=true},update:()=>{},request,pumpPreviews:()=>{}};
+ vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
+ return {ctx,nodes,messages,completed,stats:()=>({attempts,maxChunk,reads,requests,finishAttempts,cancels,failed,ackDropped,finishDropped,readFailed})}
 }
-const fakeFile={name:'ảnh thử.jpeg',size:content.length,slice:(a,b)=>content.subarray(a,b)};
-nodes.files.files=[fakeFile];
-const ctx={console,Blob,TextEncoder,navigator:{userAgent:'iPhone; CPU iPhone OS 18_0 like Mac OS X AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'},XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
-vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
-(async()=>{await nodes.files.onchange();assert(received.equals(content));assert(dropped);assert(calls>3);assert(messages.some(x=>x.includes('Đang thử lại')));assert(!ctx.uploading);console.log('PASS: JS syntax, mobile zoom configuration, 17 MB upload with 8 MiB chunks, lost response and retry; bytes match')})().catch(e=>{console.error(e);process.exitCode=1});
+const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+const android='Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36';
+const {ctx}=harness({ua:iphone,expectedChunk:256*1024});
+(async()=>{
+ const data=crypto.randomBytes(3*1024*1024+123),short=crypto.randomBytes(512*1024+17);
+ const h=harness({ua:iphone,expectedChunk:256*1024,failures:4,dropAfterCommit:true,dropFinish:true,failRead:true});
+ h.nodes.files.files=[file('video lớn.mov',data),file('ảnh.jpg',short),file('rỗng.txt',Buffer.alloc(0))];
+ await h.nodes.files.onchange();
+ assert.equal(h.completed.length,3);assert(h.completed[0].data.equals(data));assert(h.completed[1].data.equals(short));assert.equal(h.completed[2].data.length,0);
+ const stats=h.stats();assert.equal(stats.maxChunk,256*1024);assert(stats.reads>3);assert(stats.failed===4&&stats.ackDropped&&stats.finishDropped&&stats.readFailed);
+ assert.equal(stats.finishAttempts,4);assert.equal(stats.cancels,0);assert(!h.ctx.uploading);assert(!h.messages.some(x=>x.error));
+ assert(h.messages.some(x=>x.value.includes('Đang thử lại')));assert(h.messages.some(x=>x.value.includes('Đã nhận: video lớn.mov')&&x.value.includes('100%')));
+ console.log('PASS: iPhone Safari real Blob, FileReader fallback, 4 failed attempts, lost chunk acknowledgement, lost finish response, multiple files, empty file and exact bytes');
+ const large=crypto.randomBytes(17*1024*1024+123);
+ const a=harness({ua:android,expectedChunk:8*1024*1024,dropAfterCommit:true});
+ a.nodes.files.files=[file('android.mp4',large)];await a.nodes.files.onchange();
+ assert.equal(a.completed.length,1);assert(a.completed[0].data.equals(large));assert.equal(a.stats().maxChunk,8*1024*1024);assert.equal(a.stats().reads,0);
+ console.log('PASS: Android 17 MiB transfer with 8 MiB frames and exact bytes');
+ const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:256*1024});
+ pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,256*1024);
+ const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:256*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
+ const stopped=harness({ua:iphone,expectedChunk:256*1024,cancel:true});stopped.nodes.files.files=[file('cancel.mov',data)];await stopped.nodes.files.onchange();assert.equal(stopped.completed.length,0);assert.equal(stopped.stats().cancels,1);assert(!stopped.ctx.uploading);
+ const failed=harness({ua:iphone,expectedChunk:256*1024,failures:5});failed.nodes.files.files=[file('fail.mov',data)];await failed.nodes.files.onchange();assert.equal(failed.stats().attempts,5);assert.equal(failed.stats().cancels,1);assert(failed.messages.some(x=>x.error));assert(!failed.ctx.uploading);
+ console.log('PASS: iPad desktop UA, Chrome iOS, cancellation, exhausted retry cleanup');
+})().catch(e=>{console.error(e);process.exitCode=1});
 const copyScript=script.slice(script.indexOf('let toastTimer;'),script.indexOf('function editCard('));
 let selectionCount=0, clipboardText='', notices=[], commandWorks=true;
 const selection={removeAllRanges(){},addRange(){selectionCount++}};

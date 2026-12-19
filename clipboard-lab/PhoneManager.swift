@@ -617,6 +617,8 @@ private final class OCPPhoneSession:ObservableObject {
     private weak var store:Store?
     private let maxBody=OCPPhoneTransfer.chunkSize
     private var upload:OCPPhoneUpload?
+    // Retain recent successful upload IDs so a lost finish response cannot import a file twice.
+    private var completedUploads:[UUID]=[]
     private var lastActivity:[UUID:Date]=[:]
     private var continuedRequests=Set<UUID>()
     private struct DownloadTicket {
@@ -772,8 +774,11 @@ private final class OCPPhoneSession:ObservableObject {
                 }
             }
             server.newConnectionHandler={ [weak self] c in
-                guard let self=self,self.active,self.generation==current,self.connections.count<4 else {c.cancel();return}
+                guard let self=self,self.active,self.generation==current,self.connections.count<8 else {c.cancel();return}
                 let id=UUID();self.connections[id]=c
+                c.stateUpdateHandler={ [weak self] state in
+                    switch state {case .failed, .cancelled:self?.close(id);default:break}
+                }
                 c.start(queue:.main)
                 self.read(c,id,Data())
                 self.lastActivity[id]=Date();self.checkIdle(id)
@@ -1016,7 +1021,7 @@ private final class OCPPhoneSession:ObservableObject {
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1046,8 +1051,9 @@ private final class OCPPhoneSession:ObservableObject {
         if left==0 { route(c,id,"POST","/upload/\(uploadID.uuidString)/finish",headers,Data());return }
         c.receive(minimumIncompleteLength:1,maximumLength:262144){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
-            guard let chunk=chunk,!chunk.isEmpty else{if done||error != nil{self.close(id)};return}
-            self.streamUpload(c,id,uploadID,headers,chunk,left)
+            if let chunk=chunk,!chunk.isEmpty {self.streamUpload(c,id,uploadID,headers,chunk,left)}
+            else if done||error != nil {self.close(id)}
+            else {self.streamUpload(c,id,uploadID,headers,Data(),left)}
         }
     }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
@@ -1076,15 +1082,17 @@ private final class OCPPhoneSession:ObservableObject {
                 let streaming=String(request[0])=="POST" && streamID != nil
                 guard !streaming || streamPath.hasPrefix("/upload-stream/") else{self.problem(c,id,400,"invalid_framing");return}
                 guard length>=0,(streaming || length<=self.maxBody) else{self.problem(c,id,length>self.maxBody ? 413:400,"invalid_framing");return}
-                if streaming {
-                    guard transfer == nil,let streamID=streamID,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
-                    self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
-                }
                 if let expect=headers["expect"]{
                     guard expect.lowercased()=="100-continue",headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty else{self.problem(c,id,417,"invalid_framing");return}
                     if self.continuedRequests.insert(id).inserted{
                         c.send(content:Data("HTTP/1.1 100 Continue\r\n\r\n".utf8),completion:.contentProcessed{[weak self] err in if err != nil{self?.close(id)}})
                     }
+                }
+                if streaming {
+                    guard transfer == nil,let streamID=streamID,
+                          let pending=self.upload,pending.id==streamID,pending.received==0,
+                          Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
+                    self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
                 }
                 if transfer=="chunked"{
                     switch OCPHTTPBody.chunked(Data(all[boundary.upperBound...]),limit:self.maxBody){
@@ -1176,6 +1184,12 @@ private final class OCPPhoneSession:ObservableObject {
             }
             replyAsset(c,id,asset,attachment:false);return
         }
+        if method=="GET" && path.hasPrefix("/upload/") {
+            let parts=path.split(separator:"/")
+            guard parts.count==3,parts[2]=="status",let key=UUID(uuidString:String(parts[1])),
+                  let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
+        }
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="start" {
@@ -1189,7 +1203,11 @@ private final class OCPPhoneSession:ObservableObject {
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
-            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])) else{reply(c,id,404,"text/plain",Data());return}
+            if parts[2]=="finish",body.isEmpty,completedUploads.contains(key) {
+                // Idempotent finish: send the current shared list again without importing twice.
+            } else {
+            guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
             if parts[2]=="finish" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -1197,6 +1215,8 @@ private final class OCPPhoneSession:ObservableObject {
                 do{
                     try pending.finish()
                     guard let key=store.addPhoneFile(pending.name,staged:pending.file),let clip=store.clips.first(where:{$0.id==key}) else{upload=nil;reply(c,id,507,"text/plain",Data());return}
+                    completedUploads.append(pending.id)
+                    if completedUploads.count>64 {completedUploads.removeFirst()}
                     upload=nil;scope.insert(key);capture(clip)
                 }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
             }else{
@@ -1206,6 +1226,7 @@ private final class OCPPhoneSession:ObservableObject {
                 guard offset==pending.received else{problem(c,id,409,"invalid_offset");return}
                 do{try pending.append(body,offset:offset);reply(c,id,200,"text/plain",Data(String(pending.received).utf8))}
                 catch{upload=nil;reply(c,id,507,"text/plain",Data())};return
+            }
             }
         } else {
             guard path=="/api" else{reply(c,id,404,"text/plain",Data());return}
@@ -1330,13 +1351,13 @@ function theme(t){vi=t.language==="vi";document.documentElement.lang=vi?"vi":"en
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
 function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
-async function request(path,opts={}){const headers={Authorization:"Bearer "+key,...opts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),45000);let r;try{r=await fetch(path,{...opts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;throw error}return r}
+async function request(path,opts={}){const {timeoutMs=45000,...fetchOpts}=opts;const headers={Authorization:"Bearer "+key,...fetchOpts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
 function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
-function endSession(){clearSessionKey();ended=true;ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
+function endSession(){clearSessionKey();ended=true;if(uploading){uploadCancelled=true;if(currentXHR)currentXHR.abort();}ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
 async function run(change){if(ended)return;if(uploading&&change&&["duration","stop"].includes(change.action)){try{const data=await (await request("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)})).json();if(change.action==="stop"){uploadCancelled=true;if(currentXHR)currentXHR.abort();endSession()}else sessionStatus(data)}catch(e){msg(e.message,true)}return}if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const path="/asset/"+item.id+"/"+asset.index;if(preview){const r=await request(path);const u=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:asset.mime}));const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u);msg(tr("Đã tải ảnh","Image loaded"))}else{const ticket=await (await request(path,{method:"POST"})).text();if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid download ticket");const a=node("a");a.href="/download/"+ticket;a.download=asset.name;document.body.append(a);a.click();a.remove();msg(tr("Đã chuyển sang trình tải tệp","Download handed to browser"))}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
-function pumpPreviews(){while(previewActive<1&&previewQueue.length){const job=previewQueue.shift();if(job.epoch!==previewEpoch||!job.target.isConnected)continue;previewActive++;loadPreview(job).finally(()=>{previewActive--;pumpPreviews()})}}
+function pumpPreviews(){if(uploading||ended)return;while(previewActive<1&&previewQueue.length){const job=previewQueue.shift();if(job.epoch!==previewEpoch||!job.target.isConnected)continue;previewActive++;loadPreview(job).finally(()=>{previewActive--;pumpPreviews()})}}
 async function loadPreview(job){const {item,asset,target,epoch}=job;try{const r=await request("/thumbnail/"+item.id+"/"+asset.index);const blob=await r.blob();if(epoch!==previewEpoch||!target.isConnected||ended)return;const u=URL.createObjectURL(blob);urls.push(u);const im=node("img",undefined,"preview");im.alt=asset.name;im.decoding="async";im.src=u;const label=node("span",asset.mediaKind==="video"?"▶ "+tr("Video","Video"):tr("Ảnh","Image"),"media-label");target.replaceChildren(im,label);target.onclick=()=>transfer(item,asset,false,null)}catch(e){if(epoch!==previewEpoch||!target.isConnected)return;target.replaceChildren(node("div",tr("Không có ảnh xem trước · tải tệp gốc","Preview unavailable · download original"),"media-placeholder"));target.onclick=()=>transfer(item,asset,false,null)}}
 function autoPreview(item,asset){const target=node("div",undefined,"media-preview");target.append(node("div",asset.mediaKind==="video"?tr("Đang tạo thumbnail video…","Generating video thumbnail…"):tr("Đang tải ảnh…","Loading image…"),"media-placeholder"));target.onclick=()=>transfer(item,asset,false,null);const job={item,asset,target,epoch:previewEpoch};target._previewJob=job;if(previewObserver)previewObserver.observe(target);else{previewQueue.push(job);queueMicrotask(pumpPreviews)}return target}
 function bytes(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB"}
@@ -1397,26 +1418,53 @@ $("dropzone").addEventListener("drop",e=>{
   else throw Error(tr("Không đọc được mục kéo thả.","Cannot read dropped item."));
  }return files});
 });
-function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
- const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=60000;
+// Use fixed-size, materialized bytes, not a lazy Photos/Files provider Blob.
+// WebKit can report a complete Blob request before the server has accepted it.
+function uploadAck(value){const text=String(value).trim();if(!/^\d+$/.test(text)||!Number.isSafeInteger(Number(text))){const err=Error("Invalid upload acknowledgement");err.retryable=true;throw err}return Number(text)}
+function uploadHTTPError(status){const err=Error(tr("Tải tệp lỗi HTTP ","Upload HTTP error ")+status);err.http=status;err.retryable=status===0||status===408||status===429||status>=500;return err}
+function uploadChunk(path,buffer,timeout){return new Promise((resolve,reject)=>{
+ const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=timeout;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
- const total=typeof buffer.size==="number"?buffer.size:buffer.byteLength;
- xhr.upload.onprogress=e=>onProgress(Math.min(total,e.loaded));
  const done=()=>{if(currentXHR===xhr)currentXHR=null};
- xhr.onload=()=>{done();if(xhr.status===200){resolve(Number(xhr.responseText));return}if(xhr.status===403){endSession()}const err=Error(tr("Tải tệp lỗi HTTP ","Upload HTTP error ")+xhr.status);err.http=xhr.status;err.retryable=xhr.status===408||xhr.status===429||xhr.status>=500;reject(err)};
+ xhr.onload=()=>{done();if(xhr.status===200){try{resolve(uploadAck(xhr.responseText))}catch(e){reject(e)}return}if(xhr.status===403)endSession();reject(uploadHTTPError(xhr.status))};
  xhr.onerror=xhr.ontimeout=()=>{done();const err=Error(tr("Kết nối tải lên bị gián đoạn.","Upload connection interrupted."));err.retryable=true;reject(err)};
  xhr.onabort=()=>{done();reject(Error(tr("Đã hủy tải.","Upload cancelled.")))};
- xhr.send(buffer)
+ try{xhr.send(buffer)}catch(e){done();e.retryable=true;reject(e)}
 })}
-function uploadStream(path,file,onProgress){return new Promise((resolve,reject)=>{
- const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=0;
- xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
- xhr.upload.onprogress=e=>onProgress(Math.min(file.size,e.loaded));
- const done=()=>{if(currentXHR===xhr)currentXHR=null};
- xhr.onload=()=>{done();if(xhr.status===200){try{resolve(JSON.parse(xhr.responseText))}catch{reject(Error("Invalid upload response"))};return}if(xhr.status===403)endSession();const err=Error(tr("Tải tệp lỗi HTTP ","Upload HTTP error ")+xhr.status);err.http=xhr.status;err.retryable=xhr.status===408||xhr.status===429||xhr.status>=500;reject(err)};
- xhr.onerror=xhr.ontimeout=()=>{done();const err=Error(tr("Kết nối tải lên bị gián đoạn.","Upload connection interrupted."));err.retryable=true;reject(err)};
- xhr.onabort=()=>{done();reject(Error(tr("Đã hủy tải.","Upload cancelled.")))};xhr.send(file)
-})}
+async function uploadFetchChunk(path,buffer,timeout){
+ const controller=new AbortController(),operation={abort:()=>controller.abort()};currentXHR=operation;
+ const timer=setTimeout(()=>controller.abort(),timeout);
+ try{
+  const response=await fetch(path,{method:"POST",headers:{Authorization:"Bearer "+key,"Content-Type":"application/octet-stream"},cache:"no-store",signal:controller.signal,body:buffer});
+  if(response.status===403)endSession();
+  if(!response.ok)throw uploadHTTPError(response.status);
+  return uploadAck(await response.text());
+ }catch(e){if(e.http==null)e.retryable=true;throw e}
+ finally{clearTimeout(timer);if(currentXHR===operation)currentXHR=null}
+}
+function readUploadSlice(file,offset,end,preferReader){
+ const piece=file.slice(offset,end);
+ const read=()=>new Promise((resolve,reject)=>{
+  const reader=new FileReader();currentXHR=reader;
+  const done=()=>{clearTimeout(timer);if(currentXHR===reader)currentXHR=null};
+  const timer=setTimeout(()=>{reader.abort();reject(Error(tr("Đọc tệp quá thời gian.","File read timed out.")))},60000);
+  reader.onload=()=>{done();resolve(reader.result)};reader.onerror=()=>{done();reject(reader.error||Error("File read failed"))};reader.onabort=()=>{done();reject(Error(tr("Đã hủy hoặc gián đoạn đọc tệp.","File read cancelled or interrupted.")))};
+  try{reader.readAsArrayBuffer(piece)}catch(e){done();reject(e)}
+ });
+ const direct=async()=>{
+  let timer;try{
+   return await Promise.race([piece.arrayBuffer(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(tr("Đọc tệp quá thời gian.","File read timed out."))),60000)})]);
+  }finally{clearTimeout(timer)}
+ };
+ return (async()=>{
+  let buffer;
+  try{buffer=preferReader&&typeof FileReader==="function"?await read():await direct()}
+  catch(e){checkUploadCancelled();if(typeof FileReader!=="function"||typeof piece.arrayBuffer!=="function")throw e;buffer=preferReader?await direct():await read()}
+  checkUploadCancelled();
+  if(!buffer||buffer.byteLength!==end-offset)throw Error(tr("Không đọc đủ dữ liệu tệp. Chọn lại tệp gốc.","Could not read the complete file. Select the original file again."));
+  return buffer;
+ })();
+}
 // Stored ZIP/ZIP64: stream CRC in bounded slices and keep source File blobs as
 // parts. Never execute, extract, or interpret uploaded content on the Mac.
 function zipName(name){if(!name||name==="."||name===".."||/[\/\\\u0000]/.test(name))throw Error(tr("Tên tệp hoặc thư mục không hợp lệ.","Invalid file or folder name."));return name}
@@ -1473,52 +1521,60 @@ async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
  try{const files=await prepare();checkUploadCancelled();for(const f of files){
-  if(uploadCancelled)throw Error(tr("Đã hủy tải.","Upload cancelled."));
+  checkUploadCancelled();
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
+  if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
-  const progress=n=>msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
-  // iOS Safari is reliable with bounded XHR chunks but can leave a direct
-  // Blob XHR at 0 B while the Photos picker is still handing off the file.
-  const safariUpload=/Safari/i.test(navigator.userAgent)&&!/Chrome|CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent);
-  if(typeof Blob!=="undefined"&&f instanceof Blob&&!safariUpload){
-   try{progress(0);update(await uploadStream("/upload-stream/"+upload,f,n=>progress(n)));upload=null;continue}
-   catch(e){if(uploadCancelled||ended)throw e;try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{};upload=null;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");msg(tr("Truyền streaming không khả dụng; chuyển sang chế độ an toàn.","Streaming unavailable; using resumable chunks."))}
-  }
-  // Safari on iOS can keep a large local-network Blob request at 0 B while the
-  // Photos/Files provider is materialising it. Small bounded frames avoid that
-  // stall and also make the progress indicator update immediately. Other
-  // browsers retain the faster 8 MiB frames.
-  const path="/upload/"+upload;
-   // iOS Safari's Photos/Files provider can stall after an exact 1 MiB Blob
-   // request. Keep Safari frames below that boundary; the server commits each
-   // frame atomically and can acknowledge a retried frame safely.
-   const chunk=safariUpload?512*1024:8*1024*1024;
-   const attempts=safariUpload?5:3;
+  // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
+  const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+  const path="/upload/"+upload,chunk=ios?256*1024:8*1024*1024,attempts=5,timeout=ios?30000:120000;
+  const progress=n=>msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
+  progress(0);
   for(let offset=0;offset<f.size;){
-   if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
-   const end=Math.min(offset+chunk,f.size);progress(offset);
-   // Send the Blob directly. iOS Safari can stall an ArrayBuffer upload at 0 B
-   // for large Photos/Files items, while Blob requests stream correctly.
-   const buffer=f.slice(offset,end);
-   if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
-   let next;
+   checkUploadCancelled();
+   const end=Math.min(offset+chunk,f.size);
+   // Read once and retry the exact same bytes if the network or response fails.
+   const buffer=await readUploadSlice(f,offset,end,ios);let next;
    for(let attempt=0;attempt<attempts;attempt++){
-    try{next=await uploadChunk(path+"/"+offset,buffer,e=>progress(offset+e));break}
-    catch(e){if(!e.retryable||uploadCancelled||ended||attempt===2)throw e;msg(tr("Đang thử lại phần tải lên: ","Retrying upload chunk: ")+f.name+" · "+bytes(offset)+" / "+bytes(f.size));await new Promise(r=>setTimeout(r,500*(attempt+1)))}
+    checkUploadCancelled();
+    try{
+     next=attempt%2===0||typeof fetch!=="function"?await uploadChunk(path+"/"+offset,buffer,timeout):await uploadFetchChunk(path+"/"+offset,buffer,timeout);
+     if(next!==end){const err=Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));err.retryable=true;throw err}
+     break;
+    }catch(e){
+     checkUploadCancelled();
+     if(!e.retryable&&e.http!==409)throw e;
+     // The Mac may have written the chunk even if the HTTP response was lost.
+     // Query its commit position so we never skip, overwrite, or resend a different range.
+     try{const confirmed=uploadAck(await (await request(path+"/status",{timeoutMs:8000})).text());if(confirmed===end){next=end;break}if(confirmed!==offset){const err=Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));err.offsetMismatch=true;throw err}}
+     catch(statusError){if(statusError.offsetMismatch)throw statusError;checkUploadCancelled()}
+     if(attempt===attempts-1)throw e;
+     msg(tr("Đang thử lại phần tải lên: ","Retrying upload chunk: ")+f.name+" · "+bytes(offset)+" / "+bytes(f.size));
+     await new Promise(r=>setTimeout(r,500*(attempt+1)))
+    }
    }
-   if(next!==end)throw Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));offset=next;progress(offset)
+   if(next!==end)throw Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));
+   offset=next;progress(offset)
   }
-  if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
-  update(await (await request(path+"/finish",{method:"POST"})).json());upload=null
+  checkUploadCancelled();
+  msg(tr("Đang lưu tệp trên Mac: ","Saving file on Mac: ")+f.name);
+  // Finish is idempotent on the server, so a dropped response is safe to retry.
+  let result;
+  for(let attempt=0;attempt<3;attempt++){
+   checkUploadCancelled();
+   try{result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000})).json();break}
+   catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
+  }
+  upload=null;update(result)
  }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
- finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false)}
+ finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
 $("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
 $("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
-setInterval(async()=>{if(!ready||ended)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok)sessionStatus(await r.json())}catch{}},5000);setBusy(false);if(validKey(key))run();else endSession();
+setInterval(async()=>{if(!ready||ended||uploading)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok)sessionStatus(await r.json())}catch{}},5000);setBusy(false);if(validKey(key))run();else endSession();
 </script></body></html>
 """#
 }
