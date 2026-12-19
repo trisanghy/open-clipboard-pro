@@ -373,7 +373,7 @@ while kill -0 "$parent" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 1;
 // supplied by the browser or render untrusted HTML/SVG as web content.
 enum OCPPhoneTransfer {
     // Transport chunks bound RAM use, not total file or session size.
-    static let chunkSize=4*1024*1024
+    static let chunkSize=8*1024*1024
     static let maxAssets=80
     struct FileAsset {
         let url:URL
@@ -1038,7 +1038,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
         guard active,isUnexpired,connections[id] != nil else {close(id);return}
-        c.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] chunk,_,done,error in
+        c.receive(minimumIncompleteLength:1,maximumLength:262144){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
             var all=data
             if let chunk=chunk {all.append(chunk);self.lastActivity[id]=Date()}
@@ -1377,7 +1377,7 @@ $("dropzone").addEventListener("drop",e=>{
  }return files});
 });
 function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
- const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=15000;
+ const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=30000;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
  xhr.upload.onprogress=e=>onProgress(Math.min(buffer.byteLength,e.loaded));
  const done=()=>{if(currentXHR===xhr)currentXHR=null};
@@ -1447,9 +1447,10 @@ async function uploadFiles(prepare){
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
-  // Smaller requests avoid large in-flight buffers on mobile browsers and on
-  // the Mac's HTTP reader. A chunk counts as progress only after Mac confirms it.
-  const path="/upload/"+upload,chunk=256*1024;
+  // Use the largest bounded upload frame accepted by the Mac. Keeping this at
+  // the same 8 MiB limit as OCPPhoneUpload removes hundreds of request/response
+  // round trips for large videos while retaining bounded memory and resumability.
+  const path="/upload/"+upload,chunk=8*1024*1024;
   const progress=n=>msg(tr("Đang tải lên: ","Uploading: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
   for(let offset=0;offset<f.size;){
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
