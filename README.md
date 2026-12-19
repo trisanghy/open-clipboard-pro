@@ -125,7 +125,7 @@ Cài đặt hoặc cập nhật bằng Terminal sẽ giữ nguyên vị trí b�
 **Windows — PowerShell**
 
 ```powershell
-$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
 ```
 
 ### Khắc phục âm thanh khi dán
@@ -179,7 +179,7 @@ Phím tắt mở clipboard sử dụng Desktop đang hoạt động thay vì chu
 
 ## Cài đặt Stable mới nhất — macOS / Windows
 
-Chỉ cài bản phát hành Stable công khai; không chọn Lab, Preview hoặc artifact CI. Các trình cài kiểm tra SHA-256 trước khi thay thế ứng dụng. Thoát ứng dụng trước khi cài.
+Chỉ cài bản phát hành Stable công khai; không chọn Lab, Preview hoặc artifact CI. Các trình cài kiểm tra SHA-256 trước khi thay thế ứng dụng. Trình cài tự đóng ứng dụng cũ trước khi cập nhật, giữ dữ liệu rồi mở bản mới.
 
 **macOS · Apple Silicon / Intel**
 
