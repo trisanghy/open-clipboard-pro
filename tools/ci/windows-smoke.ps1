@@ -71,6 +71,14 @@ foreach ($arch in @('i686','x86_64')) {
     Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value) -ne [IntPtr]::Zero } "launch $arch"
     $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
     Wait-For { (Count-Items $h) -eq 0 } "isolated empty history $arch"
+    # QR manager starts closed/inactive and opens as a native themed window without exposing history.
+    [void][OCPTest]::SendMessage($h,0x111,[IntPtr]615,[IntPtr]::Zero)
+    Wait-For { [OCPTest]::FindWindow('OCPPhoneManager',[NullString]::Value) -ne [IntPtr]::Zero } "QR manager $arch"
+    $qr=[OCPTest]::FindWindow('OCPPhoneManager',[NullString]::Value)
+    foreach($id in @(2800,2801,2802,2803,2804,2805,2806,2807)){if([OCPTest]::GetDlgItem($qr,$id) -eq [IntPtr]::Zero){throw "Missing QR control $id $arch"}}
+    Capture-Window $qr "windows-$arch-qr-manager"
+    [void][OCPTest]::SendMessage($qr,0x111,[IntPtr]2807,[IntPtr]::Zero)
+    Wait-For { [OCPTest]::FindWindow('OCPPhoneManager',[NullString]::Value) -eq [IntPtr]::Zero } "QR close $arch"
     # Actual settings window and all eight pages (not tray menu).
     Capture-Window $h "windows-$arch-empty"
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]604,[IntPtr]::Zero)

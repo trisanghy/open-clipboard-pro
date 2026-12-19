@@ -38,7 +38,7 @@ static LRESULT CALLBACK renameProc(HWND h,UINT m,WPARAM w,LPARAM l){
  case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:renameWindow=nullptr;renameTarget=Clip{};return 0;
  }return DefWindowProcW(h,m,w,l);
 }
-static void renameSelected(){int i=selected();if(i<0)return;if(renameWindow){SetForegroundWindow(renameWindow);return;}renameTarget=history[i];WNDCLASSW c{};c.lpfnWndProc=renameProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPRename";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);RegisterClassW(&c);renameWindow=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Rename"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,405,166,window,nullptr,c.hInstance,nullptr);if(renameWindow){applyWindowChrome(renameWindow);ShowWindow(renameWindow,SW_SHOW);}}
+static void renameSelected(){int i=selected();if(i<0)return;if(renameWindow){SetForegroundWindow(renameWindow);return;}renameTarget=history[i];WNDCLASSW c{};c.lpfnWndProc=renameProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPRename";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);RegisterClassW(&c);renameWindow=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Rename"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,405,166,window,nullptr,c.hInstance,nullptr);if(renameWindow){styleLegacyWindow(renameWindow);ShowWindow(renameWindow,SW_SHOW);}}
 
 enum { S_NAV=2000,S_DONE=2010,S_LANG,S_LIMIT,S_PLAIN,S_CLICK,S_START,S_TOP,S_TRAY,
  S_MODE=2030,S_PALETTE=2040,S_ACCENT=2070,S_ACCENT_CUSTOM=2080,S_APP_CUSTOM,S_RESET,S_WALL,S_WALL_REMOVE,S_WALL_MINUS,S_WALL_PLUS,S_FONT_MINUS,S_FONT_PLUS,S_ROW_MINUS,S_ROW_PLUS,S_OP_MINUS,S_OP_PLUS,
@@ -124,7 +124,8 @@ static void buildSettings(HWND h){
   label(local(L"Sao lưu cục bộ",L"Local backup"),252,26);pair(S_BACKUP_EXPORT,tr(L"Export backup"),S_BACKUP_IMPORT,tr(L"Import backup"),281);
   label(local(L"Bản sao lưu DPAPI chỉ khôi phục bằng cùng tài khoản Windows. Đồng bộ thư mục liên nền tảng đang chờ triển khai.",L"DPAPI backup is tied to the same Windows account. Cross-platform folder sync is pending."),323,70);
   row(S_DATA_DIR,local(L"Mở thư mục dữ liệu",L"Open data folder"),400);
-  label(local(L"Quản lý QR qua Internet: hiện chỉ có trên macOS.",L"Internet QR management is currently macOS-only."),446,55);
+  row(S_PHONE_INFO,local(L"Quản lý clipboard qua QR · Nội bộ",L"Phone clipboard manager · Local QR"),446);
+  label(local(L"Văn bản đã chọn · Internet và tệp chưa hỗ trợ.",L"Selected text · Internet and files not yet supported."),487,44);
  }else if(settingsPage==6){
   label(L"Open Clipboard Pro v" OCP_VERSION,100);label(L"Build " OCP_BUILD,134);row(S_RELEASES,local(L"Mở trang Stable đã xác minh",L"Open verified Stable releases"),180);row(S_UPDATE_CHECK,local(L"Kiểm tra bản mới ngay",L"Check for updates now"),222);row(S_AUTO_UPDATE,toggled(local(L"Tự động kiểm tra khi ứng dụng đang chạy nền",L"Automatically check while the app is in the background"),automaticUpdates),264);
   label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum trước khi thay thế.",L"Install only after confirmation. Downloads use install/windows.ps1 and verify the checksum before replacing the app."),310,84);
@@ -190,6 +191,7 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
   else if(id==S_EXCLUDED_SAVE){excludedApps=input(GetDlgItem(h,S_EXCLUDED));settingsNotice=local(L"Đã lưu",L"Saved");}
   else if(id==S_CLEAR||id==S_BULK){SendMessageW(window,WM_COMMAND,id==S_CLEAR?CLEAR:BULK_DELETE,0);return 0;}
   else if(id==S_LAN){openLAN();return 0;}
+  else if(id==S_PHONE_INFO){openPhoneManager();return 0;}
   else if(id==S_BACKUP_EXPORT||id==S_BACKUP_IMPORT){backupDialog(id==S_BACKUP_EXPORT);return 0;}
   else if(id==S_DATA_DIR){auto dir=path.substr(0,path.find_last_of(L"\\"));ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
   else if(id==S_UPDATE_CHECK){settingsNotice=local(L"Đang kiểm tra bản Stable…",L"Checking for Stable updates…");requestUpdateCheck(false);buildSettings(h);return 0;}
