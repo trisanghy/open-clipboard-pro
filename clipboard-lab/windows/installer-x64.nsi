@@ -26,6 +26,8 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Open Clipboard Pro" SEC01
+  ; Release the old binary so a preview/stable update can be installed in place.
+  ExecWait '"$SYSDIR\taskkill.exe" /IM OpenClipboardPro.exe /T /F'
   SetOutPath "$INSTDIR"
   File "${PORTABLE_PATH}"
   Rename "$INSTDIR\OpenClipboardPro-x86_64-portable.exe" "$INSTDIR\OpenClipboardPro.exe"
@@ -34,6 +36,7 @@ Section "Open Clipboard Pro" SEC01
   CreateDirectory "$SMPROGRAMS\Open Clipboard Pro"
   CreateShortCut "$SMPROGRAMS\Open Clipboard Pro\Open Clipboard Pro.lnk" "$INSTDIR\OpenClipboardPro.exe"
   CreateShortCut "$DESKTOP\Open Clipboard Pro.lnk" "$INSTDIR\OpenClipboardPro.exe"
+  Exec '"$INSTDIR\OpenClipboardPro.exe"'
 SectionEnd
 
 Section "Uninstall"
