@@ -77,7 +77,7 @@ foreach ($arch in @('i686','x86_64')) {
     Wait-For { [OCPTest]::FindWindow('OCPSettings',[NullString]::Value) -ne [IntPtr]::Zero } "settings window $arch"
     $settings=[OCPTest]::FindWindow('OCPSettings',[NullString]::Value)
     $pages=@('general','appearance','sounds','shortcuts','privacy','data','updates','about')
-    $controls=@(2011,2030,2100,2140,2160,2180,2184,2186)
+    $controls=@(2011,2030,2100,2140,2160,2180,2184,2188)
     for($page=0;$page -lt 8;$page++){
       [void][OCPTest]::SendMessage($settings,0x111,[IntPtr](2000+$page),[IntPtr]::Zero)
       if ([OCPTest]::GetDlgItem($settings,$controls[$page]) -eq [IntPtr]::Zero){throw "Missing Settings control: $($pages[$page]) $arch"}
