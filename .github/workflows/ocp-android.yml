@@ -7,7 +7,7 @@ on:
       - '.github/workflows/ocp-android.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: ocp-android-${{ github.ref }}
   cancel-in-progress: true
@@ -43,31 +43,52 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null
           "$SDKMANAGER" "platforms;android-37.2" "ndk;29.0.14206865"
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-      - name: Unit tests and debug APK
+      - name: Configure protected Android release signing
+        working-directory: android/.work/funput/platforms/android
+        env:
+          OCP_ANDROID_KEYSTORE_B64: ${{ secrets.OCP_ANDROID_KEYSTORE_B64 }}
+          OCP_ANDROID_STORE_PASSWORD: ${{ secrets.OCP_ANDROID_STORE_PASSWORD }}
+          OCP_ANDROID_KEY_ALIAS: ${{ secrets.OCP_ANDROID_KEY_ALIAS }}
+          OCP_ANDROID_KEY_PASSWORD: ${{ secrets.OCP_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OCP_ANDROID_KEYSTORE_B64:-}" || -z "${OCP_ANDROID_STORE_PASSWORD:-}" || -z "${OCP_ANDROID_KEY_ALIAS:-}" || -z "${OCP_ANDROID_KEY_PASSWORD:-}" ]]; then
+            echo "OCP_APK_VARIANT=debug" >> "$GITHUB_ENV"
+            echo "No protected Android keystore configured; building a debug APK without claiming update compatibility."
+            exit 0
+          fi
+          printf '%s' "$OCP_ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ocp-release.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/ocp-release.jks" "$OCP_ANDROID_STORE_PASSWORD" "$OCP_ANDROID_KEY_ALIAS" "$OCP_ANDROID_KEY_PASSWORD" > keystore.properties
+          echo "OCP_APK_VARIANT=release" >> "$GITHUB_ENV"
+      - name: Unit tests and APK
         working-directory: android/.work/funput/platforms/android
         run: |
           chmod +x gradlew
-          ./gradlew :ime:testDebugUnitTest :keyboard-ui:testDebugUnitTest :app:assembleDebug --console=plain \
-            "-Pfunput.versionName=0.4.0" "-Pfunput.versionCode=$((400 + GITHUB_RUN_NUMBER))"
+          variant="${OCP_APK_VARIANT:-debug}"
+          task="assemble${variant^}"
+          ./gradlew :ime:testDebugUnitTest :keyboard-ui:testDebugUnitTest ":app:$task" --console=plain \
+            "-Pfunput.versionName=0.4.1" "-Pfunput.versionCode=$((401 + GITHUB_RUN_NUMBER))"
       - name: Verify APK and checksums
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          cp android/.work/funput/platforms/android/app/build/outputs/apk/debug/app-debug.apk artifacts/OCP-Android-0.4.0.apk
+          variant="${OCP_APK_VARIANT:-debug}"
+          cp "android/.work/funput/platforms/android/app/build/outputs/apk/$variant/app-$variant.apk" artifacts/OCP-Android-0.4.1.apk
           python3 - <<'PY'
           import zipfile
-          with zipfile.ZipFile("artifacts/OCP-Android-0.4.0.apk") as apk:
+          with zipfile.ZipFile("artifacts/OCP-Android-0.4.1.apk") as apk:
               names = set(apk.namelist())
               assert "AndroidManifest.xml" in names
               for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
                   assert f"lib/{abi}/libfunput_jni.so" in names, abi
           PY
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose artifacts/OCP-Android-0.4.0.apk
+          "$APKSIGNER" verify --verbose artifacts/OCP-Android-0.4.1.apk
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: OCP-Android-0.4.0-${{ github.run_number }}
+          name: OCP-Android-0.4.1-${{ github.run_number }}
           path: artifacts/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -76,3 +97,18 @@ jobs:
           name: android-test-reports-${{ github.run_number }}
           path: android/.work/funput/platforms/android/**/build/test-results/
           if-no-files-found: warn
+      - name: Publish Android GitHub Release asset
+        if: github.event_name == 'push' && github.ref == 'refs/heads/android'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${OCP_APK_VARIANT:-debug}" != release ]]; then
+            echo "Skipping public Android release because no protected keystore is configured."
+            exit 0
+          fi
+          tag="v0.4.1"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "Open Clipboard Pro Android v0.4.1" --notes "Android release with in-app update support."
+          fi
+          gh release upload "$tag" artifacts/OCP-Android-0.4.1.apk artifacts/SHA256SUMS --clobber
