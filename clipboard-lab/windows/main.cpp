@@ -1249,7 +1249,7 @@ static bool ocpDiscoverCommand(HWND h,int id) {
  return true;
 }
 
-#include "settings.inc"
+static void requestUpdateCheck(bool silent);\n\n#include "settings.inc"
 
 struct UpdateResult{bool silent=false,success=false,newer=false;wstring version,error;};
 static bool parseVersion(const wstring& value,int out[3]){
