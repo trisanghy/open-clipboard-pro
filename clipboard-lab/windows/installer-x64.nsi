@@ -2,7 +2,7 @@ Unicode True
 !include "MUI2.nsh"
 
 Name "Open Clipboard Pro"
-OutFile "${__FILEDIR__}/../../dist/OpenClipboardPro-x86_64-setup.exe"
+OutFile "OpenClipboardPro-x86_64-setup.exe"
 InstallDir "$LOCALAPPDATA\Open Clipboard Pro"
 InstallDirRegKey HKCU "Software\OpenClipboardPro" "InstallDir"
 RequestExecutionLevel user
@@ -21,7 +21,7 @@ SetCompressor /SOLID lzma
 
 Section "Open Clipboard Pro" SEC01
   SetOutPath "$INSTDIR"
-  File "${__FILEDIR__}/../../dist/OpenClipboardPro-x86_64-portable.exe"
+  File "OpenClipboardPro-x86_64-portable.exe"
   Rename "$INSTDIR\OpenClipboardPro-x86_64-portable.exe" "$INSTDIR\OpenClipboardPro.exe"
   WriteRegStr HKCU "Software\OpenClipboardPro" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall Open Clipboard Pro.exe"
