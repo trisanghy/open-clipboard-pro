@@ -2,25 +2,44 @@ package app.funput.funput
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.ViewGroup
 import android.widget.*
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.funput.funput.ime.clipboard.model.ClipboardEntry
 import app.funput.funput.ime.clipboard.model.OcpClipboardSearch
 import app.funput.funput.ime.clipboard.persistence.ClipboardHistoryStore
 import app.funput.funput.ime.settings.ClipboardSettings
 import java.util.UUID
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import org.json.JSONObject
 
 /** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
 class OcpClipboardActivity : Activity() {
+    companion object {
+        private const val VERSION_NAME = "0.4.1"
+        private const val VERSION_CODE = 401
+        private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases/latest"
+        private const val APK_MIME = "application/vnd.android.package-archive"
+    }
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var rows: ListView
     private lateinit var search: EditText
@@ -33,6 +52,22 @@ class OcpClipboardActivity : Activity() {
     private val selected = linkedSetOf<UUID>()
     private val queue = mutableListOf<UUID>()
     private val queuePrefs by lazy { getSharedPreferences("ocp_queue", MODE_PRIVATE) }
+    private var updateDownloadId = -1L
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != updateDownloadId) return
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            manager.query(DownloadManager.Query().setFilterById(updateDownloadId)).use { cursor ->
+                if (!cursor.moveToFirst()) return
+                val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                if (status != DownloadManager.STATUS_SUCCESSFUL) {
+                    toast("Tải bản cập nhật thất bại")
+                    return
+                }
+            }
+            installDownloadedUpdate()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,12 +85,13 @@ class OcpClipboardActivity : Activity() {
         fun bar(vararg buttons: Button) = LinearLayout(this).apply {
             buttons.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
         }
-        root.addView(TextView(this).apply { text = "OCP Clipboard • 0.3.0"; textSize = 22f })
+        root.addView(TextView(this).apply { text = "OCP Clipboard • $VERSION_NAME"; textSize = 22f })
         root.addView(TextView(this).apply { text = "Lịch sử cục bộ • Bộ gõ Funput (MIT)" })
         search = EditText(this).apply { hint = "Tìm không dấu / gần đúng"; isSingleLine = true }
         root.addView(search)
         root.addView(bar(button("LAN / Tệp") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
             button("Ghi chú") { addNote() }, button("Hàng đợi") { queueMenu() }))
+        root.addView(button("Cài đặt") { settings() })
         root.addView(bar(button("Tất cả") { filter = 0; render() },
             button("Ghim") { filter = 1; render() }, button("Yêu thích") { filter = 2; render() }))
         selectButton = button("Chọn nhiều") {
@@ -91,12 +127,18 @@ class OcpClipboardActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render()
             override fun afterTextChanged(s: Editable?) = Unit
         })
+        ContextCompat.registerReceiver(this, downloadReceiver,
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_NOT_EXPORTED)
         setContentView(root)
         render()
     }
 
     override fun onResume() { super.onResume(); load() }
-    override fun onDestroy() { worker.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(downloadReceiver) }
+        worker.shutdownNow()
+        super.onDestroy()
+    }
 
     private fun load(action: (ClipboardHistoryStore) -> List<ClipboardEntry> = { it.load() }) {
         worker.execute {
@@ -234,6 +276,111 @@ class OcpClipboardActivity : Activity() {
                 showQueue()
             }.show()
         }.setNegativeButton("Đóng", null).show()
+    }
+
+    private fun settings() {
+        AlertDialog.Builder(this)
+            .setTitle("Cài đặt OCP")
+            .setMessage("Phiên bản $VERSION_NAME ($VERSION_CODE)\n\nBản cập nhật Android được tải từ GitHub Releases chính thức của Open Clipboard Pro.")
+            .setNegativeButton("Đóng", null)
+            .setPositiveButton("Kiểm tra bản mới") { _, _ -> checkForUpdate() }
+            .show()
+    }
+
+    private data class UpdateInfo(val version: String, val url: String, val notes: String)
+
+    private fun checkForUpdate() {
+        toast("Đang kiểm tra bản cập nhật…")
+        worker.execute {
+            val result = runCatching { fetchLatestUpdate() }
+            runOnUiThread {
+                result.onFailure { toast("Không kiểm tra được bản cập nhật") }
+                    .onSuccess { update ->
+                        if (update == null) toast("Bạn đang dùng bản mới nhất")
+                        else AlertDialog.Builder(this)
+                            .setTitle("Có bản OCP mới: ${update.version}")
+                            .setMessage(update.notes.ifBlank { "Bản cập nhật mới đã sẵn sàng." })
+                            .setNegativeButton("Để sau", null)
+                            .setPositiveButton("Tải và cài đặt") { _, _ -> downloadUpdate(update) }
+                            .show()
+                    }
+            }
+        }
+    }
+
+    private fun fetchLatestUpdate(): UpdateInfo? {
+        val connection = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "Open-Clipboard-Pro-Android")
+        }
+        return try {
+            if (connection.responseCode !in 200..299) return null
+            val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            val version = release.optString("tag_name").removePrefix("v").trim()
+            if (version.isBlank() || !isNewerVersion(version, VERSION_NAME)) return null
+            val assets = release.optJSONArray("assets") ?: return null
+            var apkUrl: String? = null
+            for (index in 0 until assets.length()) {
+                val asset = assets.optJSONObject(index) ?: continue
+                val name = asset.optString("name")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkUrl = asset.optString("browser_download_url")
+                    break
+                }
+            }
+            val url = requireNotNull(apkUrl)
+            val parsed = URL(url)
+            require(parsed.protocol == "https")
+            require(parsed.host == "github.com" || parsed.host.endsWith(".githubusercontent.com"))
+            UpdateInfo(version, url, release.optString("body"))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun isNewerVersion(remote: String, local: String): Boolean {
+        fun parts(value: String) = value.split('.', '-', '+').map { it.toIntOrNull() ?: 0 }
+        val a = parts(remote); val b = parts(local)
+        for (index in 0 until maxOf(a.size, b.size)) {
+            val left = a.getOrElse(index) { 0 }; val right = b.getOrElse(index) { 0 }
+            if (left != right) return left > right
+        }
+        return false
+    }
+
+    private fun downloadUpdate(update: UpdateInfo) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            toast("Hãy bật quyền cài ứng dụng từ nguồn này rồi bấm tải lại")
+            return
+        }
+        val target = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OCP-Android-update.apk")
+        target.delete()
+        val request = DownloadManager.Request(Uri.parse(update.url))
+            .setTitle("OCP Android ${update.version}")
+            .setDescription("Đang tải bản cập nhật Open Clipboard Pro")
+            .setMimeType(APK_MIME)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setAllowedOverMetered(true)
+            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, target.name)
+        updateDownloadId = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+        toast("Đã bắt đầu tải bản cập nhật")
+    }
+
+    private fun installDownloadedUpdate() {
+        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OCP-Android-update.apk")
+        if (!file.isFile || file.length() == 0L) {
+            toast("Không tìm thấy APK đã tải")
+            return
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.ocp.files", file)
+        startActivity(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, APK_MIME)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
