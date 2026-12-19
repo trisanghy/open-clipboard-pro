@@ -1,4 +1,4 @@
-# Open Clipboard Pro Keyboard v0.4.1 — experimental
+# Open Clipboard Pro Keyboard v0.4.2 — experimental
 
 Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package ID: io.github.trisanghy.ocp. Do not modify the desktop branch or engine. Original license included.
 
@@ -9,7 +9,7 @@ Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package I
 - File picker via SAF, user-confirmed Sharesheet import and explicit system clipboard URI/text import (one file at a time, up to 5 MiB), private file storage (128 MiB/200 files), bounded PNG preview, open/share/copy URI/delete; wire PNG or actual files (receive 20 MiB/32 files, send one <=5 MiB). No automatic media collection, rich text or commitContent paste. Some editors cannot paste URI: share/open instead. No broad storage permission. No network access from the new keyboard code; includes INTERNET and Android 17 local-network permission for foreground LAN; upstream app news can use network.
 - Sensitive data: do not favorite or transmit secrets. Existing capture/expiry settings remain. No clipboard/network logs, no automatic backup, manager blocks screenshots. History and media are app-private but not encrypted at rest (trust key is encrypted). LAN protocol is experimental, not independently audited.
 - v0.4.0: authenticated UDP discovery on port 43873 is used when the saved desktop IP is unavailable, followed by the existing encrypted v3 TCP session. Foreground clipboard auto-send is opt-in and only active while the transfer screen is visible; Android does not silently read or transmit clipboard data in the background.
-- v0.4.1: the OCP manager adds Settings → Check for update. It checks the official GitHub Release over HTTPS, validates that the APK URL is GitHub-hosted, downloads through Android DownloadManager and opens the system installer using FileProvider. Android requires the user to allow installs from this source once.
+- v0.4.2: the OCP manager uses the app's generated version name/code, only accepts a newer official GitHub Release, verifies the release SHA-256, package ID and signing certificate before opening the system installer, and rejects same-version or incompatible APKs instead of surfacing Android error -7. Android requires the user to allow installs from this source once.
 
 ## v0.4.0 limits
 
