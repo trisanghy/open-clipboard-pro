@@ -23,6 +23,7 @@
 #include <gdiplus.h>
 #include <commdlg.h>
 #include <mmsystem.h>
+#include <dwmapi.h>
 #include <cmath>
 #include <iterator>
 using namespace std;
@@ -367,6 +368,25 @@ static COLORREF inkColor(){return lightTheme()?RGB(32,35,44):RGB(237,239,245);}
 static DWORD customAccent=0xFFFFFFFF;
 static COLORREF accent(){return customAccent<=0xFFFFFF?customAccent:theme==20?blendColor(appCustom,RGB(255,255,255),.38):rgbhex(palettes[paletteIndex()].accent);}
 static COLORREF muted(){return lightTheme()?RGB(92,103,119):RGB(166,171,183);}
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+// Keep every native child window on the same palette as the Mac-style main
+// surface. This also makes the Windows title bar follow the selected theme.
+static void applyWindowChrome(HWND h){
+ if(!h)return;
+ BOOL dark=lightTheme()?FALSE:TRUE;
+ COLORREF caption=panelColor(),text=inkColor();
+ DwmSetWindowAttribute(h,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
+ DwmSetWindowAttribute(h,DWMWA_CAPTION_COLOR,&caption,sizeof(caption));
+ DwmSetWindowAttribute(h,DWMWA_TEXT_COLOR,&text,sizeof(text));
+}
 static COLORREF selectedColor(){return blendColor(panelColor(),accent(),.22);}
 static void makeFonts(){if(uiFont)return;uiFont=CreateFontW(-14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");smallFont=CreateFontW(-11,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");titleFont=CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");rowFont=CreateFontW(-15,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
 static void solid(HDC dc,RECT r,COLORREF c){HBRUSH b=CreateSolidBrush(c);FillRect(dc,&r,b);DeleteObject(b);}
@@ -693,9 +713,9 @@ static LRESULT CALLBACK editProc(HWND h,UINT m,WPARAM w,LPARAM l){
 static void registerEditor(){WNDCLASSW wc{};wc.lpfnWndProc=editProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=editorClass;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&wc);}
 static void showNote(uint32_t id,bool activate=true){auto n=noteById(id);if(!n)return;auto found=noteWindows.find(id);if(found!=noteWindows.end()){ShowWindow(found->second,SW_SHOW);if(activate)SetForegroundWindow(found->second);return;}registerEditor();Editor* e=new Editor;e->floating=true;e->id=id;
  RECT r=n->rect;bool saved=r.right-r.left>=335&&r.bottom-r.top>=220&&MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr;
- HWND h=CreateWindowExW((n->floating?WS_EX_TOPMOST:0)|WS_EX_TOOLWINDOW,editorClass,tr(L"Notes"),WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_CLIPCHILDREN,saved?r.left:CW_USEDEFAULT,saved?r.top:CW_USEDEFAULT,saved?r.right-r.left:350,saved?r.bottom-r.top:290,nullptr,nullptr,GetModuleHandleW(nullptr),e);if(!h)return;noteWindows[id]=h;n=noteById(id);if(n)n->visible=true;ShowWindow(h,activate?SW_SHOW:SW_SHOWNOACTIVATE);if(activate)SetFocus(e->field);saveNotes();}
+ HWND h=CreateWindowExW((n->floating?WS_EX_TOPMOST:0)|WS_EX_TOOLWINDOW,editorClass,tr(L"Notes"),WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_CLIPCHILDREN,saved?r.left:CW_USEDEFAULT,saved?r.top:CW_USEDEFAULT,saved?r.right-r.left:350,saved?r.bottom-r.top:290,nullptr,nullptr,GetModuleHandleW(nullptr),e);if(!h)return;applyWindowChrome(h);noteWindows[id]=h;n=noteById(id);if(n)n->visible=true;ShowWindow(h,activate?SW_SHOW:SW_SHOWNOACTIVATE);if(activate)SetFocus(e->field);saveNotes();}
 static void createNote(const Clip* clip){if(!notesReadable||notes.size()>=200){MessageBoxW(window,tr(L"Could not save notes"),L"Open Clipboard Pro",MB_OK);return;}Note n;n.id=++noteCounter;if(clip){wstring text=clipText(*clip);if(auto p=imagePart(*clip))n.content.parts.push_back(*p);if(text.empty()&&n.content.parts.empty())text=label(*clip);n.content.parts.insert(n.content.parts.begin(),textPart(text));}else n.content.parts={textPart(L"")};notes.push_back(move(n));if(!saveNotes()){notes.pop_back();return;}showNote(notes.back().id);}
-static void openEditor(int i,bool floating){if(i<0||(size_t)i>=history.size())return;if(floating){createNote(&history[i]);return;}if(!canEdit(history[i])){MessageBoxW(window,tr(L"Text only for editing"),L"Open Clipboard Pro",MB_OK);return;}registerEditor();Editor stack;stack.original=history[i];HWND h=CreateWindowExW(WS_EX_DLGMODALFRAME,editorClass,tr(L"Edit content"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,470,370,window,nullptr,GetModuleHandleW(nullptr),&stack);if(!h)return;ShowWindow(h,SW_SHOW);SetFocus(stack.field);EnableWindow(window,FALSE);MSG msg;while(!stack.done&&GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}EnableWindow(window,TRUE);SetForegroundWindow(window);}
+static void openEditor(int i,bool floating){if(i<0||(size_t)i>=history.size())return;if(floating){createNote(&history[i]);return;}if(!canEdit(history[i])){MessageBoxW(window,tr(L"Text only for editing"),L"Open Clipboard Pro",MB_OK);return;}registerEditor();Editor stack;stack.original=history[i];HWND h=CreateWindowExW(WS_EX_DLGMODALFRAME,editorClass,tr(L"Edit content"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,470,370,window,nullptr,GetModuleHandleW(nullptr),&stack);if(!h)return;applyWindowChrome(h);ShowWindow(h,SW_SHOW);SetFocus(stack.field);EnableWindow(window,FALSE);MSG msg;while(!stack.done&&GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}EnableWindow(window,TRUE);SetForegroundWindow(window);}
 static void notesMenu(){POINT p;GetCursorPos(&p);HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,1,tr(L"New note"));AppendMenuW(m,MF_SEPARATOR,0,nullptr);vector<uint32_t> ids;for(const auto& n:notes){wstring title=n.title.empty()?clipText(n.content):n.title;if(title.empty())title=tr(L"Notes");for(auto& c:title)if(c==L'\r'||c==L'\n')c=L' ';if(title.size()>60)title.resize(60);ids.push_back(n.id);AppendMenuW(m,MF_STRING,(UINT)ids.size()+1,title.c_str());}UINT cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,window,nullptr);DestroyMenu(m);if(cmd==1)createNote(nullptr);else if(cmd>1&&cmd-2<ids.size())showNote(ids[cmd-2]);}
 static void closeNotesForQuit(){quitting=true;auto snapshot=noteWindows;for(const auto& x:snapshot){auto e=(Editor*)GetWindowLongPtrW(x.second,GWLP_USERDATA);syncEditor(x.second,e,false);}saveNotes();for(const auto& x:snapshot)DestroyWindow(x.second);}
 static void drawPin(HDC dc,int x,int y,COLORREF color,bool filled){glyph(dc,x,y,6,color,filled);}
@@ -766,7 +786,7 @@ static LRESULT CALLBACK shortcutProc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
  case WM_CLOSE:DestroyWindow(h);return 0;
  case WM_DESTROY:stopRecord(h);shortcutWindow=nullptr;return 0;
  }return DefWindowProcW(h,m,w,l);}
-static void openShortcuts(){if(shortcutWindow){SetForegroundWindow(shortcutWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=shortcutProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPShortcutSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);shortcutWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Shortcuts"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MAXIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,430,320,window,nullptr,wc.hInstance,nullptr);if(shortcutWindow)ShowWindow(shortcutWindow,SW_SHOW);}
+static void openShortcuts(){if(shortcutWindow){SetForegroundWindow(shortcutWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=shortcutProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPShortcutSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);shortcutWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Shortcuts"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MAXIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,430,320,window,nullptr,wc.hInstance,nullptr);if(shortcutWindow){applyWindowChrome(shortcutWindow);ShowWindow(shortcutWindow,SW_SHOW);}}
 enum { Q_LIST=800,Q_UP,Q_DOWN,Q_REMOVE,Q_NEXT,Q_CLEAR,Q_CLOSE };
 static void refreshQueue(){
  for(HWND list : {queueList,inlineQueue}){if(!list||!IsWindow(list))continue;
@@ -805,7 +825,7 @@ static LRESULT CALLBACK queueProc(HWND h,UINT m,WPARAM w,LPARAM l){
  case WM_DESTROY:queueList=nullptr;queueWindow=nullptr;return 0;
  }return DefWindowProcW(h,m,w,l);
 }
-static void openQueue(){if(queueWindow){ShowWindow(queueWindow,SW_RESTORE);SetForegroundWindow(queueWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=queueProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPQueueWindow";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);queueWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Queue"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,455,355,window,nullptr,wc.hInstance,nullptr);if(queueWindow)ShowWindow(queueWindow,SW_SHOW);}
+static void openQueue(){if(queueWindow){ShowWindow(queueWindow,SW_RESTORE);SetForegroundWindow(queueWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=queueProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPQueueWindow";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);queueWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Queue"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,455,355,window,nullptr,wc.hInstance,nullptr);if(queueWindow){applyWindowChrome(queueWindow);ShowWindow(queueWindow,SW_SHOW);}}
 static bool readEncryptedBackup(const wstring& p,vector<Clip>& clips){HANDLE h=CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE)return false;DWORD size=GetFileSize(h,nullptr);if(!size||size>cap+1024*1024){CloseHandle(h);return false;}Bytes cipher(size),data;DWORD got=0;bool ok=ReadFile(h,cipher.data(),size,&got,nullptr)&&got==size;CloseHandle(h);return ok&&crypt(cipher,data,false)&&decode(data,clips);}
 static void backupDialog(bool exporting){
  if(!historyReadable){MessageBoxW(window,vietnamese?L"Không đọc được lịch sử; giữ nguyên file gốc":L"History unreadable; original file preserved",L"Open Clipboard Pro",MB_OK|MB_ICONWARNING);return;}
@@ -848,7 +868,7 @@ static LRESULT CALLBACK soundProc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
  case WM_COMMAND:{int id=LOWORD(w);if(id==SO_DONE){DestroyWindow(h);return 0;}if(id==SO_SYSTEM){MessageBoxW(h,vietnamese?L"Windows không có công tắc chung chỉ tắt âm copy/paste. Nếu nghe âm kép, hãy tắt âm trong ứng dụng nguồn hoặc trình quản lý clipboard khác. App không tự tắt âm cảnh báo hệ thống.":L"Windows has no universal copy/paste-only mute. Disable sounds in the source app or another clipboard manager. This app does not automatically mute system alerts.",L"Open Clipboard Pro",MB_OK|MB_ICONINFORMATION);ShellExecuteW(h,L"open",L"control.exe",L"mmsys.cpl,,2",nullptr,SW_SHOWNORMAL);return 0;}if(id>=SO_LISTEN_COPY&&id<=SO_LISTEN_CUT){playCue(id-SO_LISTEN_COPY,true);return 0;}if(id==SO_THEME&&HIWORD(w)==CBN_SELCHANGE)soundTheme=max(0,(int)SendDlgItemMessageW(h,SO_THEME,CB_GETCURSEL,0,0));else if(id==SO_ENABLE){soundEnabled=IsDlgButtonChecked(h,id)==BST_CHECKED;if(!soundEnabled)PlaySoundW(nullptr,nullptr,0);}else if(id==SO_COPY)soundCopy=IsDlgButtonChecked(h,id)==BST_CHECKED;else if(id==SO_PASTE)soundPaste=IsDlgButtonChecked(h,id)==BST_CHECKED;else if(id==SO_DIRECT)soundDirect=IsDlgButtonChecked(h,id)==BST_CHECKED;else if(id==SO_SELECT_ALL)soundSelectAll=IsDlgButtonChecked(h,id)==BST_CHECKED;else if(id==SO_CUT)soundCut=IsDlgButtonChecked(h,id)==BST_CHECKED;else return 0;if(id==SO_ENABLE||id==SO_PASTE||id==SO_SELECT_ALL||id==SO_CUT)soundStatus(h,configurePasteHook());writePrefs();return 0;}
  case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:soundWindow=nullptr;return 0;
  }return DefWindowProcW(h,m,w,l);}
-static void openSounds(){if(soundWindow){SetForegroundWindow(soundWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=soundProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPSoundSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);soundWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,local(L"Âm thanh",L"Sounds"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,455,477,window,nullptr,wc.hInstance,nullptr);if(soundWindow)ShowWindow(soundWindow,SW_SHOW);}
+static void openSounds(){if(soundWindow){SetForegroundWindow(soundWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=soundProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPSoundSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);soundWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,local(L"Âm thanh",L"Sounds"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,455,477,window,nullptr,wc.hInstance,nullptr);if(soundWindow){applyWindowChrome(soundWindow);ShowWindow(soundWindow,SW_SHOW);}}
 
 static constexpr size_t syncCap=4*1024*1024;
 static bool syncGcm(const Bytes& key,const Bytes& in,Bytes& out,bool encrypting,size_t limit=syncCap){
@@ -1073,7 +1093,7 @@ static LRESULT CALLBACK lanProc(HWND h,UINT m,WPARAM w,LPARAM l){
  case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:KillTimer(h,1);ocp_lan_stop();lanWindow=nullptr;return 0;
  }return DefWindowProcW(h,m,w,l);
 }
-static void openLAN(){if(lanWindow){SetForegroundWindow(lanWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=lanProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCP-LAN-Pair";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);lanWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,lanTr(L"Ghép đôi LAN",L"LAN pairing"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,438,485,window,nullptr,wc.hInstance,nullptr);if(lanWindow)ShowWindow(lanWindow,SW_SHOW);}
+static void openLAN(){if(lanWindow){SetForegroundWindow(lanWindow);return;}WNDCLASSW wc{};wc.lpfnWndProc=lanProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCP-LAN-Pair";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);lanWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,lanTr(L"Ghép đôi LAN",L"LAN pairing"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,438,485,window,nullptr,wc.hInstance,nullptr);if(lanWindow){applyWindowChrome(lanWindow);ShowWindow(lanWindow,SW_SHOW);}}
 
 // Separate selection window avoids triggering clipboard copy/paste while choosing rows.
 // Snapshot the displayed clips; deletion matches content, not mutable history indices.
@@ -1100,7 +1120,7 @@ static LRESULT CALLBACK bulkProc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
   history.erase(remove_if(history.begin(),history.end(),chosen),history.end());serialQueue.erase(remove_if(serialQueue.begin(),serialQueue.end(),chosen),serialQueue.end());save();refresh();DestroyWindow(h);return 0;}return 0;}
  case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:bulkItems.clear();bulkWindow=nullptr;return 0;
  }return DefWindowProcW(h,m,w,l);}
-static void openBulkDelete(){if(bulkWindow){SetForegroundWindow(bulkWindow);return;}bulkItems.clear();for(size_t i:filtered)if(i<history.size())bulkItems.push_back(history[i]);if(bulkItems.empty())return;WNDCLASSW wc{};wc.lpfnWndProc=bulkProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPBulkDelete";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);bulkWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,local(L"Chọn nhiều mục để xóa",L"Select multiple to delete"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,470,420,window,nullptr,wc.hInstance,nullptr);if(bulkWindow)ShowWindow(bulkWindow,SW_SHOW);else bulkItems.clear();}
+static void openBulkDelete(){if(bulkWindow){SetForegroundWindow(bulkWindow);return;}bulkItems.clear();for(size_t i:filtered)if(i<history.size())bulkItems.push_back(history[i]);if(bulkItems.empty())return;WNDCLASSW wc{};wc.lpfnWndProc=bulkProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPBulkDelete";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);RegisterClassW(&wc);bulkWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,local(L"Chọn nhiều mục để xóa",L"Select multiple to delete"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME,CW_USEDEFAULT,CW_USEDEFAULT,470,420,window,nullptr,wc.hInstance,nullptr);if(bulkWindow){applyWindowChrome(bulkWindow);ShowWindow(bulkWindow,SW_SHOW);}else bulkItems.clear();}
 static HWND ctrl(const wchar_t* k,const wchar_t* t,DWORD style,int id){HWND h=CreateWindowExW(0,k,t,WS_CHILD|WS_VISIBLE|style,0,0,100,25,window,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);SendMessageW(h,WM_SETFONT,(WPARAM)uiFont,TRUE);return h;}
 static LRESULT CALLBACK searchPaint(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
  if(m==WM_PAINT||m==WM_PRINTCLIENT){auto result=DefSubclassProc(h,m,w,l);if(GetWindowTextLengthW(h)==0){HDC dc=m==WM_PRINTCLIENT?(HDC)w:GetDC(h);if(dc){RECT r;GetClientRect(h,&r);r.left+=2;textAt(dc,r,tr(L"Search clipboard..."),uiFont,muted());if(m==WM_PAINT)ReleaseDC(h,dc);}}return result;}
