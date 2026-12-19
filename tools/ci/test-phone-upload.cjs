@@ -138,14 +138,14 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
 }
 const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
 const android='Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36';
-const {ctx}=harness({ua:iphone,expectedChunk:256*1024});
+const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
 (async()=>{
  const data=crypto.randomBytes(3*1024*1024+123),short=crypto.randomBytes(512*1024+17);
- const h=harness({ua:iphone,expectedChunk:256*1024,failures:4,dropAfterCommit:true,dropFinish:true,failRead:true});
+ const h=harness({ua:iphone,expectedChunk:4*1024*1024,failures:4,dropAfterCommit:true,dropFinish:true,failRead:true});
  h.nodes.files.files=[file('video lớn.mov',data),file('ảnh.jpg',short),file('rỗng.txt',Buffer.alloc(0))];
  await h.nodes.files.onchange();
  assert.equal(h.completed.length,3);assert(h.completed[0].data.equals(data));assert(h.completed[1].data.equals(short));assert.equal(h.completed[2].data.length,0);
- const stats=h.stats();assert.equal(stats.maxChunk,256*1024);assert(stats.reads>3);assert(stats.failed===4&&stats.ackDropped&&stats.finishDropped&&stats.readFailed);
+ const stats=h.stats();assert.equal(stats.maxChunk,4*1024*1024);assert(stats.reads>3);assert(stats.failed===4&&stats.ackDropped&&stats.finishDropped&&stats.readFailed);
  assert.equal(stats.finishAttempts,4);assert.equal(stats.cancels,0);assert(!h.ctx.uploading);assert(!h.messages.some(x=>x.error));
  assert(h.messages.some(x=>x.value.includes('Đang thử lại')));assert(h.messages.some(x=>x.value.includes('Đã nhận: video lớn.mov')&&x.value.includes('100%')));
  console.log('PASS: iPhone Safari real Blob, FileReader fallback, 4 failed attempts, lost chunk acknowledgement, lost finish response, multiple files, empty file and exact bytes');
@@ -154,11 +154,11 @@ const {ctx}=harness({ua:iphone,expectedChunk:256*1024});
  a.nodes.files.files=[file('android.mp4',large)];await a.nodes.files.onchange();
  assert.equal(a.completed.length,1);assert(a.completed[0].data.equals(large));assert.equal(a.stats().maxChunk,8*1024*1024);assert.equal(a.stats().reads,0);
  console.log('PASS: Android 17 MiB transfer with 8 MiB frames and exact bytes');
- const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:256*1024});
- pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,256*1024);
- const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:256*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
- const stopped=harness({ua:iphone,expectedChunk:256*1024,cancel:true});stopped.nodes.files.files=[file('cancel.mov',data)];await stopped.nodes.files.onchange();assert.equal(stopped.completed.length,0);assert.equal(stopped.stats().cancels,1);assert(!stopped.ctx.uploading);
- const failed=harness({ua:iphone,expectedChunk:256*1024,failures:5});failed.nodes.files.files=[file('fail.mov',data)];await failed.nodes.files.onchange();assert.equal(failed.stats().attempts,5);assert.equal(failed.stats().cancels,1);assert(failed.messages.some(x=>x.error));assert(!failed.ctx.uploading);
+ const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:4*1024*1024});
+ pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,4*1024*1024);
+ const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:4*1024*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
+ const stopped=harness({ua:iphone,expectedChunk:4*1024*1024,cancel:true});stopped.nodes.files.files=[file('cancel.mov',data)];await stopped.nodes.files.onchange();assert.equal(stopped.completed.length,0);assert.equal(stopped.stats().cancels,1);assert(!stopped.ctx.uploading);
+ const failed=harness({ua:iphone,expectedChunk:4*1024*1024,failures:5});failed.nodes.files.files=[file('fail.mov',data)];await failed.nodes.files.onchange();assert.equal(failed.stats().attempts,5);assert.equal(failed.stats().cancels,1);assert(failed.messages.some(x=>x.error));assert(!failed.ctx.uploading);
  console.log('PASS: iPad desktop UA, Chrome iOS, cancellation, exhausted retry cleanup');
 })().catch(e=>{console.error(e);process.exitCode=1});
 const copyScript=script.slice(script.indexOf('let toastTimer;'),script.indexOf('function editCard('));

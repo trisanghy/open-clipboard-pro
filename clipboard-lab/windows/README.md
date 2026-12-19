@@ -1,4 +1,4 @@
-# Windows native v0.2.82 preview
+# Windows native v0.2.83 preview
 
 ## 🌐 Languages / Ngôn ngữ
 

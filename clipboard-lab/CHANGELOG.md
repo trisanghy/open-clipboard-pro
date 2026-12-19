@@ -1,3 +1,6 @@
+# macOS/Windows 0.2.83 — fix iOS upload CI expectations
+- Update all iPhone/iPad upload assertions to the restored 4 MiB frame size.
+
 # macOS/Windows 0.2.82 — update iOS upload test contract
 - Align the CI upload test with the faster 4 MiB iOS frame size.
 
