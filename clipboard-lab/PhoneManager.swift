@@ -1398,7 +1398,7 @@ $("dropzone").addEventListener("drop",e=>{
  }return files});
 });
 function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
- const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=120000;
+ const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=180000;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
  const total=typeof buffer.size==="number"?buffer.size:buffer.byteLength;
  xhr.upload.onprogress=e=>onProgress(Math.min(total,e.loaded));
@@ -1486,10 +1486,11 @@ async function uploadFiles(prepare){
    try{progress(0);update(await uploadStream("/upload-stream/"+upload,f,n=>progress(n)));upload=null;continue}
    catch(e){if(uploadCancelled||ended)throw e;try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{};upload=null;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");msg(tr("Truyền streaming không khả dụng; chuyển sang chế độ an toàn.","Streaming unavailable; using resumable chunks."))}
   }
-  // Use the largest bounded upload frame accepted by the Mac. Keeping this at
-  // the same 8 MiB limit as OCPPhoneUpload removes hundreds of request/response
-  // round trips for large videos while retaining bounded memory and resumability.
-  const path="/upload/"+upload,chunk=8*1024*1024;
+  // Safari on iOS can keep a large local-network Blob request at 0 B while the
+  // Photos/Files provider is materialising it. Small bounded frames avoid that
+  // stall and also make the progress indicator update immediately. Other
+  // browsers retain the faster 8 MiB frames.
+  const path="/upload/"+upload,chunk=safariUpload?1024*1024:8*1024*1024;
   for(let offset=0;offset<f.size;){
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    const end=Math.min(offset+chunk,f.size);progress(offset);
@@ -1499,7 +1500,7 @@ async function uploadFiles(prepare){
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    let next;
    for(let attempt=0;attempt<3;attempt++){
-    try{next=await uploadChunk(path+"/"+offset,buffer,()=>{});break}
+    try{next=await uploadChunk(path+"/"+offset,buffer,e=>progress(offset+e));break}
     catch(e){if(!e.retryable||uploadCancelled||ended||attempt===2)throw e;msg(tr("Đang thử lại phần tải lên: ","Retrying upload chunk: ")+f.name+" · "+bytes(offset)+" / "+bytes(f.size));await new Promise(r=>setTimeout(r,500*(attempt+1)))}
    }
    if(next!==end)throw Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));offset=next;progress(offset)

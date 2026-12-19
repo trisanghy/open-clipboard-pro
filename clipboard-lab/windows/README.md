@@ -1,4 +1,4 @@
-# Windows native v0.2.76 preview
+# Windows native v0.2.77 preview
 
 ## 🌐 Languages / Ngôn ngữ
 

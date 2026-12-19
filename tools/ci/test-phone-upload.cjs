@@ -75,7 +75,7 @@ assert(!source.includes('awaitingApproval') && !source.includes('approvePhone()'
 const phoneButton=source.split('private struct OCPPhoneButton:ButtonStyle')[1].split('func ocpPhoneTunnelSelfTest')[0];
 assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay('));
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
-assert(source.includes('xhr.timeout=120000') && source.includes('const safariUpload=') && source.includes('$('+'"files"'+').value=""'), 'Safari upload fallback and picker reset');
+assert(source.includes('xhr.timeout=180000') && source.includes('chunk=safariUpload?1024*1024:8*1024*1024') && source.includes('progress(offset+e)') && source.includes('$('+'"files"'+').value=""'), 'Safari upload fallback, progress and picker reset');
 const uploadScript=script.slice(script.indexOf('function uploadChunk('),script.indexOf('setInterval(()=>{if(ended'));
 const content=crypto.randomBytes(17*1024*1024+123); let received=Buffer.alloc(0), pending=null, dropped=false, calls=0, messages=[];
 const nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};

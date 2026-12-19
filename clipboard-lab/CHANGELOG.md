@@ -1,3 +1,7 @@
+# macOS/Windows 0.2.77 — iOS large-file upload stability
+- Safari iOS now sends 1 MiB resumable frames instead of large 8 MiB requests.
+- Upload progress is reported during each frame and the per-frame timeout is extended to 180 seconds.
+
 # macOS/Windows 0.2.76 — Windows Settings build fix
 - Restore the Windows Settings update-toggle symbols required by the current settings panel, so x86/x64 builds and installers compile again.
 
