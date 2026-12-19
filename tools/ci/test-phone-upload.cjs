@@ -75,7 +75,7 @@ assert(!source.includes('awaitingApproval') && !source.includes('approvePhone()'
 const phoneButton=source.split('private struct OCPPhoneButton:ButtonStyle')[1].split('func ocpPhoneTunnelSelfTest')[0];
 assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay('));
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
-assert(source.includes('xhr.timeout=180000') && source.includes('chunk=safariUpload?1024*1024:8*1024*1024') && source.includes('progress(offset+e)') && source.includes('$('+'"files"'+').value=""'), 'Safari upload fallback, progress and picker reset');
+assert(source.includes('xhr.timeout=60000') && source.includes('chunk=safariUpload?512*1024:8*1024*1024') && source.includes('const attempts=safariUpload?5:3') && source.includes('progress(offset+e)') && source.includes('$('+'"files"'+').value=""'), 'Safari upload fallback, sub-MiB chunks, retry, progress and picker reset');
 const uploadScript=script.slice(script.indexOf('function uploadChunk('),script.indexOf('setInterval(()=>{if(ended'));
 const content=crypto.randomBytes(17*1024*1024+123); let received=Buffer.alloc(0), pending=null, dropped=false, calls=0, messages=[];
 const nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
@@ -91,7 +91,7 @@ class FakeXHR {
 }
 const fakeFile={name:'ảnh thử.jpeg',size:content.length,slice:(a,b)=>content.subarray(a,b)};
 nodes.files.files=[fakeFile];
-const ctx={console,Blob,TextEncoder,navigator:{userAgent:'Chrome'},XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
+const ctx={console,Blob,TextEncoder,navigator:{userAgent:'iPhone; CPU iPhone OS 18_0 like Mac OS X AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1},XMLHttpRequest:FakeXHR,$:id=>nodes[id]||(nodes[id]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:t=>messages.push(t),setBusy:()=>{},bytes:n=>String(n),setTimeout:fn=>{fn();return 0},confirm:()=>true,endSession:()=>{},update:()=>{},request:async(path)=>({text:async()=>{assert.equal(path,'/upload/start');return '12345678-1234-1234-1234-123456789012'},json:async()=>{assert(path.endsWith('/finish'));assert(received.equals(content));return {}}})};
 vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
 (async()=>{await nodes.files.onchange();assert(received.equals(content));assert(dropped);assert(calls>3);assert(messages.some(x=>x.includes('Đang thử lại')));assert(!ctx.uploading);console.log('PASS: JS syntax, mobile zoom configuration, 17 MB upload with 8 MiB chunks, lost response and retry; bytes match')})().catch(e=>{console.error(e);process.exitCode=1});
 const copyScript=script.slice(script.indexOf('let toastTimer;'),script.indexOf('function editCard('));
