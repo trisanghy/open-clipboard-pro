@@ -1398,7 +1398,7 @@ $("dropzone").addEventListener("drop",e=>{
  }return files});
 });
 function uploadChunk(path,buffer,onProgress){return new Promise((resolve,reject)=>{
- const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=180000;
+ const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=60000;
  xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
  const total=typeof buffer.size==="number"?buffer.size:buffer.byteLength;
  xhr.upload.onprogress=e=>onProgress(Math.min(total,e.loaded));
@@ -1490,7 +1490,12 @@ async function uploadFiles(prepare){
   // Photos/Files provider is materialising it. Small bounded frames avoid that
   // stall and also make the progress indicator update immediately. Other
   // browsers retain the faster 8 MiB frames.
-  const path="/upload/"+upload,chunk=safariUpload?1024*1024:8*1024*1024;
+  const path="/upload/"+upload;
+   // iOS Safari's Photos/Files provider can stall after an exact 1 MiB Blob
+   // request. Keep Safari frames below that boundary; the server commits each
+   // frame atomically and can acknowledge a retried frame safely.
+   const chunk=safariUpload?512*1024:8*1024*1024;
+   const attempts=safariUpload?5:3;
   for(let offset=0;offset<f.size;){
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    const end=Math.min(offset+chunk,f.size);progress(offset);
@@ -1499,7 +1504,7 @@ async function uploadFiles(prepare){
    const buffer=f.slice(offset,end);
    if(uploadCancelled||ended)throw Error(tr("Đã hủy tải.","Upload cancelled."));
    let next;
-   for(let attempt=0;attempt<3;attempt++){
+   for(let attempt=0;attempt<attempts;attempt++){
     try{next=await uploadChunk(path+"/"+offset,buffer,e=>progress(offset+e));break}
     catch(e){if(!e.retryable||uploadCancelled||ended||attempt===2)throw e;msg(tr("Đang thử lại phần tải lên: ","Retrying upload chunk: ")+f.name+" · "+bytes(offset)+" / "+bytes(f.size));await new Promise(r=>setTimeout(r,500*(attempt+1)))}
    }
