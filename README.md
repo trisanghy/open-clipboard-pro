@@ -23,7 +23,7 @@ Một lệnh ưu tiên Stable mới nhất tương thích. Chỉ khi không có 
 **Windows — CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
 ```
 
 **macOS tùy chọn:** `--auto` ưu tiên Stable; `--stable` chỉ dùng Stable, `--ci` hoặc `--universal` là lựa chọn thử nghiệm chủ động.
@@ -45,7 +45,7 @@ Bạn đang làm việc trên Mac nhưng cần chuyển một đoạn văn bản
 
 <p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7)** — Giao diện chính hỗ trợ 8 ngôn ngữ, dù một số hộp thoại và thông báo vẫn hiển thị bằng tiếng Anh. Các bài kiểm thử CI trên hai nền tảng đã đạt. Việc dán nội dung vào Word/Craft và đồng bộ qua LAN vẫn cần được kiểm tra thêm trên thiết bị thật.
+> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.8)** — Giao diện chính hỗ trợ 8 ngôn ngữ, dù một số hộp thoại và thông báo vẫn hiển thị bằng tiếng Anh. Các bài kiểm thử CI trên hai nền tảng đã đạt. Việc dán nội dung vào Word/Craft và đồng bộ qua LAN vẫn cần được kiểm tra thêm trên thiết bị thật.
 
 ## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
@@ -102,7 +102,7 @@ Khuyến nghị lệnh tự chọn Stable trước. Các liên kết macOS dư�
 |---|---|
 | macOS Apple Silicon (ARM64) | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-arm64/macos-arm64/OpenClipboardPro-arm64.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-arm64/verified-update.json) |
 | macOS Intel / Universal | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-builds/macos/OpenClipboardPro-universal.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-verified/verified-update.json) |
-| Windows | [Cài bằng một lệnh ở trên](#càicập-nhật-bằng-một-lệnh) · [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest) |
+| Windows | [Cài bằng một lệnh ở trên](#càicập-nhật-bằng-một-lệnh) · [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest) |\n\nStable v0.2.8 có DMG Universal, EXE Windows x64/x86 và ZIP portable tương ứng.
 
 ## Cài đặt và cập nhật
 
@@ -148,11 +148,11 @@ Bản hiện tại bật mặc định âm sao chép, âm phím tắt dán (⌘V
 
 ## Ảnh chụp và kết quả kiểm thử
 
-Stable v0.2.7 — CI screenshots: macOS and Windows x64, source `6c4a8aa`. [Release](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.7).
+Stable v0.2.8 — CI screenshots: macOS and Windows x64, source `6c4a8aa`. [Release](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.8).
 
 | macOS | Windows x64 |
 |---|---|
-| <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/macos-screenshot.png" width="320" alt="macOS CI 6c4a8aa"> | <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.7/windows-x86_64.png" width="320" alt="Windows x64 CI 6c4a8aa"> |
+| <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.8/macos-screenshot.png" width="320" alt="macOS CI 6c4a8aa"> | <img src="https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.2.8/windows-x86_64.png" width="320" alt="Windows x64 CI 6c4a8aa"> |
 
 [Danh sách kiểm thử](docs/TESTING.md)
 
@@ -190,7 +190,7 @@ Chỉ cài bản phát hành Stable công khai; không chọn Lab, Preview hoặ
 **Windows · x64 / x86 (CMD / PowerShell)**
 
 ```powershell
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
 ```
 
 [GitHub Releases](https://github.com/trisanghy/open-clipboard-pro/releases)
