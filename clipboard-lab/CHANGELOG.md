@@ -1,3 +1,6 @@
+# macOS/Windows 0.2.78 — Windows updater build fix
+- Add the missing WinHTTP header required by the native Windows updater worker.
+
 # macOS/Windows 0.2.77 — iOS large-file upload stability
 - Safari iOS now sends 1 MiB resumable frames instead of large 8 MiB requests.
 - Upload progress is reported during each frame and the per-frame timeout is extended to 180 seconds.

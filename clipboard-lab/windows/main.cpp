@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wincrypt.h>
+#include <winhttp.h>
 #include <bcrypt.h>
 #include <algorithm>
 #include <cstdint>
@@ -30,7 +31,7 @@ using namespace std;
 #ifndef OCP_BUILD
 #define OCP_BUILD L"local"
 #endif
-#define OCP_VERSION L"0.2.77"
+#define OCP_VERSION L"0.2.78"
 static const wchar_t* buildTitle=L"Open Clipboard Pro v" OCP_VERSION L" - build " OCP_BUILD;
 using Bytes=vector<BYTE>;
 struct Part{wstring name;Bytes data;};
