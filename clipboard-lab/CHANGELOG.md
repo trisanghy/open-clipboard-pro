@@ -1,3 +1,6 @@
+# macOS/Windows 0.2.76 — Windows Settings build fix
+- Restore the Windows Settings update-toggle symbols required by the current settings panel, so x86/x64 builds and installers compile again.
+
 # macOS/Windows 0.2.75 — Safari large-file upload fix
 - Send each resumable upload chunk as a Blob instead of an ArrayBuffer. This fixes iOS Safari large `.mov`/`.ipa` uploads that stayed at 0 B while retaining 8 MiB retry/resume behavior.
 
