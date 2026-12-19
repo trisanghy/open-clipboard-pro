@@ -33,6 +33,7 @@ import java.util.UUID
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
@@ -42,8 +43,6 @@ import kotlin.math.roundToInt
 /** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
 class OcpClipboardActivity : Activity() {
     companion object {
-        private const val VERSION_NAME = "0.4.1"
-        private const val VERSION_CODE = 401
         private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases/latest"
         private const val APK_MIME = "application/vnd.android.package-archive"
     }
@@ -59,6 +58,7 @@ class OcpClipboardActivity : Activity() {
     private val selected = linkedSetOf<UUID>()
     private val queue = mutableListOf<UUID>()
     private val queuePrefs by lazy { getSharedPreferences("ocp_queue", MODE_PRIVATE) }
+    private val updatePrefs by lazy { getSharedPreferences("ocp_update", MODE_PRIVATE) }
     private var updateDownloadId = -1L
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -117,7 +117,7 @@ class OcpClipboardActivity : Activity() {
         header.addView(appIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
         val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
         title.addView(TextView(this).apply { text = "Open Clipboard"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); typeface = Typeface.DEFAULT_BOLD })
-        title.addView(TextView(this).apply { text = "OCP Keyboard  •  $VERSION_NAME"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
+        title.addView(TextView(this).apply { text = "OCP Keyboard  •  ${BuildConfig.VERSION_NAME}"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(44)))
         root.addView(header)
@@ -386,13 +386,13 @@ class OcpClipboardActivity : Activity() {
     private fun settings() {
         AlertDialog.Builder(this)
             .setTitle("Cài đặt OCP")
-            .setMessage("Phiên bản $VERSION_NAME ($VERSION_CODE)\n\nBản cập nhật Android được tải từ GitHub Releases chính thức của Open Clipboard Pro.")
+            .setMessage("Phiên bản ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n\nBản cập nhật Android được tải từ GitHub Releases chính thức của Open Clipboard Pro.")
             .setNegativeButton("Đóng", null)
             .setPositiveButton("Kiểm tra bản mới") { _, _ -> checkForUpdate() }
             .show()
     }
 
-    private data class UpdateInfo(val version: String, val url: String, val notes: String)
+    private data class UpdateInfo(val version: String, val url: String, val notes: String, val sha256: String)
 
     private fun checkForUpdate() {
         toast("Đang kiểm tra bản cập nhật…")
@@ -425,22 +425,37 @@ class OcpClipboardActivity : Activity() {
             if (connection.responseCode !in 200..299) return null
             val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             val version = release.optString("tag_name").removePrefix("v").trim()
-            if (version.isBlank() || !isNewerVersion(version, VERSION_NAME)) return null
+            if (version.isBlank() || !isNewerVersion(version, BuildConfig.VERSION_NAME)) return null
             val assets = release.optJSONArray("assets") ?: return null
             var apkUrl: String? = null
+            var apkSha256: String? = null
+            var fallbackUrl: String? = null
+            var fallbackSha256: String? = null
             for (index in 0 until assets.length()) {
                 val asset = assets.optJSONObject(index) ?: continue
                 val name = asset.optString("name")
                 if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = asset.optString("browser_download_url")
-                    break
+                    val digest = asset.optString("digest").removePrefix("sha256:").lowercase()
+                    val url = asset.optString("browser_download_url")
+                    if (url.isNotBlank() && digest.matches(Regex("[a-f0-9]{64}"))) {
+                        if (name == "OCP-Android-$version.apk") {
+                            apkUrl = url
+                            apkSha256 = digest
+                            break
+                        }
+                        if (fallbackUrl == null) {
+                            fallbackUrl = url
+                            fallbackSha256 = digest
+                        }
+                    }
                 }
             }
-            val url = requireNotNull(apkUrl)
+            val url = requireNotNull(apkUrl ?: fallbackUrl)
+            val sha256 = requireNotNull(apkSha256 ?: fallbackSha256)
             val parsed = URL(url)
             require(parsed.protocol == "https")
             require(parsed.host == "github.com" || parsed.host.endsWith(".githubusercontent.com"))
-            UpdateInfo(version, url, release.optString("body"))
+            UpdateInfo(version, url, release.optString("body"), sha256)
         } finally {
             connection.disconnect()
         }
@@ -464,6 +479,7 @@ class OcpClipboardActivity : Activity() {
         }
         val target = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OCP-Android-update.apk")
         target.delete()
+        updatePrefs.edit().putString("sha256", update.sha256).putString("version", update.version).apply()
         val request = DownloadManager.Request(Uri.parse(update.url))
             .setTitle("OCP Android ${update.version}")
             .setDescription("Đang tải bản cập nhật Open Clipboard Pro")
@@ -481,11 +497,68 @@ class OcpClipboardActivity : Activity() {
             toast("Không tìm thấy APK đã tải")
             return
         }
+        val error = verifyDownloadedUpdate(file)
+        if (error != null) {
+            updatePrefs.edit().clear().apply()
+            file.delete()
+            AlertDialog.Builder(this).setTitle("Không thể cập nhật OCP").setMessage(error)
+                .setPositiveButton("Đóng", null).show()
+            return
+        }
         val uri = FileProvider.getUriForFile(this, "$packageName.ocp.files", file)
         startActivity(Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, APK_MIME)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         })
+    }
+
+    private fun verifyDownloadedUpdate(file: File): String? {
+        val expectedHash = updatePrefs.getString("sha256", "").orEmpty().lowercase()
+        if (!expectedHash.matches(Regex("[a-f0-9]{64}"))) return "Bản cập nhật không có SHA-256 hợp lệ."
+        val actualHash = runCatching { sha256(file) }.getOrNull()
+            ?: return "Không thể kiểm tra toàn vẹn APK đã tải."
+        if (actualHash != expectedHash) return "APK đã tải không khớp SHA-256; đã hủy để bảo vệ dữ liệu."
+
+        val flags = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION") android.content.pm.PackageManager.GET_SIGNATURES
+        }
+        val archive = packageManager.getPackageArchiveInfo(file.path, flags)
+            ?: return "APK không đọc được hoặc bị hỏng."
+        if (archive.packageName != packageName) return "APK không thuộc Open Clipboard Pro."
+        val nextCode = if (android.os.Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        if (nextCode <= BuildConfig.VERSION_CODE.toLong()) return "Bản tải về không mới hơn bản đang dùng."
+        val installed = packageManager.getPackageInfo(packageName, flags)
+        if (certificateDigests(installed) != certificateDigests(archive)) {
+            return "Chữ ký APK không trùng bản đang cài. Cần phát hành bằng đúng keystore OCP; không thể cài đè an toàn."
+        }
+        return null
+    }
+
+    private fun certificateDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION") info.signatures
+        }
+        return signatures.orEmpty().map { signature ->
+            MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                .joinToString("") { byte -> "%02x".format(byte) }
+        }.toSet()
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
