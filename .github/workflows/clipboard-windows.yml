@@ -43,7 +43,7 @@ jobs:
           # architecture-named build for smoke tests and publish an explicit
           # portable filename plus a per-user NSIS installer.
           cp dist/OpenClipboardPro-x86_64.exe dist/OpenClipboardPro-x86_64-portable.exe
-          makensis clipboard-lab/windows/installer-x64.nsi
+          (cd dist && makensis ../clipboard-lab/windows/installer-x64.nsi)
           test -s dist/OpenClipboardPro-x86_64-portable.exe
           test -s dist/OpenClipboardPro-x86_64-setup.exe
           (cd dist && sha256sum *.exe > SHA256SUMS.txt)
