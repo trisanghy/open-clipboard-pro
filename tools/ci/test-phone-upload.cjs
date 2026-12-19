@@ -75,7 +75,7 @@ assert(!source.includes('awaitingApproval') && !source.includes('approvePhone()'
 const phoneButton=source.split('private struct OCPPhoneButton:ButtonStyle')[1].split('func ocpPhoneTunnelSelfTest')[0];
 assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay('));
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
-assert(source.includes('chunk=ios?256*1024:8*1024*1024') && source.includes('attempts=5') && source.includes('attempt===attempts-1'));
+assert(source.includes('chunk=ios?4*1024*1024:8*1024*1024') && source.includes('attempts=5') && source.includes('attempt===attempts-1'));
 assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await readUploadSlice(f,offset,end,ios)'));
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));

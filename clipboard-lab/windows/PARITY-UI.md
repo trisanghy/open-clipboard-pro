@@ -1,4 +1,4 @@
-# Windows 0.2.81 UI parity preview
+# Windows 0.2.82 UI parity preview
 
 Reference: Windows and macOS application source on main at the current lab HEAD (macOS MainView, SettingsView, OCPTheme). Windows native source, smoke checks and packaging workflows are maintained together; the Windows workflow now runs directly on main changes and also remains callable from a verified macOS build.
 

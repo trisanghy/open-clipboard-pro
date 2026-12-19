@@ -1,3 +1,6 @@
+# macOS/Windows 0.2.82 — update iOS upload test contract
+- Align the CI upload test with the faster 4 MiB iOS frame size.
+
 # macOS/Windows 0.2.81 — restore iOS upload speed
 - Increase iOS Safari upload frames from 256 KiB to 4 MiB while retaining retries, timeout protection, and server offset confirmation.
 - Keep Android/desktop at 8 MiB and remove the version mismatch from the app metadata.
