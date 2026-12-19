@@ -23,8 +23,8 @@ def overlay(src, dst):
 
 gradle = root / "app/build.gradle.kts"
 change(gradle, 'applicationId = "app.funput.funput"', 'applicationId = "io.github.trisanghy.ocp"')
-change(gradle, '?: 27', '?: 400')
-change(gradle, '?: "1.2026.70"', '?: "0.4.0"')
+change(gradle, '?: 27', '?: 401')
+change(gradle, '?: "1.2026.70"', '?: "0.4.1"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -39,7 +39,8 @@ change(manifest, '        <activity\n            android:name=".MainActivity"', 
             android:name=".MainActivity"''')
 # Direct LAN requires Android's network permission. Target 37 additionally requests local network access at runtime.
 change(manifest, '    <uses-permission android:name="android.permission.INTERNET" />', '''    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />''')
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />''')
 change(manifest, '        <activity\n            android:name="app.funput.funput.OcpClipboardActivity"', '''        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.ocp.files"
@@ -142,4 +143,4 @@ overlay("ocp_file_paths.xml", app / "res/xml/ocp_file_paths.xml")
 assets = app / "assets"
 assets.mkdir(exist_ok=True)
 shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
-print("OCP v0.4.0 overlays applied")
+print("OCP v0.4.1 overlays applied")
