@@ -629,7 +629,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
    close(){}
   }
   const metrics={},updates=[];
-  const context={Blob,Uint8Array,Uint32Array,DataView,URL,URLSearchParams,location:{href:'http://192.168.1.1/',search:''},key:'test-token',WebSocket:Socket,navigator:{deviceMemory:8},performance,setTimeout,clearTimeout,setInterval,checkUploadCancelled(){},internetUploadProfile:()=>false,segmentSHA256:async data=>crypto.createHash('sha256').update(Buffer.from(data)).digest('hex')};
+  const context={Blob,Uint8Array,Uint32Array,DataView,URL,URLSearchParams,location:{href:'http://192.168.1.1/',search:''},key:'test-token',WebSocket:Socket,navigator:{deviceMemory:8},performance,setTimeout,clearTimeout,setInterval,clearInterval,checkUploadCancelled(){},internetUploadProfile:()=>false,segmentSHA256:async data=>crypto.createHash('sha256').update(Buffer.from(data)).digest('hex')};
   const upload=vm.runInNewContext(script.slice(start,end)+';binaryUpload',context);
   const hash=await upload(file,session,n=>updates.push(n),metrics,chunk);
   assert(finished);assert.equal(frames,3);assert.equal(updates.at(-1),data.length);assert.equal(hash,crypto.createHash('sha256').update(data).digest('hex'));assert.equal(metrics.inFlightBytes,0);assert(metrics.peakInFlightBytes<=metrics.maxWindowBytes);
