@@ -1296,7 +1296,7 @@ private final class OCPPhoneSession:ObservableObject {
                     guard let hash=headers["x-ocp-sha256"] else{problem(c,id,400,"invalid_segment");return}
                     pending.appendSegment(body,offset:offset,hash:hash){[weak self] status in
                         guard let self,self.upload === pending,self.connections[id] != nil else{return}
-                        if status==200 {self.reply(c,id,200,"text/plain",Data(String(offset+Int64(body.count)).utf8))}
+                        if status==200 {self.reply(c,id,200,"text/plain",Data(String(offset+Int64(body.count)).utf8),keepAlive:headers["connection"]?.lowercased() != "close" && self.effectiveMode != .internet)}
                         else{self.problem(c,id,status,"segment_failed")}
                     };return
                 }
@@ -1386,11 +1386,17 @@ private final class OCPPhoneSession:ObservableObject {
             self.sendAsset(c,id,asset,handle,offset:offset+Int64(count))
         })
     }
-    private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil) {
+    private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil,keepAlive:Bool=false) {
         let reason=status==200 ? "OK" : "Error"
-        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
+        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: \(keepAlive ? "keep-alive" : "close")\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
         response.append(body)
-        c.send(content:response,completion:.contentProcessed{[weak self] _ in self?.close(id);after?()})
+        c.send(content:response,completion:.contentProcessed{[weak self] error in
+            guard let self else{return}
+            if keepAlive,error==nil,self.active,self.isUnexpired,self.connections[id] != nil {
+                self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,Data())
+            }else{self.close(id)}
+            after?()
+        })
     }
     static let page = #"""
 <!doctype html>
