@@ -250,3 +250,37 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  const results=await benchmark();assert.equal(sockets,15);assert.equal(Array.from(results,r=>r.lanes).join(','),'1,2,4,8');for(const r of results)assert.equal(r.bytes,r.lanes*16777216);
  console.log('PASS: WebSocket benchmark sender, handshake protocols and byte accounting');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+
+ // Compile and exercise the actual Swift segment parser, not a JS reimplementation.
+ {
+ const os=require('os'),path=require('path'),cp=require('child_process');
+ const start=source.indexOf('    static func parseBinaryFileSegment(');
+ const end=source.indexOf('    private func benchmarkSocket(',start);
+ assert(start>=0 && end>start);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-segment-'));
+ try {
+ const swift='import Foundation\nstruct Parser {\n'+source.slice(start,end)+'}\n'+`
+ func frame(_ offset:UInt64,_ length:UInt32,_ payload:Data)->Data {
+     var o=offset.bigEndian,l=length.bigEndian
+     var d=withUnsafeBytes(of:&o){Data($0)}
+     d.append(withUnsafeBytes(of:&l){Data($0)})
+     d.append(Data(repeating:0xab,count:32));d.append(payload);return d
+ }
+ let payload=Data([1,2,3])
+ let good=frame(5,3,payload)
+ let parsed=Parser.parseBinaryFileSegment(good,fileSize:8)!
+ precondition(parsed.offset==5 && parsed.payload==payload && parsed.sha256==Data(repeating:0xab,count:32))
+ for bad in [Data(good.prefix(43)),frame(0,0,Data()),frame(0,4,payload),frame(0,2,payload),frame(UInt64.max,3,payload),frame(UInt64(Int64.max),3,payload),frame(0,4194305,payload)] {
+     precondition(Parser.parseBinaryFileSegment(bad,fileSize:Int64.max)==nil)
+ }
+ precondition(Parser.parseBinaryFileSegment(good,fileSize:7)==nil)
+ precondition(Parser.parseBinaryFileSegment(good,fileSize:-1)==nil)
+ var padded=Data([0]);padded.append(good);padded.removeFirst()
+ precondition(Parser.parseBinaryFileSegment(padded,fileSize:8)?.offset==5)
+ print("PASS: binary file segment header bounds and overflow")
+ `;
+ const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
+ cp.execFileSync('swift',[file],{stdio:'inherit'});
+ } finally {fs.rmSync(dir,{recursive:true,force:true});}
+ }
