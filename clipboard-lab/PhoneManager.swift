@@ -1947,15 +1947,31 @@ function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,interne
   baseline=rate;baselineRTT=rtt;target=Math.min(max,target+(internet?1:2));return target
  }};
 }
-async function binarySegmentFrame(file,offset,end){
+async function binarySegmentFrame(file,offset,end,pool){
  const data=await file.slice(offset,end).arrayBuffer();
  if(!Number.isSafeInteger(offset)||offset<0||data.byteLength!==end-offset||!data.byteLength||data.byteLength>4194304)throw Error("Invalid binary segment");
- const hash=await segmentSHA256(data);
+ const result=pool?await pool.hash(data):{data,hash:await segmentSHA256(data)};
+ const hash=result.hash;
  if(!/^[0-9a-f]{64}$/i.test(hash))throw Error("Invalid SHA-256");
  const header=new Uint8Array(44),view=new DataView(header.buffer);
- view.setUint32(0,Math.floor(offset/4294967296));view.setUint32(4,offset%4294967296);view.setUint32(8,data.byteLength);
+ view.setUint32(0,Math.floor(offset/4294967296));view.setUint32(4,offset%4294967296);view.setUint32(8,result.data.byteLength);
  for(let i=0;i<32;i++)header[12+i]=parseInt(hash.slice(i*2,i*2+2),16);
- return new Blob([header,data]);
+ return new Blob([header,result.data]);
+}
+class BinaryHashPool {
+ constructor(count){this.slots=[];this.closed=false;this.url=null;
+  if(typeof Worker!=="function")return;
+  try{this.url=URL.createObjectURL(new Blob([segmentSHA256.toString()+';onmessage=async e=>{try{const data=e.data;const hash=await segmentSHA256(data);postMessage({data,hash},[data])}catch(error){postMessage({error:String(error)})}}'],{type:"text/javascript"}));
+   for(let i=0;i<count;i++){const worker=new Worker(this.url),slot={worker,job:null};this.slots.push(slot);
+    worker.onmessage=e=>{const job=slot.job;slot.job=null;if(job){e.data.error?job.reject(Error(e.data.error)):job.resolve(e.data)}};
+    worker.onerror=()=>{const job=slot.job;slot.job=null;if(job)job.reject(Error("Binary hash worker failed"))};
+   }
+  }catch(e){this.close();this.closed=false}
+ }
+ async hash(data){if(this.closed)throw Error("Hash pool closed");const slot=this.slots.find(x=>!x.job);if(!slot)return {data,hash:await segmentSHA256(data)};
+  return new Promise((resolve,reject)=>{slot.job={resolve,reject};try{slot.worker.postMessage(data,[data])}catch(e){slot.job=null;reject(e)}})
+ }
+ close(){this.closed=true;for(const slot of this.slots){if(slot.job)slot.job.reject(Error("Hash pool closed"));slot.worker.terminate()}this.slots=[];if(this.url){URL.revokeObjectURL(this.url);this.url=null}}
 }
 class BinaryWindow {
  constructor(size,limit){this.size=size;this.limit=limit;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
@@ -1982,8 +1998,14 @@ async function binaryUpload(file,id,progress,metrics){
   const parts=message.split(":");if(parts.length!==4||parts[0]!=="ack"||parts[1]!==session||!/^\d+$/.test(parts[2])||!/^\d+$/.test(parts[3]))throw Error(message);
   const item=window.ack(Number(parts[2]),Number(parts[3]));if(item){const now=performance.now();metrics.ackMs+=now-item.at;metrics.segments++;metrics.peakMBps=Math.max(metrics.peakMBps,item.length/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
  }catch(e){fail(e)}};
- const send=async item=>{
-  const frame=await binarySegmentFrame(file,item.offset,item.offset+item.length);check();
+ const requestedWorkers=Number(new URLSearchParams(location.search).get("wsworkers")||2);
+ const workers=[1,2,4,6,8].includes(requestedWorkers)?requestedWorkers:2;
+ const depth=Math.min(workers,Math.max(1,Math.floor(limit/4194304)));
+ const pool=new BinaryHashPool(depth),preparing=new Map();
+ metrics.workers=pool.slots.length;metrics.pipelineDepth=depth;
+ const prepare=item=>{const begin=performance.now();const job=binarySegmentFrame(file,item.offset,item.offset+item.length,pool).then(frame=>({frame}),error=>({error}));preparing.set(item.offset,job);job.then(()=>{metrics.prepareMs=(metrics.prepareMs||0)+performance.now()-begin;notify()});};
+ const send=async (item,prepared)=>{
+  const frame=prepared||await binarySegmentFrame(file,item.offset,item.offset+item.length,pool);check();
   if(!window.pending.has(item.offset))return;
   const begin=performance.now();
   while(ws.bufferedAmount+frame.size>limit+44*32){check();if(performance.now()-begin>60000)throw Error("Binary backpressure timeout");await pause(20);if(!window.pending.has(item.offset))return}
@@ -1993,15 +2015,15 @@ async function binaryUpload(file,id,progress,metrics){
   const deadline=Date.now()+60000;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
   if(ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
   while(window.acked<file.size){
-   check();let item=window.reserve();
-   if(item){report();await send(item);continue}
+   check();while(preparing.size<depth){const item=window.reserve();if(!item)break;prepare(item);report()}
+   if(preparing.size){const offset=preparing.keys().next().value,item=window.pending.get(offset);const result=await preparing.get(offset);preparing.delete(offset);if(result.error)throw result.error;await send(item,result.frame);continue}
    const overdue=Array.from(window.pending.values()).find(x=>x.sent&&performance.now()-x.at>=60000);
    if(overdue){if(overdue.retries>=2)throw Error("Binary ACK timeout");overdue.retries++;metrics.retries++;await send(overdue);continue}
    const idle=performance.now();await pause(100);if(window.bytes<limit)metrics.starvationMs+=performance.now()-idle;
   }
   check();finishing=true;ws.send(new ArrayBuffer(0));const finishDeadline=Date.now()+60000;
   while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
- }finally{ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
+ }finally{pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
 }
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
