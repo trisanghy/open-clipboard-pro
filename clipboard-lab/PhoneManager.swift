@@ -3002,8 +3002,10 @@ async function benchmarkWebSocket(){
  return results;
 }
 if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);if(!internetUploadProfile())benchmarkLaneHint=best.lanes;showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results});if(!internetUploadProfile()){try{const ws=await benchmarkWebSocket();showTransferMetrics({protocol:"HTTP / WebSocket network only",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,results:[...results.map(r=>({...r,transport:"HTTP"})),...ws]})}catch(e){msg(e.message,true)}}}catch(e){msg(e.message,true)}finally{setBusy(false)}};
-$("uploaddestination").value=localDestination()||"clipboard";
-$("uploaddestination").addEventListener("change",()=>persistDestination($("uploaddestination").value));
+if(typeof localDestination==="function"&&typeof persistDestination==="function"&&$("uploaddestination")){
+ $("uploaddestination").value=localDestination()||"clipboard";
+ $("uploaddestination").addEventListener("change",()=>persistDestination($("uploaddestination").value));
+}
 $("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
 $("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
