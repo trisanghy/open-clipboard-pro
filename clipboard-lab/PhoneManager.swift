@@ -539,6 +539,8 @@ final class OCPPhoneUpload {
     private(set) var received:Int64=0
     private(set) var lastActivity=Date()
     private var closed=false
+    private var streamWriting=false
+    private let streamIO=DispatchQueue(label:"ocp.phone.upload.io",qos:.userInitiated)
     private var lastChunkOffset:Int64 = -1
     private var lastChunkHash:SHA256.Digest?
     func acknowledges(_ data:Data,offset:Int64)->Bool{offset==lastChunkOffset && lastChunkHash==SHA256.hash(data:data) && Int64(data.count)==received-offset}
@@ -556,11 +558,25 @@ final class OCPPhoneUpload {
         }catch{try? fm.removeItem(at:folder);throw error}
     }
     func append(_ data:Data,offset:Int64,streaming:Bool=false)throws {
-        guard !closed,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!streamWriting,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
         try handle.write(contentsOf:data);lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
     }
+    // Keep file I/O off the session queue; publish committed offsets only on main.
+    func appendStream(_ data:Data,completion:@escaping (Error?)->Void){
+        guard !closed,!streamWriting,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{completion(CocoaError(.fileWriteUnknown));return}
+        streamWriting=true
+        streamIO.async { [self] in
+            let failure:Error?
+            do {try handle.write(contentsOf:data);failure=nil} catch {failure=error}
+            DispatchQueue.main.async { [self] in
+                streamWriting=false
+                if failure == nil {received+=Int64(data.count);lastChunkOffset = -1;lastChunkHash=nil;lastActivity=Date()}
+                completion(failure)
+            }
+        }
+    }
     func finish()throws {
-        guard !closed,received==size else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!streamWriting,received==size else{throw CocoaError(.fileWriteUnknown)}
         try handle.synchronize();try handle.close();closed=true
     }
     deinit{try? handle.close();try? FileManager.default.removeItem(at:folder)}
@@ -1044,10 +1060,16 @@ private final class OCPPhoneSession:ObservableObject {
     private func streamUpload(_ c:NWConnection,_ id:UUID,_ uploadID:UUID,_ headers:[String:String],_ first:Data,_ remaining:Int){
         guard active,isUnexpired,connections[id] != nil,headers["authorization"]=="Bearer "+token,
               let pending=upload,pending.id==uploadID,first.count<=remaining else{problem(c,id,400,"invalid_upload_stream");return}
-        do { if !first.isEmpty {try pending.append(first,offset:pending.received,streaming:true)} }
-        catch { problem(c,id,507,"upload_storage");return }
         lastActivity[id]=Date()
         let left=remaining-first.count
+        if !first.isEmpty {
+            pending.appendStream(first){[weak self] error in
+                guard let self=self,self.connections[id] != nil,self.upload === pending else{return}
+                if error != nil {self.upload=nil;self.problem(c,id,507,"upload_storage");return}
+                self.streamUpload(c,id,uploadID,headers,Data(),left)
+            }
+            return
+        }
         if left==0 { route(c,id,"POST","/upload/\(uploadID.uuidString)/finish",headers,Data());return }
         c.receive(minimumIncompleteLength:min(left,256*1024),maximumLength:min(left,4*1024*1024)){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
