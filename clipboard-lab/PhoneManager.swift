@@ -3189,8 +3189,8 @@ if(typeof localDestination==="function"&&typeof persistDestination==="function"&
  $("uploaddestination").value=localDestination()||"clipboard";
  $("uploaddestination").addEventListener("change",()=>persistDestination($("uploaddestination").value));
 }
-$("files").onchange=()=>{const files=Array.from($("files").files);uploadFiles(async()=>files)};
-$("folders").onchange=()=>{const files=Array.from($("folders").files);uploadFiles(async()=>zipPickedFolders(files))};
+$("files").onchange=()=>{const files=Array.from($("files").files);return uploadFiles(async()=>files)};
+$("folders").onchange=()=>{const files=Array.from($("folders").files);return uploadFiles(async()=>zipPickedFolders(files))};
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
 setInterval(async()=>{if(!ready||ended||uploading)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok)sessionStatus(await r.json())}catch{}},5000);setBusy(false);if(validKey(key))run();else endSession();
 </script></body></html>
