@@ -126,6 +126,7 @@ assert(script.includes('if(uploading||ended)return;while(previewActive<1') && sc
 assert(script.includes('worker.postMessage(data,[data])') && script.includes('data:e.data},[e.data]'));
 assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA worker timeout'));
 assert(source.includes('Self.segmentHashQueue.async') && source.includes('attributes:.concurrent'));
+assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedBytes') && source.includes('diskWriteLatencyMs'));assert(source.includes('verifyWholeFileAsync') && source.includes('whole_file_checksum'));
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
 function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
