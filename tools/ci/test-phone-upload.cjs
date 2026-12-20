@@ -30,7 +30,7 @@ assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608,33554432],receiverBufferBytes:4194304},64*1024*1024),4194304);
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[33554432],receiverBufferBytes:4194304},64*1024*1024),0);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:false,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'http-stream');
-assert(source.includes('"binaryWebSocketDefault":lan')); 
+assert(source.includes('"binaryWebSocketDefault":true') && source.includes('"binaryPreconnect":true'));
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[262144,524288,1048576,2097152,4194304,8388608,16777216,33554432],receiverBufferBytes:16777216},5*1024**3),16777216);
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[262144,524288],receiverBufferBytes:16777216},512*1024),524288);
 const controllerCode=script.slice(script.indexOf('function binaryWindowController('),script.indexOf('class BinaryWindow {'));
@@ -642,11 +642,16 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  assert(a>=0&&b>a);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-ws-protocol-'));
  try{
- const swift='import Foundation\nstruct Parser {\n'+source.slice(a,b)+'}\n'+`
+ const swift='import Foundation\nimport CryptoKit\nstruct Parser {\n'+source.slice(a,b)+'}\n'+`
  precondition(Parser.validWebSocketProtocols("ocp-file-v3,abc",protocolName:"ocp-file-v3",token:"abc"))
  precondition(Parser.validWebSocketProtocols("ocp-file-v3, abc",protocolName:"ocp-file-v3",token:"abc"))
  precondition(!Parser.validWebSocketProtocols("ocp-file-v3,wrong",protocolName:"ocp-file-v3",token:"abc"))
- precondition(!Parser.validWebSocketProtocols("ocp-file-v3,abc,extra",protocolName:"ocp-file-v3",token:"abc"))
+ precondition(Parser.validWebSocketProtocols(" extra, ocp-file-v3, abc",protocolName:"ocp-file-v3",token:"abc"))
+ precondition(!Parser.validWebSocketProtocols("ocp-file-v3,extra",protocolName:"ocp-file-v3",token:"abc"))
+ let h:[String:String] = ["host":"[::1]:8787","upgrade":" WebSocket ","connection":"keep-alive, Upgrade","sec-websocket-version":"13","sec-websocket-key":"dGhlIHNhbXBsZSBub25jZQ=="]
+ precondition(Parser.webSocketKey(h,httpVersion:"HTTP/1.1") == "dGhlIHNhbXBsZSBub25jZQ==")
+ precondition(Parser.webSocketOrigin("http://[::1]:8787",sessionAddress:"http://[::1]:8787/#abc"))
+ precondition(!Parser.webSocketOrigin("http://evil.invalid",sessionAddress:"http://[::1]:8787/#abc"))
  print("PASS: WebSocket subprotocol whitespace compatibility and strict token matching")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
