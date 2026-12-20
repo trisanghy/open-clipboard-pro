@@ -17,6 +17,17 @@ const profileCode=script.slice(script.indexOf('function internetUploadProfile()'
 for(const [protocol,hostname,expected] of [['https:','example.trycloudflare.com',true],['http:','192.168.2.47',false],['https:','localhost',false],['https:','10.0.0.1',false]])assert.equal(vm.runInNewContext(profileCode+';internetUploadProfile()',{location:{protocol,hostname}}),expected);
 console.log('PASS: internet conservative startup and congestion backoff');
 
+const transportCode=script.slice(script.indexOf('function adaptiveBinaryWindowBytes'),script.indexOf('async function uploadFiles('));
+const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,selectTransferTransport})',{navigator:{deviceMemory:8}});
+assert.equal(transport.adaptiveBinaryWindowBytes(5*1024*1024,false),8*1024*1024);
+assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,false),128*1024*1024);
+assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,true),16*1024*1024);
+assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'binary-websocket');
+assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{parallelSegments:true,version:2,chunkBytes:4194304},webSocketAvailable:true}).transport,'http-parallel');
+assert.equal(transport.selectTransferTransport({internet:true,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:null,webSocketAvailable:true}).transport,'http-stream');
+console.log('PASS: adaptive binary window and safe smart transport selection');
+
+
 // Exercise the actual shared pool scheduler with more lanes than workers.
 const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),script.indexOf('const hashFor=async'));
 assert(poolCode.includes('hashWaiters'));
