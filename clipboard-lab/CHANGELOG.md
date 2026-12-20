@@ -1,3 +1,8 @@
+# macOS LAB 0.2.95 — maximum handshake compatibility
+- Accept RFC 6455 header ordering/casing/list whitespace, fragmented HTTP upgrade reads, optional extensions/subprotocols for ticket-authenticated preconnects, and IPv6 ULA QR addresses.
+- Add QR-session-bound WebSocket preconnect tickets with adaptive timeout/retry, ping/pong handling, and immediate HTTP Parallel fallback when the socket is not ready.
+- Keep token/session ownership, Origin checks, Sec-WebSocket-Key/Accept, per-segment SHA-256, bounded receiver memory, and duplicate-upload protection unchanged.
+
 # macOS LAB 0.2.94 — extreme transfer engine
 - Add bounded Binary WebSocket continuous pipeline, cumulative ACK, whole-file SHA-256 verification and resumable reconnect.
 - Add adaptive chunk/window tiers, sticky safe transport fallback, receiver diagnostics and 1–16 lane benchmark coverage.
