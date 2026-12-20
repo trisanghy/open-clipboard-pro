@@ -1667,7 +1667,7 @@ function showTransferMetrics(report){
  $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
 }
 function internetUploadProfile(){
- return typeof location!=="undefined"&&location.protocol==="https:"&&!/^(localhost|127\\.|192\\.168\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|\\[::1\\])/.test(location.hostname);
+ return typeof location!=="undefined"&&location.protocol==="https:"&&location.hostname!=="[::1]"&&!/^(localhost$|127[.]|192[.]168[.]|10[.]|172[.](1[6-9]|2[0-9]|3[01])[.])/.test(location.hostname);
 }
 let uploadCapabilityCache=null,uploadCapabilityPending=null;
 async function uploadCapabilities(){
