@@ -60,7 +60,7 @@ assert(poolCode.includes('hashWaiters'));
 (async()=>{const workers=[{terminate(){}},{terminate(){}}];const pool=vm.runInNewContext('(()=>{'+poolCode+';return {acquireWorker,releaseWorker}})()',{workers,Promise});const a=await pool.acquireWorker(),b=await pool.acquireWorker();let assigned=false;const c=pool.acquireWorker().then(w=>{assigned=true;return w});await Promise.resolve();assert(!assigned);pool.releaseWorker(a,true);assert.strictEqual(await c,a);const d=pool.acquireWorker();pool.releaseWorker(b,false);pool.releaseWorker(a,false);assert.strictEqual(await d,null)})().catch(e=>{console.error(e);process.exitCode=1});
 
 assert(source.includes('keepAlive:Bool=false') && source.includes('self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,self.pendingHTTPBytes.removeValue(forKey:id) ?? Data())'));
-assert(source.includes('keepAlive:headers["connection"]?.lowercased() != "close"'));assert(!source.includes('keepAlive:headers["connection"]?.lowercased() != "close" && self.effectiveMode != .internet'));assert(source.includes('headers["x-ocp-restart"] != "1"'));assert(source.includes('while(uploading)await new Promise(resolve=>setTimeout(resolve,25))'));assert(source.includes('const files=Array.from($("files").files);return uploadFiles(async()=>files'));
+assert(source.includes('keepAlive:headers["connection"]?.lowercased() != "close"'));assert(!source.includes('keepAlive:headers["connection"]?.lowercased() != "close" && self.effectiveMode != .internet'));assert(source.includes('parallelChecksumBytes') && source.includes('parallelDiskWriteBytes') && source.includes('"receivedBytes":received'));assert(source.includes('headers["x-ocp-restart"] != "1"'));assert(source.includes('while(uploading)await new Promise(resolve=>setTimeout(resolve,25))'));assert(source.includes('const files=Array.from($("files").files);return uploadFiles(async()=>files'));
 // Verify parser remainder ownership and cleanup on every connection lifecycle.
 assert(source.includes('let end=boundary.upperBound+length'));
 assert(source.includes('if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}'));
@@ -154,14 +154,14 @@ assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA w
 assert(source.includes('Self.segmentHashQueue.async') && source.includes('attributes:.concurrent'));
 assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedBytes') && source.includes('diskWriteLatencyMs'));assert(source.includes('Binary WebSocket fallback') && source.includes('binaryFrameMaxBytes'));assert(source.includes('x-ocp-segment-bytes') && source.includes('let segmentBytes:Int64'));assert(source.includes('verifyWholeFileAsync') && source.includes('whole_file_checksum'));
 // Destination preference is browser-persisted, device-scoped, and shared by every transport.
-assert(page.includes('value="desktop">Desktop trên Mac') && page.includes('value="documents">Documents trên Mac'));
+assert(page.includes('value="desktop">Desktop trên Mac') && page.includes('value="documents">Documents trên Mac') && page.includes('value="movies">Movies trên Mac') && page.includes('value="music">Music trên Mac') && page.includes('value="pictures">Pictures trên Mac'));
 assert(script.includes('ocp.phone.upload.destination.v2') && script.includes('ocp.phone.device.id.v1') && script.includes('localStorage.setItem(destinationSlot'));
 assert(script.includes('"X-OCP-Device-ID":deviceID') && script.includes('request("/upload/preference"'));
 assert(source.includes('destinationPreferences') && source.includes('setDestinationPreference') && source.includes('destinationPreference(headers["x-ocp-device-id"])'));
 assert(source.includes('pending.saveDestination=requestedDestination') && source.includes('FileManager.SearchPathDirectory') && source.includes('publishSavedFileURL(destination)'));
 const destinationCode=script.slice(script.indexOf('const destinationSlot'),script.indexOf('let busy='));
 const destinationModel=vm.runInNewContext(destinationCode+';({validDestination,localDestination})',{localStorage:{getItem:()=>null,setItem:()=>{}}});
-for(const value of ['clipboard','downloads','desktop','documents'])assert(destinationModel.validDestination(value));
+for(const value of ['clipboard','downloads','desktop','documents','movies','music','pictures'])assert(destinationModel.validDestination(value));
 assert(!destinationModel.validDestination('token-or-other-secret'));
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
