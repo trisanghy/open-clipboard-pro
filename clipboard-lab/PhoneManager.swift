@@ -1542,14 +1542,6 @@ private final class OCPPhoneSession:ObservableObject {
                 let requestKey=requestDeviceID+":"+requestID
                 guard let selection=Int64(headers["x-ocp-selection-generation"] ?? ""),selection>0 else{problem(c,id,400,"invalid_selection");return}
                 guard let selectionID=Self.validDeviceIdentifier(headers["x-ocp-selection-id"]) else{problem(c,id,400,"invalid_selection");return}
-                let proof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"])
-                guard selection>retiredSelectionFloor else{problem(c,id,409,"stale_request");return}
-                if let proof,let floor=recoverySelectionFloor[proof] {
-                    guard selection>=floor else{problem(c,id,409,"stale_request");return}
-                    // A recovered identity cannot replay an equal-generation start
-                    // from its former device, even after the active upload finishes.
-                    if selection==floor,let owner=recoverySelectionOwner[proof],owner != requestDeviceID {problem(c,id,409,"stale_request");return}
-                }
                 let latest=latestUploadSelection[requestDeviceID] ?? 0
                 let latestID=latestUploadSelectionID[requestDeviceID] ?? ""
                 let sameSelection=selection==latest && selectionID==latestID
@@ -1582,8 +1574,7 @@ private final class OCPPhoneSession:ObservableObject {
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    if let proof {recoverySelectionFloor[proof]=max(recoverySelectionFloor[proof] ?? 0,selection);recoverySelectionOwner[proof]=requestDeviceID}
-                    pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.recoveryProof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"]);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
+                    pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -2104,7 +2095,7 @@ async function uploadFiles(prepare){
     if(parallel){serverMax=Math.min(32,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
    }catch{fallbackReason="Capability request failed"}
   }else fallbackReason=parallelFailure||"File below parallel threshold";
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Recovery-Proof":uploadRecoveryProof(),"X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
   const sessionStart=Date.now();
   const startTransport=async()=>{
    for(let attempt=0;attempt<3;attempt++){
