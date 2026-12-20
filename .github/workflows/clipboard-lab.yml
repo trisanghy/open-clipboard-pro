@@ -86,6 +86,8 @@ jobs:
           PY
       - name: Test phone upload chunk retry and byte integrity
         run: node tools/ci/test-phone-upload.cjs
+      - name: Test HTTP LAN SHA256 fallback
+        run: node tools/ci/test-experimental-segment.cjs
       - name: Prepare pinned Cloudflared archives (source first)
         id: cloud_vendor
         working-directory: clipboard-lab
