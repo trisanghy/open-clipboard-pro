@@ -244,6 +244,9 @@ jobs:
             git worktree add --detach "$tmp" HEAD
             git -C "$tmp" switch --orphan "$branch"
           fi
+          if [[ -f "$tmp/macos/latest.json" ]]; then
+            python3 -c 'import json,os,sys; p=json.load(open(sys.argv[1])); assert (p["build"],p["run_attempt"]) <= (int(os.environ["GITHUB_RUN_NUMBER"]),int(os.environ["GITHUB_RUN_ATTEMPT"])),"Refusing stale LAB publication"' "$tmp/macos/latest.json"
+          fi
           mkdir -p "$tmp/macos"
           cp dist/OpenClipboardPro-universal.dmg "$tmp/macos/"
           cp dist/OpenClipboardPro-universal.dmg.sha256 "$tmp/macos/"
@@ -275,5 +278,5 @@ jobs:
           git update-index --add --cacheinfo "100644,$blob,verified-update.json"
           tree=$(git write-tree)
           parent=$(git ls-remote origin refs/heads/updates/ocp-lab-universal | awk '{print $1}')
-          if [ -n "$parent" ]; then git fetch origin updates/ocp-lab-universal; commit=$(echo "LAB verified universal" | git commit-tree "$tree" -p "$parent"); else commit=$(echo "LAB verified universal" | git commit-tree "$tree"); fi
+          if [ -n "$parent" ]; then git fetch origin updates/ocp-lab-universal; git show "$parent:verified-update.json" > /tmp/lab-previous.json; python3 -c 'import json; a=json.load(open("/tmp/lab-previous.json"))["preview"]; b=json.load(open("/tmp/lab-pointer.json"))["preview"]; assert (a["build"],a["run_attempt"]) <= (b["build"],b["run_attempt"]),"Refusing stale LAB pointer"'; commit=$(echo "LAB verified universal" | git commit-tree "$tree" -p "$parent"); else commit=$(echo "LAB verified universal" | git commit-tree "$tree"); fi
           git push origin "$commit:refs/heads/updates/ocp-lab-universal"
