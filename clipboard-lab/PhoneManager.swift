@@ -576,6 +576,9 @@ final class OCPPhoneUpload {
     private var binaryWriter:OCPBinarySegmentWriter?
     private var binarySegments:[Int64:Data]=[:]
     private(set) var binaryContiguous:Int64=0
+    private(set) var binaryNeedsVerification=false
+    private var binarySuspended=false
+    var binaryResumeOffset:Int64? {binarySuspended && binaryOwner==nil && !closed ? binaryContiguous:nil}
 
     private struct BinaryQueuedSegment {
         let offset:Int64
@@ -653,6 +656,7 @@ final class OCPPhoneUpload {
         guard binaryOwner==owner else{return false}
         closed=true
         binaryOwner=nil
+        binarySuspended=false
         binaryCleanupRequested=true
         binaryWriter?.close() // stop queued disk writes; in-flight write is serialized by the writer lock
         binaryWriter=nil
@@ -758,8 +762,21 @@ final class OCPPhoneUpload {
         return true
     }
 
+    // Preserve committed contiguous data only when the hash/write pipeline is idle.
+    // A disconnect during a write still cancels atomically rather than risking a stale writer.
+    func suspendBinary(_ owner:UUID)->Bool {
+        guard binaryOwner==owner,!closed,binaryPipelineIdle,received==binaryContiguous,received>0 else{return false}
+        binaryWriter?.close();binaryWriter=nil;binaryOwner=nil
+        binarySuspended=true;lastActivity=Date();return true
+    }
     func beginBinary(_ owner:UUID)throws {
-        guard binaryOwner==nil,streamOwner==nil,!closed,!streamWriting,inFlight.isEmpty,received==0 else{throw CocoaError(.fileWriteUnknown)}
+        guard binaryOwner==nil,streamOwner==nil,!closed,!streamWriting,inFlight.isEmpty else{throw CocoaError(.fileWriteUnknown)}
+        if binarySuspended {
+            guard binaryNeedsVerification,received==binaryContiguous,binaryPipelineIdle,Date().timeIntervalSince(lastActivity)<45 else{throw CocoaError(.fileWriteUnknown)}
+            binaryWriter=try OCPBinarySegmentWriter(file:file,size:size)
+            binaryOwner=owner;binarySuspended=false;lastActivity=Date();return
+        }
+        guard received==0,!binaryNeedsVerification else{throw CocoaError(.fileWriteUnknown)}
         binaryQueue.removeAll(keepingCapacity:true)
         binaryPending.removeAll(keepingCapacity:true)
         binaryCompletions.removeAll(keepingCapacity:true)
@@ -768,7 +785,7 @@ final class OCPPhoneUpload {
         binaryPeakBufferedBytes=0;binaryChecksumNanos=0;binaryDiskWriteNanos=0
         binaryChecksumBytes=0;binaryDiskWriteBytes=0;binaryBackpressureNanos=0
         binaryBackpressureSince=nil;binaryCleanupRequested=false;binaryStarvationSince=nil;binaryStarvationNanos=0
-        binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwner=owner
+        binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwner=owner;binaryNeedsVerification=true
     }
 
     func acceptBinary(_ owner:UUID,offset:Int64,payload:Data,sha256:Data)->String {
@@ -805,7 +822,7 @@ final class OCPPhoneUpload {
 
     func endBinary(_ owner:UUID)->Bool {
         guard binaryOwner==owner,!closed,binaryPipelineIdle,received==size,binaryContiguous==size else{return false}
-        binaryWriter?.close();binaryWriter=nil;binarySegments.removeAll();binaryOwner=nil;parallel=false;return true
+        binaryWriter?.close();binaryWriter=nil;binarySegments.removeAll();binaryOwner=nil;binaryNeedsVerification=false;binarySuspended=false;parallel=false;return true
     }
     var parallel=false
     var saveToDownloads=false
@@ -901,12 +918,12 @@ final class OCPPhoneUpload {
         }catch{try? fm.removeItem(at:folder);throw error}
     }
     func append(_ data:Data,offset:Int64,streaming:Bool=false)throws {
-        guard !closed,!streamWriting,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!binaryNeedsVerification,!streamWriting,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
         try handle.write(contentsOf:data);lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
     }
     // Keep file I/O off the session queue; publish committed offsets only on main.
     func appendStream(_ data:Data,completion:@escaping (Error?)->Void){
-        guard !closed,!streamWriting,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{completion(CocoaError(.fileWriteUnknown));return}
+        guard !closed,!binaryNeedsVerification,!streamWriting,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{completion(CocoaError(.fileWriteUnknown));return}
         recordPayload(data.count,connection:streamOwner)
         streamWriting=true
         streamIO.async { [self] in
@@ -920,7 +937,7 @@ final class OCPPhoneUpload {
         }
     }
     func finish()throws {
-        guard !closed,!streamWriting,inFlight.isEmpty,received==size else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!binaryNeedsVerification,!streamWriting,inFlight.isEmpty,received==size else{throw CocoaError(.fileWriteUnknown)}
         try handle.synchronize();try handle.close();closed=true
     }
     deinit{try? handle.close();try? FileManager.default.removeItem(at:folder)}
@@ -1143,7 +1160,7 @@ private final class OCPPhoneSession:ObservableObject {
                 guard let self=self,self.active,self.generation==current,self.connections.count<32 else {c.cancel();return}
                 let id=UUID();self.connections[id]=c
                 c.stateUpdateHandler={ [weak self] state in
-                    switch state {case .failed, .cancelled:self?.close(id);default:break}
+                    switch state {case .failed, .cancelled:self?.close(id,preserveBinary:true);default:break}
                 }
                 c.start(queue:.main)
                 self.read(c,id,Data())
@@ -1401,7 +1418,18 @@ private final class OCPPhoneSession:ObservableObject {
         } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
         tunnel=nil;tunnelDirectory=nil
     }
-    private func close(_ id:UUID) { if let pending=upload,pending.binaryOwner==id {pending.cancelBinary(id);upload=nil};if upload?.streamOwner==id {upload=nil};continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
+    private func close(_ id:UUID,preserveBinary:Bool=false) {
+        if let pending=upload,pending.binaryOwner==id {
+            if preserveBinary,active,isUnexpired,pending.suspendBinary(id) {
+                DispatchQueue.main.asyncAfter(deadline:.now()+45){[weak self,weak pending] in
+                    guard let self,let pending,self.upload === pending,pending.binaryResumeOffset != nil,Date().timeIntervalSince(pending.lastActivity)>=45 else{return}
+                    self.upload=nil
+                }
+            }else{pending.cancelBinary(id);upload=nil}
+        }
+        if upload?.streamOwner==id {upload=nil}
+        continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel()
+    }
     private func checkIdle(_ id:UUID){
         DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
             guard let self,let last=self.lastActivity[id],self.connections[id] != nil else{return}
@@ -1550,7 +1578,7 @@ private final class OCPPhoneSession:ObservableObject {
             guard payload.count<126 else{self.close(id);return}
             var frame=Data([0x81,UInt8(payload.count)]);frame.append(payload)
             c.send(content:frame,completion:.contentProcessed{error in
-                if error != nil{self.close(id)}else{next()}
+                if error != nil{self.close(id,preserveBinary:true)}else{next()}
             })
         }
         func flushAck(){
@@ -1606,7 +1634,7 @@ private final class OCPPhoneSession:ObservableObject {
             receiving=true
             c.receive(minimumIncompleteLength:1,maximumLength:262144){chunk,_,done,error in
                 receiving=false
-                guard !done,error==nil,let chunk else{self.close(id);return}
+                guard !done,error==nil,let chunk else{self.close(id,preserveBinary:true);return}
                 buffered.append(chunk);self.lastActivity[id]=Date();pump()
             }
         }
@@ -1704,7 +1732,7 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 if streaming {
                     guard headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty,transfer == nil,let streamID=streamID,
-                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,pending.binaryOwner==nil,!pending.parallel,
+                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,pending.binaryOwner==nil,!pending.binaryNeedsVerification,!pending.parallel,
                           Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
                     pending.streamOwner=id
                     self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
@@ -1809,8 +1837,9 @@ private final class OCPPhoneSession:ObservableObject {
         }
         if method=="GET" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
-            guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics"),let key=UUID(uuidString:String(parts[1])),
+            guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics" || parts[2]=="resume"),let key=UUID(uuidString:String(parts[1])),
                   let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            if parts[2]=="resume"{guard let offset=pending.binaryResumeOffset,Date().timeIntervalSince(pending.lastActivity)<45 else{problem(c,id,409,"resume_unavailable");return};reply(c,id,200,"text/plain",Data(String(offset).utf8));return}
             if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport())) ?? Data());return}
             reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
         }
@@ -1821,7 +1850,7 @@ private final class OCPPhoneSession:ObservableObject {
                 let capacity=OCPPhoneUpload.binaryReceiverBufferLimit
                 let chunks=[1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
                 let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":32,"chunkBytes":4194304,
-                    "binaryWebSocket":lan,"binaryWebSocketDefault":lan,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
+                    "binaryWebSocket":lan,"binaryWebSocketDefault":lan,"binaryResume":lan,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
                     "binaryFrameMaxBytes":chunks.last ?? 4194304,"receiverBufferBytes":capacity]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
             }
@@ -1849,6 +1878,7 @@ private final class OCPPhoneSession:ObservableObject {
                 problem(c,id,409,"upload_busy");return
             }
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
+            guard !pending.binaryNeedsVerification else{problem(c,id,409,"upload_busy");return}
             if let owner=pending.streamOwner,owner != id {problem(c,id,409,"upload_busy");return}
             if parts[2]=="finish" {
                 if !pending.saveToDownloads,let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -2348,12 +2378,14 @@ class BinaryWindow {
 function queryParam(name){
  try{return typeof URLSearchParams==="function"&&typeof location!=="undefined"?new URLSearchParams(location.search).get(name):null}catch{return null}
 }
-async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
+async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resumeOffset=0){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
  const limit=Math.max(chunkBytes,Math.min(adaptiveLimit,[8,16,32,64,128].includes(requested)?requested*1048576:adaptiveLimit));
  const controller=binaryWindowController(limit,chunkBytes,requested>0),window=new BinaryWindow(file.size,controller.target,chunkBytes),session=id.toLowerCase();
+ if(!Number.isSafeInteger(resumeOffset)||resumeOffset<0||resumeOffset>file.size||(resumeOffset!==file.size&&resumeOffset%chunkBytes))throw Error("Invalid resume offset");
+ window.acked=window.cursor=resumeOffset;
  const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
  const fail=e=>{failure=failure||e;notify()};
@@ -2361,7 +2393,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  const check=()=>{checkUploadCancelled();if(failure)throw failure};
  const started=performance.now();let lastAck=started,sampleStart=started,sampleBytes=0,sampleLatency=0,sampleSegments=0;
  Object.assign(metrics,{windowSize:window.limit,maxWindowBytes:limit,inFlightBytes:0,peakInFlightBytes:0,pendingSegments:0,retries:0,backpressureMs:0,starvationMs:0,ackMs:0,segments:0,submittedBytes:0,peakMBps:0});
- const report=()=>{metrics.inFlightBytes=window.bytes;metrics.pendingSegments=window.pending.size;metrics.peakInFlightBytes=Math.max(metrics.peakInFlightBytes,window.bytes);metrics.windowSize=window.limit;metrics.windowUtilization=window.bytes/window.limit;metrics.sustainedMBps=window.acked/Math.max(1,performance.now()-started)/1000};
+ const report=()=>{metrics.inFlightBytes=window.bytes;metrics.pendingSegments=window.pending.size;metrics.peakInFlightBytes=Math.max(metrics.peakInFlightBytes,window.bytes);metrics.windowSize=window.limit;metrics.windowUtilization=window.bytes/window.limit;metrics.sustainedMBps=(window.acked-resumeOffset)/Math.max(1,performance.now()-started)/1000};
  ws.onopen=()=>{opened=true;notify()};ws.onerror=()=>fail(Error("Binary WebSocket error"));ws.onclose=()=>{if(!complete)fail(Error("Binary WebSocket disconnected"))};
  ws.onmessage=e=>{try{
   check();const message=String(e.data);
@@ -2385,6 +2417,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  try{
   const deadline=Date.now()+10000;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
   if(ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
+  if(resumeOffset)progress(resumeOffset);
   while(window.acked<file.size){
    check();while(preparing.size<depth){const item=window.reserve();if(!item)break;prepare(item);report()}
    if(preparing.size){const offset=preparing.keys().next().value,item=window.pending.get(offset);const result=await preparing.get(offset);preparing.delete(offset);if(result.error)throw result.error;await send(item,result.frame);continue}
@@ -2396,6 +2429,24 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
   while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
   return wholeHash;
  }finally{pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
+}
+async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResume){
+ let offset=0,reconnects=0;
+ while(true){
+  try{const hash=await binaryUpload(file,id,progress,metrics,chunkBytes,offset);metrics.reconnects=reconnects;metrics.resumedBytes=offset;return hash}
+  catch(error){
+   checkUploadCancelled();
+   if(!canResume||reconnects>=2||!/^Binary WebSocket (error|disconnected)$/.test(error.message))throw error;
+   let next=null;
+   for(let attempt=0;attempt<4;attempt++){
+    checkUploadCancelled();
+    try{next=uploadAck(await (await request("/upload/"+id+"/resume",{timeoutMs:3000})).text());break}
+    catch(e){if(e.http===403)throw e;if(e.http===404)break;await new Promise(r=>setTimeout(r,250*(attempt+1)))}
+   }
+   if(!Number.isSafeInteger(next)||next<=0||next<offset||next>file.size||(next!==file.size&&next%chunkBytes))throw error;
+   offset=next;reconnects++;
+  }
+ }
 }
 function adaptiveBinaryWindowBytes(fileSize,internet=false){
  const memory=Number(navigator.deviceMemory)||4;
@@ -2468,7 +2519,7 @@ async function uploadFiles(prepare){
    transferMode="Binary WebSocket";liveTransfer.lanes=1;
    let wholeHash;
    try{
-    wholeHash=await binaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes);
+    wholeHash=await reconnectBinaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes,transportCapability?.binaryResume===true);
    }catch(error){
     checkUploadCancelled();if(error.http===403)throw error;
     fallbackReason="Binary WebSocket fallback: "+String(error.message||error);

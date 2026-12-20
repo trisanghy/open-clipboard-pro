@@ -453,6 +453,23 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(gap.acceptBinary(owner,offset:0,payload:head,sha256:Data(SHA256.hash(data:head)))=="ack")
  precondition(gap.binaryContiguous==4194305)
  precondition(gap.endBinary(owner))
+ // Disconnect with committed contiguous bytes; preserve the file and reopen under a new owner.
+ let resume=try OCPPhoneUpload(name:"resume",size:4194305)
+ try resume.beginBinary(owner)
+ precondition(resume.acceptBinary(owner,offset:0,payload:head,sha256:Data(SHA256.hash(data:head)))=="ack")
+ precondition(resume.suspendBinary(owner))
+ precondition(resume.binaryResumeOffset==4194304 && resume.binaryNeedsVerification)
+ precondition(resume.binaryOwner==nil)
+ do {try resume.finish();fatalError("unverified upload published")} catch {}
+ try resume.beginBinary(other)
+ precondition(resume.binaryResumeOffset==nil && resume.received==4194304)
+ precondition(resume.acceptBinary(owner,offset:4194304,payload:tail,sha256:Data(SHA256.hash(data:tail)))=="invalid_session")
+ precondition(resume.acceptBinary(other,offset:4194304,payload:tail,sha256:Data(SHA256.hash(data:tail)))=="ack")
+ precondition(resume.endBinary(other));try resume.finish()
+ let resumedData=try Data(contentsOf:resume.file)
+ precondition(resumedData==head+tail)
+ print("PASS: idle binary receiver reconnect retains committed offset and rejects old owner")
+
 
  // The continuous receiver accepts several out-of-order segments while the
  // bounded hash/disk pipeline is still draining. Completion is the write ACK.
@@ -577,3 +594,13 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
   assert(finished);assert.equal(frames,3);assert.equal(updates.at(-1),data.length);assert.equal(hash,crypto.createHash('sha256').update(data).digest('hex'));assert.equal(metrics.inFlightBytes,0);assert(metrics.peakInFlightBytes<=metrics.maxWindowBytes);
   console.log('PASS: actual JS binary sender with 8 MiB frames, CACK, whole-file SHA-256 and bounded window against mock receiver');
  })().catch(e=>{console.error(e);process.exitCode=1});
+
+(async()=>{
+ const fn=script.slice(script.indexOf('async function reconnectBinaryUpload('),script.indexOf('function adaptiveBinaryWindowBytes('));
+ let offsets=[],calls=0;const chunk=4194304,id='12345678-1234-1234-1234-123456789012',file={size:3*chunk},metrics={};
+ const context={binaryUpload:async(_f,_id,_p,_m,_chunk,offset)=>{offsets.push(offset);if(offset===0)throw Error('Binary WebSocket disconnected');return 'verified-hash'},request:async(path)=>{assert.equal(path,'/upload/'+id+'/resume');calls++;return {text:async()=>String(chunk)}},uploadAck:Number,checkUploadCancelled(){},setTimeout,clearTimeout};
+ const retry=vm.runInNewContext(fn+';reconnectBinaryUpload',context);
+ assert.equal(await retry(file,id,()=>{},metrics,chunk,true),'verified-hash');assert.deepEqual(offsets,[0,chunk]);assert.equal(calls,1);assert.equal(metrics.resumedBytes,chunk);assert.equal(metrics.reconnects,1);
+ context.request=async()=>({text:async()=>String(chunk+1)});offsets=[];await assert.rejects(()=>retry(file,id,()=>{},{},chunk,true),/disconnected/);assert.deepEqual(offsets,[0]);
+ console.log('PASS: binary reconnect resumes at trusted aligned receiver offset; invalid offsets rejected');
+})().catch(e=>{console.error(e);process.exitCode=1});
