@@ -2,8 +2,11 @@ name: OCP experimental macOS DMG
 on:
   push:
     branches: [experiment/ocp-double-buffering]
+concurrency:
+  group: ocp-lab-ota
+  cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   macos:
     runs-on: macos-15
@@ -178,6 +181,8 @@ jobs:
           raise SystemExit('Clipboard fixture was not captured after bounded retries; inspect launch.log')
           PY
           echo "Native app survived launch and real clipboard smoke."
+      - name: Publish verified LAB ARM64 OTA
+        run: bash tools/ci/publish-arm64.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ocp-experimental-arm64
@@ -222,3 +227,53 @@ jobs:
           path: |
             dist/OpenClipboardPro-universal.dmg
             dist/OpenClipboardPro-universal.dmg.sha256
+
+      - name: Publish LAB Universal DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=lab-preview-builds
+          root="$PWD"
+          tmp="$(mktemp -d)"
+          rmdir "$tmp"
+          trap 'git worktree remove --force "$tmp" 2>/dev/null || true' EXIT
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch --depth=1 --no-tags origin "refs/heads/$branch"
+            git worktree add --detach "$tmp" FETCH_HEAD
+          else
+            git worktree add --detach "$tmp" HEAD
+            git -C "$tmp" switch --orphan "$branch"
+          fi
+          mkdir -p "$tmp/macos"
+          cp dist/OpenClipboardPro-universal.dmg "$tmp/macos/"
+          cp dist/OpenClipboardPro-universal.dmg.sha256 "$tmp/macos/"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'dist/stage/Open Clipboard Pro.app/Contents/Info.plist')"
+          digest="$(awk '{print $1}' dist/OpenClipboardPro-universal.dmg.sha256)"
+          python3 - "$tmp/macos/latest.json" "$version" "$digest" <<'PY'
+          import os,json,sys
+          path,version,digest=sys.argv[1:]
+          with open(path,"w") as f:
+              json.dump(dict(version=version,sha256=digest,source_sha=os.environ["GITHUB_SHA"],run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),build=int(os.environ["GITHUB_RUN_NUMBER"])),f)
+          PY
+          git -C "$tmp" config user.name 'github-actions[bot]'
+          git -C "$tmp" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$tmp" add macos
+          git -C "$tmp" commit -m "Clipboard macOS preview $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          git -C "$tmp" push origin "HEAD:refs/heads/$branch"
+      - name: Publish LAB Universal pointer
+        run: |
+          set -euo pipefail
+          git fetch origin lab-preview-builds
+          revision=$(git rev-parse FETCH_HEAD)
+          git show "$revision:macos/latest.json" > /tmp/lab-manifest.json
+          python3 -c 'import json,sys; p=json.load(open("/tmp/lab-manifest.json")); assert p["source_sha"]==sys.argv[2]; json.dump(dict(schema=1,revision=sys.argv[1],preview=p),open("/tmp/lab-pointer.json","w"))' "$revision" "$GITHUB_SHA"
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          export GIT_INDEX_FILE="$(mktemp -u)"
+          git read-tree --empty
+          blob=$(git hash-object -w /tmp/lab-pointer.json)
+          git update-index --add --cacheinfo "100644,$blob,verified-update.json"
+          tree=$(git write-tree)
+          parent=$(git ls-remote origin refs/heads/updates/ocp-lab-universal | awk '{print $1}')
+          if [ -n "$parent" ]; then git fetch origin updates/ocp-lab-universal; commit=$(echo "LAB verified universal" | git commit-tree "$tree" -p "$parent"); else commit=$(echo "LAB verified universal" | git commit-tree "$tree"); fi
+          git push origin "$commit:refs/heads/updates/ocp-lab-universal"
