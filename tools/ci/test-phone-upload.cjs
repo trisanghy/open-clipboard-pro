@@ -376,7 +376,31 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  try failing.beginBinary(owner);try failing.failForTest()
  precondition(failing.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="upload_storage")
  precondition(failing.received==0)
- print("PASS: receiver session, checksum, duplicate, overlap and disk failure")
+ precondition(failing.cancelBinary(owner))
+ precondition(!FileManager.default.fileExists(atPath:failing.folder.path))
+ precondition(!failing.cancelBinary(owner))
+ precondition(!upload.cancelBinary(owner))
+ precondition(FileManager.default.fileExists(atPath:upload.file.path))
+ let cancelled=try OCPPhoneUpload(name:"cancel",size:4194304)
+ try cancelled.beginBinary(owner)
+ let large=Data(repeating:7,count:4194304)
+ var outcome:String?
+ cancelled.acceptBinaryAsync(owner,offset:0,payload:large,sha256:Data(SHA256.hash(data:large))){outcome=$0}
+ precondition(!cancelled.cancelBinary(other))
+ precondition(cancelled.cancelBinary(owner))
+ let deadline=Date().addingTimeInterval(5)
+ while outcome==nil && Date()<deadline{RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(outcome=="invalid_session")
+ precondition(cancelled.received==0 && cancelled.binaryOwner==nil)
+ precondition(!FileManager.default.fileExists(atPath:cancelled.folder.path))
+ for reason in ["disconnect","timeout"] {
+     let abandoned=try OCPPhoneUpload(name:reason,size:8)
+     try abandoned.beginBinary(owner)
+     precondition(abandoned.cancelBinary(owner))
+     precondition(!abandoned.cancelBinary(owner))
+     precondition(!FileManager.default.fileExists(atPath:abandoned.folder.path))
+ }
+ print("PASS: receiver cancellation, stale ACK suppression and temporary cleanup")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
  cp.execFileSync('swift',[file],{stdio:'inherit'});
