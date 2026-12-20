@@ -1,4 +1,4 @@
-# Windows native v0.2.84 preview
+# Windows native v0.2.98 preview
 
 ## 🌐 Languages / Ngôn ngữ
 
@@ -29,4 +29,10 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
 
 
-See [Vietnamese README](../../README.md) / [English README](../../README.en.md), [LAN setup](../../docs/LAN-PAIRING.md) and [feature parity](../../docs/PARITY.md). Native x86/x64 Win32; Windows 7 SP1 is an unverified API target. Vietnamese default, 50 sound themes / 250 cues, multi-selection (Ctrl+A, Ctrl+D, Shift/Ctrl-click), batch paste up to 1,000 items and 1 GiB input on x64 (64 MiB on x86), native file groups, encrypted LAN sync. Automatic threshold defaults to 5 MiB, freely editable; 0 removes the configured threshold, actual packet capacity is RAM/peer bounded. DPAPI history and notes, backups, 23 configurable shortcuts. GitHub Actions builds and smoke-tests both architectures; the x64 preview additionally publishes a single-file portable EXE and a per-user NSIS installer EXE. The verified preview files are available on the [windows-preview-builds branch](https://github.com/trisanghy/open-clipboard-pro/tree/windows-preview-builds/windows).
+See [Vietnamese README](../../README.md) / [English README](../../README.en.md), [LAN setup](../../docs/LAN-PAIRING.md) and [feature parity](../../docs/PARITY.md).
+
+### QR clipboard manager
+
+The Windows QR manager mirrors the macOS sharing flow with Local HTTP and Internet HTTPS modes. It shares text, PNG previews and existing file assets; a phone can also upload files to Windows in bounded 4 MiB chunks. New uploads are staged under the app data directory and are not added to history until **Apply & save** is confirmed. A later upload cancels an unfinished upload, and closing or discarding the session removes uncommitted staged files. Rich text is intentionally read-only in this Windows web editor. Internet mode downloads and SHA-256 verifies Cloudflared before exposing the QR link.
+
+The Windows implementation still needs physical phone/network verification for Cloudflared relay, DPI/scale variants, and popup placement. Cross-platform folder backup sync and complete localization of newly added native strings remain separate gaps. Native x86/x64 Win32; Windows 7 SP1 is an unverified API target. Vietnamese default, 50 sound themes / 250 cues, multi-selection (Ctrl+A, Ctrl+D, Shift/Ctrl-click), batch paste up to 1,000 items and 1 GiB input on x64 (64 MiB on x86), native file groups, encrypted LAN sync. Automatic threshold defaults to 5 MiB, freely editable; 0 removes the configured threshold, actual packet capacity is RAM/peer bounded. DPAPI history and notes, backups, 23 configurable shortcuts. GitHub Actions builds and smoke-tests both architectures; the x64 preview additionally publishes a single-file portable EXE and a per-user NSIS installer EXE. The verified preview files are available on the [windows-preview-builds branch](https://github.com/trisanghy/open-clipboard-pro/tree/windows-preview-builds/windows).
