@@ -1767,11 +1767,14 @@ const $=id=>document.getElementById(id),items=$("items"),status=$("status"),inpu
 const destinationSlot="ocp.phone.upload.destination.v2",deviceSlot="ocp.phone.device.id.v1";
 const validDestination=v=>["clipboard","downloads","desktop","documents","movies","music","pictures"].includes(v);
 function stableDeviceID(){
- try{const saved=localStorage.getItem(deviceSlot);if(/^[A-Za-z0-9._:-]{8,128}$/.test(saved||""))return saved;
-  const value=globalThis.crypto?.randomUUID?.()||"ocp-"+Array.from(globalThis.crypto?.getRandomValues?.(new Uint8Array(16))||Uint8Array.from({length:16},()=>Math.floor(Math.random()*256)),b=>b.toString(16).padStart(2,"0")).join("");
-  if(/^[A-Za-z0-9._:-]{8,128}$/.test(value)){localStorage.setItem(deviceSlot,value);return value}
- }catch{}
- return "ocp-session-"+Math.random().toString(36).slice(2)+Date.now().toString(36);
+ const valid=v=>/^[A-Za-z0-9._:-]{8,128}$/.test(v||"");
+ let saved=null;
+ try{saved=localStorage.getItem(deviceSlot)}catch{}
+ if(!valid(saved)){try{saved=sessionStorage.getItem(deviceSlot)}catch{}}
+ if(!valid(saved))saved=globalThis.crypto?.randomUUID?.()||"ocp-"+Array.from(globalThis.crypto?.getRandomValues?.(new Uint8Array(16))||Uint8Array.from({length:16},()=>Math.floor(Math.random()*256)),b=>b.toString(16).padStart(2,"0")).join("");
+ try{localStorage.setItem(deviceSlot,saved)}catch{}
+ try{sessionStorage.setItem(deviceSlot,saved)}catch{}
+ return saved;
 }
 const deviceID=stableDeviceID();
 function localDestination(){try{const value=localStorage.getItem(destinationSlot);return validDestination(value)?value:null}catch{return null}}
@@ -2248,7 +2251,7 @@ async function uploadFiles(prepare){
    catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
   }
   await completeTransfer(result,{transferElapsedMs,transferSustainedMBps:f.size/Math.max(1,transferElapsedMs)/1000});
- }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){rememberUploadID(null);request("/upload/"+upload+"/cancel",{method:"POST",timeoutMs:8000}).catch(()=>{})}if(!ended){if(lastReport)showTransferMetrics({...lastReport,active:false,error:String(e.message||e),httpStatus:e.http??null,errorCode:e.code??null});msg(e.message,true)}}
+ }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST",timeoutMs:3000});rememberUploadID(null)}catch{}}if(!ended){if(lastReport)showTransferMetrics({...lastReport,active:false,error:String(e.message||e),httpStatus:e.http??null,errorCode:e.code??null});msg(e.message,true)}}
  finally{clearInterval(heartbeat);uploading=false;currentXHR=null;if(currentUploadAbort===uploadAbortController)currentUploadAbort=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
 async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
