@@ -2227,8 +2227,6 @@ async function uploadFiles(prepare){
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
   if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
-  const isAndroid=/Android/i.test(navigator.userAgent);
-  const isMobile=isIOS||isAndroid;
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false,streaming=false,streamChunk=33554432,fallbackReason="",serverMax=8,receiverBytes=48*1048576;
   const internet=internetUploadProfile(),availableAt=Date.now();
@@ -2236,7 +2234,7 @@ async function uploadFiles(prepare){
   if(!parallelFailure&&f.size>=16*1048576){
    try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.segmentIntegrity===false;
     if(parallel){serverMax=Math.min(8,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576;
-     if(!isMobile&&!internet&&cap.streamingSegments===true&&f.size>=32*1048576){
+     if(!isIOS&&!internet&&cap.streamingSegments===true&&f.size>=32*1048576){
       const sc=Number(cap.streamChunkBytes)||33554432;
       if(sc===16777216||sc===33554432){streaming=true;streamChunk=sc}
      }
