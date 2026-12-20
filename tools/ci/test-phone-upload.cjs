@@ -22,7 +22,7 @@ const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,c
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024*1024,false),8*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,false),128*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,true),16*1024*1024);
-assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),256*1024*1024);
+assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),128*1024*1024);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'binary-websocket');
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{parallelSegments:true,version:2,chunkBytes:4194304},webSocketAvailable:true}).transport,'http-parallel');
 assert.equal(transport.selectTransferTransport({internet:true,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:null,webSocketAvailable:true}).transport,'http-stream');
@@ -41,6 +41,8 @@ assert.equal(wsCtrl.observe(5,200),8*1048576);assert.equal(wsCtrl.observe(30,50)
 for(let i=0;i<50;i++)wsCtrl.observe(50,50);assert.equal(wsCtrl.target,128*1048576);
 assert.equal(wsCtrl.observe(0,0,true),64*1048576);
 const fixed=makeWindow(32*1048576,4194304,true);assert.equal(fixed.observe(0,0,true),32*1048576);
+const rateFn=script.slice(script.indexOf('function binaryRateGuard('),script.indexOf('function binaryWindowController('));
+const makeGuard=vm.runInNewContext(rateFn+';binaryRateGuard');const rate=makeGuard();assert(!rate.observe(10e6,2000));assert(!rate.observe(10e6,2000));assert(rate.observe(10e6,2000));assert(!rate.observe(100e6,2000));
 console.log('PASS: adaptive binary window and safe smart transport selection');
 
 
@@ -137,7 +139,7 @@ assert(source.includes('chunk=ios?4*1024*1024:8*1024*1024') && source.includes('
 assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await readUploadSlice(f,offset,end,ios)'));
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
-assert(script.includes('xhr.open("POST","/upload-stream/"+upload,true)') && script.includes('if(!parallel&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0)'));
+assert(script.includes('xhr.open("POST","/upload-stream/"+upload,true)') && script.includes('if(!parallel&&!transportHealth.parallelFailure&&!transportHealth.binaryFailure&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
 assert(script.includes('worker.postMessage(data,[data])') && script.includes('data:e.data},[e.data]'));
 assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA worker timeout'));
@@ -146,7 +148,7 @@ assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedByt
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
 function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
-function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommit=false,dropFinish=false,failRead=false,cancel=false,streamFail=false,parallel=false,binary=false}){
+function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommit=false,dropFinish=false,failRead=false,cancel=false,streamFail=false,parallel=false,binary=false,parallelFail=false}){
  let ctx,active=null,completed=[],attempts=0,maxChunk=0,reads=0,requests=0,finishAttempts=0,cancels=0,streams=0;
  let readFailed=false,ackDropped=false,finishDropped=false,failed=0;
  const messages=[],nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
@@ -186,6 +188,7 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
    return response(active.id);
   }
   if(active?.parallel&&/\/\d+$/.test(path)){
+   if(parallelFail)throw Error("HTTP parallel unavailable");
    const offset=Number(path.split('/').pop()),data=Buffer.from(opts.body);assert.equal(opts.headers['X-OCP-SHA256'],crypto.createHash('sha256').update(data).digest('hex'));assert.equal(offset%4194304,0);assert.equal(data.length,Math.min(4194304,active.size-offset));concurrent++;peak=Math.max(peak,concurrent);await new Promise(r=>setTimeout(r,offset%8388608===0?15:1));concurrent--;if(active.segments.has(offset)){assert(active.segments.get(offset).equals(data));segmentRetries++}else{active.segments.set(offset,data);active.received+=data.length;if(dropAfterCommit&&!ackDropped){ackDropped=true;throw Error('lost segment acknowledgement')}}return response(String(offset+data.length));
   }
   if(path.endsWith('/status')){assert(active);return response(String(active.received))}
@@ -239,6 +242,17 @@ const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
  assert.equal(binaryFinish.starts.length,1);assert.equal(binaryFinish.stats().finishAttempts,2);assert.equal(binaryFinish.stats().cancels,0);assert.equal(binaryFinish.completed.length,1);assert(binaryFinish.completed[0].data.equals(parallelData));assert(!binaryFinish.messages.some(x=>x.error));
  const forceHttp=harness({ua:iphone,expectedChunk:4194304,parallel:true,binary:true});forceHttp.ctx.crypto=crypto.webcrypto;forceHttp.ctx.WebSocket=function(){};forceHttp.ctx.URLSearchParams=URLSearchParams;forceHttp.ctx.location={protocol:'http:',hostname:'192.168.1.10',search:'?binaryws=0'};
  forceHttp.ctx.binaryUpload=async()=>{assert.fail('binaryws=0 must not use binary')};forceHttp.nodes.files.files=[file('forced-http.mov',parallelData)];await forceHttp.nodes.files.onchange();assert.equal(forceHttp.starts.length,1);assert.equal(forceHttp.starts[0]['X-OCP-Parallel'],'2');assert(forceHttp.completed[0].data.equals(parallelData));
+ // A single failed WebSocket handshake disables it for all subsequent files in this page.
+ const triple=harness({ua:iphone,expectedChunk:4194304,parallel:true,binary:true,parallelFail:true});
+ triple.ctx.crypto=crypto.webcrypto;triple.ctx.WebSocket=function(){};let binaryAttempts=0,finalReport;
+ triple.ctx.binaryUpload=async()=>{binaryAttempts++;throw Error('Binary handshake timeout')};
+ triple.ctx.showTransferMetrics=value=>{finalReport=value};
+ triple.nodes.files.files=[file('first.mov',large),file('second.mov',large)];await triple.nodes.files.onchange();
+ assert.equal(binaryAttempts,1);assert.equal(triple.starts.length,4);assert.equal(triple.starts[1]['X-OCP-Parallel'],'2');assert.equal(triple.starts[2]['X-OCP-Parallel'],undefined);assert.equal(triple.starts[3]['X-OCP-Parallel'],undefined);
+ assert.equal(triple.stats().cancels,2);assert.equal(triple.stats().streams,0);assert.equal(triple.completed.length,2);assert(triple.completed.every(f=>f.data.equals(large)));
+ assert.equal(finalReport.activeTransport,'legacy-compatibility');assert.equal(finalReport.fallbackLevel,3);assert(finalReport.fallbackReason.includes('Binary handshake timeout'));assert(finalReport.fallbackReason.includes('HTTP Parallel fallback'));
+ const profile=vm.runInNewContext('let benchmarkLaneHint=0;'+script.slice(script.indexOf('function fastPathProfile('),script.indexOf('function adaptiveUploadController('))+';fastPathProfile',{});assert.equal(profile(true,false,32,100,0).lanes,8);assert.equal(profile(true,false,32,100,0).initial,8);assert(profile(true,false,32,100,0).budget>=40*1048576);
+ console.log('PASS: three-tier fallback, sticky handshake/parallel failure, exact bytes, and 8-lane iOS Fast Path');
  console.log('PASS: binary disconnect falls back to HTTP Parallel; lost binary finish response does not duplicate file; forced HTTP override');
  const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:4*1024*1024});
  pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,4*1024*1024);
@@ -605,3 +619,20 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  context.request=async()=>({text:async()=>String(chunk+1)});offsets=[];await assert.rejects(()=>retry(file,id,()=>{},{},chunk,true),/disconnected/);assert.deepEqual(offsets,[0]);
  console.log('PASS: binary reconnect resumes at trusted aligned receiver offset; invalid offsets rejected');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+{
+ const os=require('os'),path=require('path'),cp=require('child_process');
+ const a=source.indexOf('static func validWebSocketProtocols('),b=source.indexOf('private func binarySocket(',a);
+ assert(a>=0&&b>a);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-ws-protocol-'));
+ try{
+ const swift='import Foundation\nstruct Parser {\n'+source.slice(a,b)+'}\n'+`
+ precondition(Parser.validWebSocketProtocols("ocp-file-v3,abc",protocolName:"ocp-file-v3",token:"abc"))
+ precondition(Parser.validWebSocketProtocols("ocp-file-v3, abc",protocolName:"ocp-file-v3",token:"abc"))
+ precondition(!Parser.validWebSocketProtocols("ocp-file-v3,wrong",protocolName:"ocp-file-v3",token:"abc"))
+ precondition(!Parser.validWebSocketProtocols("ocp-file-v3,abc,extra",protocolName:"ocp-file-v3",token:"abc"))
+ print("PASS: WebSocket subprotocol whitespace compatibility and strict token matching")
+ `;
+ const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+}
