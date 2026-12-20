@@ -2204,15 +2204,20 @@ async function uploadFiles(prepare){
   if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
-  let parallel=false,fallbackReason="",serverMax=8,receiverBytes=48*1048576;
+  let parallel=false,streaming=false,streamChunk=33554432,fallbackReason="",serverMax=8,receiverBytes=48*1048576;
   const internet=internetUploadProfile(),availableAt=Date.now();
   const experimentalWebKit=isIOS||isSafari;
   if(!parallelFailure&&f.size>=16*1048576){
    try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.segmentIntegrity===false;
-    if(parallel){serverMax=Math.min(8,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
+    if(parallel){serverMax=Math.min(8,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576;
+     if(!internet&&cap.streamingSegments===true&&f.size>=32*1048576){
+      const sc=experimentalWebKit?(Number(cap.iosStreamChunkBytes)||16777216):(Number(cap.streamChunkBytes)||33554432);
+      if(sc===16777216||sc===33554432){streaming=true;streamChunk=sc}
+     }
+    }else fallbackReason="Server capability mismatch";
    }catch{fallbackReason="Capability request failed"}
   }else fallbackReason=parallelFailure||"File below parallel threshold";
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(streaming?{"X-OCP-Parallel":"3","X-OCP-Segment-Bytes":String(streamChunk)}:parallel?{"X-OCP-Parallel":"2"}:{})}};
   const sessionStart=Date.now();
   const startTransport=async()=>{
    for(let attempt=0;attempt<3;attempt++){
@@ -2233,10 +2238,10 @@ async function uploadFiles(prepare){
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
-  let path="/upload/"+upload;const chunk=4*1024*1024,attempts=5,timeout=ios?60000:120000;
-  let transferMode=parallel?"HTTP Parallel":"Legacy HTTP",started=Date.now(),lastPaint=0,firstSendMs=null,finalized=false;
+  let path="/upload/"+upload;let chunk=streaming?streamChunk:4*1024*1024;const attempts=5,timeout=ios?60000:120000;
+  let transferMode=streaming?"HTTP Streaming 4":parallel?"HTTP Parallel":"Legacy HTTP",started=Date.now(),lastPaint=0,firstSendMs=null,finalized=false;
   let liveTransfer={},receiverMetrics={},metricsPending=false,lastMetricsPoll=0,completedTransferMetrics={};
-  let requestedTransport=parallel?"http-parallel":"legacy-compatibility",activeTransport=requestedTransport,fallbackLevel=parallel?1:2,peakMBps=0,rateAt=Date.now(),rateBytes=0;
+  let requestedTransport=streaming?"http-streaming":parallel?"http-parallel":"legacy-compatibility",activeTransport=requestedTransport,fallbackLevel=streaming?0:parallel?1:2,peakMBps=0,rateAt=Date.now(),rateBytes=0;
   const diagnostics=(report={})=>{
    const clientAcknowledgedBytes=Number(report.clientAcknowledgedBytes??report.acknowledgedBytes??0);
    const clientSubmittedBytes=Number(report.clientSubmittedBytes??report.submittedBytes??0);
@@ -2255,7 +2260,54 @@ async function uploadFiles(prepare){
   if(!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
   progress(0);
   msg(tr("Đang chuẩn bị phân đoạn đầu tiên: ","Preparing first segment: ")+f.name);
-  if(parallel){
+  if(streaming){
+   const streamLanes=Math.max(1,Math.min(4,Math.ceil(f.size/streamChunk)));
+   transferMode="HTTP Streaming "+streamLanes;let cursor=0,committed=0,stopped=false,lastAckAt=performance.now();
+   const streamAbort=new AbortController(),abortStream=()=>streamAbort.abort();uploadAbortController.signal.addEventListener("abort",abortStream,{once:true});
+   const metrics={readMs:0,waitMs:0,hashComputedBytes:0,hashMs:0,hashWallMs:0,hashWorkerWaitAccumulatedMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
+   try{
+    let activeLanes=0,head=0,tail=0,ready=0,reserved=0,preparing=0,failure;
+    const capacity=experimentalWebKit?Math.min(4,streamLanes+1):streamLanes+2,ring=new Array(capacity),running=new Set();
+    const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e;streamAbort.abort()}).finally(()=>{done();running.delete(task)});running.add(task)};
+    const prepare=async(offset,end)=>{
+      checkUploadCancelled();const readStart=performance.now();const data=experimentalWebKit?await readUploadSlice(f,offset,end,isIOS):f.slice(offset,end);metrics.readMs+=performance.now()-readStart;
+      if(stopped||streamAbort.signal.aborted)throw Error("Upload pipeline aborted");
+      return {offset,end,data};
+    };
+    const send=async({offset,end,data})=>{
+      for(let attempt=0;attempt<4;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Streaming pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+(data.byteLength??data.size);if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000,signal:streamAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashComputedBytes:0,hashMs:0,hashAccumulatedMs:0,hashWallMs:0,hashWorkerWaitAccumulatedMs:0,ackMs:metrics.ackMs,waitMs:0,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;if(stopped||streamAbort.signal.aborted||e.code==="stale_request"||attempt===3||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+    };
+    const pump=()=>{
+     if(stopped)return;
+     checkUploadCancelled();
+     while(ready&&activeLanes<streamLanes){
+      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=streamLanes;liveTransfer.configuredLanes=streamLanes;liveTransfer.activeLanes=activeLanes;liveTransfer.activeHTTPRequests=activeLanes;liveTransfer.workers=0;
+      launch(()=>send(item),()=>{activeLanes--;liveTransfer.activeLanes=activeLanes;liveTransfer.activeHTTPRequests=activeLanes;reserved--});
+     }
+     liveTransfer.hashComputedBytes=0;liveTransfer.hashWorkerWaitAccumulatedMs=0;liveTransfer.hashWallMs=0;liveTransfer.hashMBps=0;liveTransfer.workerUtilization=0;liveTransfer.hashQueueDepth=0;liveTransfer.readyQueueDepth=ready;liveTransfer.hashingSegments=0;
+     while(cursor<f.size&&reserved<capacity&&preparing<(isIOS?1:streamLanes)){
+      const offset=cursor,end=Math.min(f.size,offset+streamChunk);cursor=end;reserved++;preparing++;
+      launch(async()=>{const item=await prepare(offset,end);if(!stopped){ring[tail]=item;tail=(tail+1)%capacity;ready++}},()=>{preparing--});
+     }
+     metrics.peakBufferedSegments=Math.max(metrics.peakBufferedSegments||0,reserved);liveTransfer.prefetchCapacity=capacity;
+    };
+    const timer=setInterval(()=>{if(stopped)return;if(performance.now()-lastAckAt>120000){failure=Error("HTTP Streaming stalled: ACK timeout");stopped=true;streamAbort.abort()}},500);
+    try{
+     while(!stopped&&(cursor<f.size||reserved)){
+      pump();if(running.size)await Promise.race(running);else if(reserved||cursor<f.size)throw Error("Pipeline stalled");
+     }
+    }catch(e){stopped=true;failure=failure||e}finally{clearInterval(timer);const settled=Promise.allSettled(Array.from(running));await (uploadCancelled||ended?Promise.race([settled,new Promise(r=>setTimeout(r,300))]):settled);ring.fill(undefined)}
+    if(failure)throw failure;
+   }catch(error){checkUploadCancelled();if(!recoverableTransportError(error))throw error;
+    delete options.headers["X-OCP-New-Selection"];options.headers["X-OCP-Restart"]="1";options.headers["X-OCP-Restart-Session"]=upload;
+    options.headers["X-OCP-Request-ID"]=newUploadRequestID();options.headers["X-OCP-Parallel"]="2";delete options.headers["X-OCP-Segment-Bytes"];
+    streaming=false;parallel=true;chunk=4*1024*1024;upload=await startTransport();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");rememberUploadID(upload);
+    delete options.headers["X-OCP-Restart"];delete options.headers["X-OCP-Restart-Session"];
+    path="/upload/"+upload;fallbackReason="HTTP Streaming fallback: "+String(error.message||error);
+    activeTransport="http-parallel";fallbackLevel=1;transferMode="HTTP Parallel";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
+   }finally{uploadAbortController.signal.removeEventListener("abort",abortStream);if(streaming){const report=diagnostics({...receiverMetrics,...liveTransfer,...metrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:streamLanes,internet,sessionInitMs:started-sessionStart,chunkBytes:streamChunk,experimentalWebKit,firstSendMs,elapsedMs:Date.now()-started});completedTransferMetrics=report;console.info("OCP transfer metrics",report);showTransferMetrics(report)}}
+  }
+  if(!streaming&&parallel){
    transferMode="HTTP Parallel";let cursor=0,committed=0;
    const profile=fastPathProfile(experimentalWebKit,internet,serverMax,Math.ceil(f.size/4194304),Number(navigator.deviceMemory)||0,receiverBytes),budgetBytes=profile.budget;
    const controller=adaptiveUploadController(profile.lanes,Math.ceil(f.size/4194304),4194304,internet,budgetBytes,rememberedLanes()),count=controller.max;
@@ -2310,14 +2362,14 @@ async function uploadFiles(prepare){
     // All worker/network tasks were drained. Restart only the exact owned upload
     // with a fresh request ID; no new QR or file selection.
     delete options.headers["X-OCP-New-Selection"];options.headers["X-OCP-Restart"]="1";options.headers["X-OCP-Restart-Session"]=upload;
-    options.headers["X-OCP-Request-ID"]=newUploadRequestID();delete options.headers["X-OCP-Parallel"];
+    options.headers["X-OCP-Request-ID"]=newUploadRequestID();delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];
     parallel=false;upload=await startTransport();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");rememberUploadID(upload);
     delete options.headers["X-OCP-Restart"];delete options.headers["X-OCP-Restart-Session"];
     path="/upload/"+upload;parallelFailure="HTTP Parallel fallback: "+String(error.message||error);fallbackReason=parallelFailure;
     activeTransport="legacy-compatibility";fallbackLevel=2;transferMode="Legacy HTTP";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
    }finally{uploadAbortController.signal.removeEventListener("abort",abortParallel);if(parallel){const report=diagnostics({...receiverMetrics,...liveTransfer,...metrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:controller.target,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,elapsedMs:Date.now()-started});completedTransferMetrics=report;console.info("OCP transfer metrics",report);showTransferMetrics(report)}}
   }
-  for(let offset=parallel?f.size:0;offset<f.size;){
+  for(let offset=(streaming||parallel)?f.size:0;offset<f.size;){
    checkUploadCancelled();
    const end=Math.min(offset+chunk,f.size);
    // Read once and retry the exact same bytes if the network or response fails.
