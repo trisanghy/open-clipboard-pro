@@ -1705,7 +1705,7 @@ private final class OCPPhoneSession:ObservableObject {
                 reply(c,id,200,"text/plain",Data(destination.utf8));return
             }
             if parts.count==2 && parts[1]=="capabilities" {
-                let capability:[String:Any]=["version":2,"parallelSegments":true,"streamingSegments":false,"streamChunkBytes":33554432,"iosStreamChunkBytes":16777216,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"streamingSegments":true,"streamChunkBytes":33554432,"iosStreamChunkBytes":16777216,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data(),keepAlive:headers["connection"]?.lowercased() != "close");return
             }
             if parts.count==2 && parts[1]=="start" {
@@ -2227,6 +2227,8 @@ async function uploadFiles(prepare){
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
   if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+  const isAndroid=/Android/i.test(navigator.userAgent);
+  const isMobile=isIOS||isAndroid;
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false,streaming=false,streamChunk=33554432,fallbackReason="",serverMax=8,receiverBytes=48*1048576;
   const internet=internetUploadProfile(),availableAt=Date.now();
@@ -2234,8 +2236,8 @@ async function uploadFiles(prepare){
   if(!parallelFailure&&f.size>=16*1048576){
    try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.segmentIntegrity===false;
     if(parallel){serverMax=Math.min(8,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576;
-     if(!internet&&cap.streamingSegments===true&&f.size>=32*1048576){
-      const sc=experimentalWebKit?(Number(cap.iosStreamChunkBytes)||16777216):(Number(cap.streamChunkBytes)||33554432);
+     if(!isMobile&&!internet&&cap.streamingSegments===true&&f.size>=32*1048576){
+      const sc=Number(cap.streamChunkBytes)||33554432;
       if(sc===16777216||sc===33554432){streaming=true;streamChunk=sc}
      }
     }else fallbackReason="Server capability mismatch";

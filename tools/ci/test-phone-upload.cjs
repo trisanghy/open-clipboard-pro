@@ -197,18 +197,20 @@ function harness({ua,parallel=true,streaming=false,failStreaming=false,dropStart
 }
 const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1';
 const android='Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36';
+const desktopUA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/142.0 Safari/537.36';
 const {ctx}=harness({ua:iphone});
 (async()=>{
  const data=crypto.randomBytes(33*mib+17);
  for(const ua of [iphone,android]){
-  const h=harness({ua,dropStart:true,dropAck:true,dropFinish:true});h.nodes.files.files=[file('file.bin',data)];await h.nodes.files.onchange();
+  const h=harness({ua,streaming:true,dropStart:true,dropAck:true,dropFinish:true});h.nodes.files.files=[file('file.bin',data)];await h.nodes.files.onchange();
   assert.equal(h.completed.length,1);assert(h.completed[0].equals(data));assert.equal(h.stats().starts,1);assert.equal(h.stats().finishes,2);assert.equal(h.stats().retries,1);assert(h.stats().peak>=2&&h.stats().peak<=8);
   assert.equal(h.reports.at(-1).active,false);assert.equal(h.reports.at(-1).writtenBytes,data.length);assert(!h.messages.some(m=>m.error));
+  assert.equal(h.reports.at(-1).activeTransport,'http-parallel');
   assert.equal(h.reports.at(-1).hashComputedBytes,0);assert.equal(h.reports.at(-1).checksumBytes,0);assert.equal(h.reports.at(-1).hashWallMs,0);assert.equal(h.reports.at(-1).hashWorkerWaitAccumulatedMs,0);
-  const s=harness({ua,streaming:true,dropAck:true});s.nodes.files.files=[file('stream.bin',data)];await s.nodes.files.onchange();
-  assert.equal(s.completed.length,1);assert(s.completed[0].equals(data));assert.equal(s.reports.at(-1).activeTransport,'http-streaming');assert.equal(s.reports.at(-1).hashComputedBytes,0);
  }
- const streamFallback=harness({ua:android,streaming:true,failStreaming:true});streamFallback.nodes.files.files=[file('stream.bin',data)];await streamFallback.nodes.files.onchange();
+ const deskStream=harness({ua:desktopUA,streaming:true,dropAck:true});deskStream.nodes.files.files=[file('stream.bin',data)];await deskStream.nodes.files.onchange();
+ assert.equal(deskStream.completed.length,1);assert(deskStream.completed[0].equals(data));assert.equal(deskStream.reports.at(-1).activeTransport,'http-streaming');assert.equal(deskStream.reports.at(-1).hashComputedBytes,0);
+ const streamFallback=harness({ua:desktopUA,streaming:true,failStreaming:true});streamFallback.nodes.files.files=[file('stream.bin',data)];await streamFallback.nodes.files.onchange();
  assert.equal(streamFallback.stats().starts,2);assert(streamFallback.completed[0].equals(data));assert.equal(streamFallback.reports.at(-1).activeTransport,'http-parallel');
  const legacy=harness({ua:iphone,parallel:false,dropAck:true});legacy.nodes.files.files=[file('file.bin',data),file('empty',Buffer.alloc(0))];await legacy.nodes.files.onchange();assert.equal(legacy.completed.length,2);assert(legacy.completed[0].equals(data));assert.equal(legacy.stats().peak,1);
  const fallback=harness({ua:android,failParallel:true});fallback.nodes.files.files=[file('file.bin',data)];await fallback.nodes.files.onchange();assert.equal(fallback.stats().starts,2);assert(fallback.completed[0].equals(data));assert.equal(fallback.reports.at(-1).activeTransport,'legacy-compatibility');
