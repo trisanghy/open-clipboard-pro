@@ -829,7 +829,7 @@ final class OCPPhoneUpload {
         if let old=binarySegments[offset]{return old==sha256 ? "ack":"invalid_overlap"}
         guard sha256.count==32,Data(SHA256.hash(data:payload)).elementsEqual(sha256) else{return "invalid_checksum"}
         do{try writer.writeVerified(payload,offset:offset)}catch{return "upload_storage"}
-        binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
+        binarySegments[offset]=sha256;recordOrderedWholeHash(offset,payload);received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
     }
 
     var requireWholeFileVerification=false
