@@ -66,7 +66,7 @@ static bool paused=false,favorites=false,plain=false, vietnamese=true;
 static bool automaticUpdates=true;
 static int uiLanguage=0; // vi,en,zh-CN,ja,ko,ru,es,fr
 static bool singleClickPaste=false,showTrayIcon=true,keepOnTop=false;
-static int historyLimit=10000, rowHeight=66, textSize=15, windowOpacity=100, wallpaperOpacity=22;
+static int historyLimit=1000, rowHeight=66, textSize=15, windowOpacity=100, wallpaperOpacity=22;
 static wstring excludedApps;
 static int typeFilter=0, sortFilter=0, dateFilter=0;
 static wstring sourceFilter;
