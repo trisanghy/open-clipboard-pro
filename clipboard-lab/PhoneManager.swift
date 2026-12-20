@@ -1968,7 +1968,7 @@ async function uploadCapabilities(){
 // A proven 8-lane starting point. Larger stages are probes, not forced concurrency.
 const laneSteps=[8,12,16,24,32];
 function fastPathProfile(isWebKit,internet,serverMax,segments,memoryGiB,receiverBytes=128*1048576){
- const budget=Math.min(receiverBytes,memoryGiB>=8?144*1048576:memoryGiB>=4?96*1048576:48*1048576);
+ const budget=Math.min(receiverBytes,memoryGiB>=8?144*1048576:memoryGiB>=4?96*1048576:memoryGiB===0?128*1048576:48*1048576);
  const lanes=Math.max(1,Math.min(serverMax,segments,Math.floor(budget/4194304)));
  return {budget,lanes,initial:Math.min(8,lanes)};
 }
@@ -1995,7 +1995,7 @@ function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,interne
 }
 function recoverableTransportError(error){
  const status=error?.http,code=String(error?.code||""),message=String(error?.message||error);
- if(status===401||status===403||status===422||/auth|checksum|integrity|session_conflict|restart_mismatch/i.test(code+" "+message))return false;
+ if(code==="stale_request"||status===401||status===403||status===422||/auth|checksum|integrity|session_conflict|restart_mismatch/i.test(code+" "+message))return false;
  if(status!=null)return [408,429,502,503,504].includes(status);
  return /network|fetch|timeout|timed out|disconnect|abort|stall|load failed|connection|lost .*ack/i.test(message);
 }
@@ -2090,18 +2090,18 @@ async function uploadFiles(prepare){
    const controller=adaptiveUploadController(profile.lanes,Math.ceil(f.size/4194304),4194304,internet,budgetBytes,rememberedLanes()),count=controller.max,workers=[];
    let stopped=false,lastAckAt=performance.now();
    const parallelAbort=new AbortController(),abortParallel=()=>parallelAbort.abort();uploadAbortController.signal.addEventListener("abort",abortParallel,{once:true});
-   const metrics={readMs:0,waitMs:0,hashMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
+   const metrics={readMs:0,waitMs:0,hashMs:0,hashWallMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};let hashing=0,hashWallStart=0;
    try{
-    if(!globalThis.crypto?.subtle&&typeof Worker!=="undefined"){
-     const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(e.data),data:e.data},[e.data])}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
+    if(typeof Worker!=="undefined"){
+     const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(await e.data.arrayBuffer())})}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
      try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(8,experimentalWebKit?Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)):Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
     }
     const idleWorkers=workers.slice(),hashWaiters=[];let liveWorkers=workers.length;
     const acquireWorker=()=>idleWorkers.length?Promise.resolve(idleWorkers.pop()):liveWorkers?new Promise(resolve=>hashWaiters.push(resolve)):Promise.resolve(null);
     const releaseWorker=(worker,healthy)=>{if(!healthy){worker.terminate();liveWorkers--;if(!liveWorkers)while(hashWaiters.length)hashWaiters.shift()(null);return}if(hashWaiters.length)hashWaiters.shift()(worker);else idleWorkers.push(worker)};
     const hashFor=async(data,worker)=>{
-     if(!worker)return {hash:await segmentSHA256(data),data};
-     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{worker.terminate();reject(Error("SHA worker timeout"))},30000);const finish=(error,result)=>{clearTimeout(timer);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data,[data])}catch(e){finish(e)}});
+     if(!worker)return {hash:await segmentSHA256(await data.arrayBuffer())};
+     return new Promise((resolve,reject)=>{const abort=()=>finish(Error("SHA worker aborted"));const timer=setTimeout(()=>finish(Error("SHA worker timeout")),30000);const finish=(error,result)=>{clearTimeout(timer);parallelAbort.signal.removeEventListener("abort",abort);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};if(parallelAbort.signal.aborted){abort();return}parallelAbort.signal.addEventListener("abort",abort,{once:true});worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data)}catch(e){finish(e)}});
     };
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     // Fixed ring slots cover reading, hashing, ready and sending together.
@@ -2110,12 +2110,12 @@ async function uploadFiles(prepare){
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e;parallelAbort.abort()}).finally(()=>{done();running.delete(task)});running.add(task)};
     const prepare=async(offset,end)=>{
-      checkUploadCancelled();const readStart=performance.now();let data=await readUploadSlice(f,offset,end,ios);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
+      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();if(hashing++===0)hashWallStart=hashStart;let healthy=true;try{const result=await hashFor(data,worker);hash=result.hash}catch(e){healthy=false;if(stopped||parallelAbort.signal.aborted)throw e;hash=await segmentSHA256(await data.arrayBuffer())}finally{metrics.hashMs+=performance.now()-hashStart;if(--hashing===0)metrics.hashWallMs+=performance.now()-hashWallStart;if(worker)releaseWorker(worker,healthy)}
 
       checkUploadCancelled();return {offset,end,data,hash};
     };
     const send=async({offset,end,data,hash})=>{
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Parallel pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.byteLength;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000,signal:parallelAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(stopped||attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Parallel pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.size;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000,signal:parallelAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,hashAccumulatedMs:metrics.hashMs,hashWallMs:metrics.hashWallMs+(hashing?performance.now()-hashWallStart:0),ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(stopped||attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
     };
     metrics.workers=workers.length;
     const target=()=>controller.target;
@@ -2123,11 +2123,11 @@ async function uploadFiles(prepare){
      if(stopped)return;
      checkUploadCancelled();
      while(ready&&activeLanes<target()){
-      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=target();liveTransfer.activeLanes=activeLanes;liveTransfer.workers=liveWorkers;
+      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=target();liveTransfer.configuredLanes=target();liveTransfer.activeLanes=activeLanes;liveTransfer.workers=liveWorkers;
       launch(()=>send(item),()=>{activeLanes--;liveTransfer.activeLanes=activeLanes;reserved--});
      }
      const budget=Math.min(capacity,target()+2);
-     while(cursor<f.size&&reserved<budget&&preparing<Math.min(4,Math.max(2,workers.length||2))){
+     while(cursor<f.size&&reserved<budget&&preparing<Math.max(2,liveWorkers||2)){
       const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
       launch(async()=>{const item=await prepare(offset,end);if(!stopped){ring[tail]=item;tail=(tail+1)%capacity;ready++}},()=>{preparing--});
      }
