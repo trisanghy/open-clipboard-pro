@@ -2044,7 +2044,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && !auxiliaryWindows.values.contains(where:{$0.isVisible}) && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
-        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
+        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 60 else { return }
         lastAutomaticCheck = Date(); store.updateInProgress = true
         Task { @MainActor in
             defer { self.store.updateInProgress = false }
@@ -2446,8 +2446,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateMenuBarVisibility()
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); configureOutsideClickMonitor(); store.startLive(); store.startStorageUsage()
         if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true" && !ProcessInfo.processInfo.arguments.contains("--temporary") {
-            updateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkAutomaticUpdate() }
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkAutomaticUpdate() }
         }
         if !hidden {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
