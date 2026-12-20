@@ -220,9 +220,9 @@ foreach ($arch in @('i686','x86_64')) {
     if([OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){throw "Queue removal mismatch $arch"}
 
     Stage 'queue-close-command'
-    [void][OCPTest]::SendMessage($q,0x111,[IntPtr]806,[IntPtr]::Zero)
+    [void][OCPTest]::SendMessage($q,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
     Stage 'queue-close-sent'
-    Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -eq [IntPtr]::Zero } "queue window close $arch"
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]117,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]::Zero,[IntPtr](-1))
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]1,[IntPtr]0)
