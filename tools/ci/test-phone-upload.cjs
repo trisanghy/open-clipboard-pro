@@ -3,6 +3,12 @@ const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
 const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
+// WebKit parallel is opt-in and bounded; legacy Safari path remains the default.
+const gate=script.split('const experimentalWebKit=')[1].split(';')[0];
+const eligible=(checked,worker)=>vm.runInNewContext(gate,{isIOS:true,isSafari:true,document:{getElementById:()=>({checked})},Worker:worker,Blob});
+assert.strictEqual(eligible(false,function(){}),false);assert.strictEqual(eligible(true,undefined),false);assert.strictEqual(eligible(true,function(){}),true);
+assert(script.includes('Math.min(experimentalWebKit?2:8,Math.ceil(f.size/4194304))'));
+
 // Exercise the actual shared pool scheduler with more lanes than workers.
 const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),script.indexOf('const hashFor=async'));
 assert(poolCode.includes('hashWaiters'));
