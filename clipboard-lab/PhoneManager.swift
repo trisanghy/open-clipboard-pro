@@ -300,17 +300,57 @@ private enum OCPQuickTunnel {
             return true
         } ? .ready : .pending
     }
-    static func publicDNS(_ host:String,session:URLSession) async -> PublicDNS {
-        guard var components=URLComponents(string:"https://cloudflare-dns.com/dns-query") else{return .unavailable}
+    static func parsePublicDNSIP(_ data:Data)->String? {
+        guard let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+              (object["Status"] as? Int)==0,
+              let answers=object["Answer"] as? [[String:Any]] else{return nil}
+        for record in answers {
+            guard (record["type"] as? Int)==1,
+                  let value=record["data"] as? String,
+                  value.range(of:#"^\d{1,3}(\.\d{1,3}){3}$"#,options:.regularExpression) != nil else{continue}
+            return value
+        }
+        return nil
+    }
+    static func publicDNSResult(_ host:String,session:URLSession) async -> (PublicDNS,String?) {
+        guard var components=URLComponents(string:"https://cloudflare-dns.com/dns-query") else{return (.unavailable,nil)}
         components.queryItems=[URLQueryItem(name:"name",value:host),URLQueryItem(name:"type",value:"A")]
-        guard let url=components.url else{return .unavailable}
+        guard let url=components.url else{return (.unavailable,nil)}
         var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:2)
         request.setValue("application/dns-json",forHTTPHeaderField:"Accept")
         do {
             let (data,response)=try await session.data(for:request)
-            guard (response as? HTTPURLResponse)?.statusCode==200,response.url==url else{return .unavailable}
-            return parsePublicDNS(data)
-        } catch {return .unavailable}
+            guard (response as? HTTPURLResponse)?.statusCode==200,response.url==url else{return (.unavailable,nil)}
+            let state=parsePublicDNS(data)
+            return (state,state == .ready ? parsePublicDNSIP(data) : nil)
+        } catch {return (.unavailable,nil)}
+    }
+    static func publicDNS(_ host:String,session:URLSession) async -> PublicDNS {
+        await publicDNSResult(host,session:session).0
+    }
+    // End-to-end TLS + SNI verified health probe via Cloudflare DoH IPv4 when
+    // the local ISP/system DNS resolver lags behind or caches NXDOMAIN (-1003).
+    static func probeViaResolvedIP(probe:URL,host:String,ip:String,id:UUID) async -> Bool {
+        guard host.range(of:#"^[a-z0-9-]+\.trycloudflare\.com$"#,options:.regularExpression) != nil,
+              ip.range(of:#"^\d{1,3}(\.\d{1,3}){3}$"#,options:.regularExpression) != nil else{return false}
+        let expected=healthBody(id)
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos:.userInitiated).async {
+                let p=Process()
+                p.executableURL=URL(fileURLWithPath:"/usr/bin/curl")
+                p.arguments=["-fsS","--connect-timeout","2","--max-time","3","--proto","=https","--proto-redir","=https","--resolve","\(host):443:\(ip)","-H","Cache-Control: no-cache, no-store",probe.absoluteString]
+                let out=Pipe()
+                p.standardOutput=out;p.standardError=FileHandle.nullDevice
+                do {
+                    try p.run()
+                    let body=out.fileHandleForReading.readDataToEndOfFile()
+                    p.waitUntilExit()
+                    continuation.resume(returning:p.terminationStatus==0 && body==expected)
+                } catch {
+                    continuation.resume(returning:false)
+                }
+            }
+        }
     }
     static func waitForPublicDNS(_ state:PublicDNS,elapsed:TimeInterval)->Bool {
         state == .pending && elapsed<6
@@ -1273,6 +1313,7 @@ private final class OCPPhoneSession:ObservableObject {
                     var edgeRegistered=false
                     var hostnameDiscoveredAt:Date?
                     var publicDNSState:OCPQuickTunnel.PublicDNS = .unavailable
+                    var publicDNSIP:String?
                     var nextDNSCheck=Date.distantPast
                     var dnsFailureSince:Date?
                     var refreshHostname=false
@@ -1296,15 +1337,16 @@ private final class OCPPhoneSession:ObservableObject {
                                 try await Task.sleep(nanoseconds:200_000_000)
                                 continue
                             }
-                            if publicDNSState != .ready && Date()>=nextDNSCheck {
-                                publicDNSState=await OCPQuickTunnel.publicDNS(host,session:probeSession)
-                                nextDNSCheck=Date().addingTimeInterval(2)
+                            if (publicDNSState != .ready || publicDNSIP == nil) && Date()>=nextDNSCheck {
+                                let (state,ip)=await OCPQuickTunnel.publicDNSResult(host,session:probeSession)
+                                publicDNSState=state;if let ip{publicDNSIP=ip}
+                                nextDNSCheck=Date().addingTimeInterval(1)
                                 try Task.checkCancellation()
                                 guard self.generation==current,self.active,process.isRunning,Date()<totalDeadline else{break}
                             }
                             if OCPQuickTunnel.waitForPublicDNS(publicDNSState,elapsed:Date().timeIntervalSince(discoveredAt)) {
                                 self.notice=(self.store?.local("Đang chờ DNS công cộng sẵn sàng…","Waiting for public DNS…") ?? "Waiting for public DNS…")+" · "+transportLabel
-                                try await Task.sleep(nanoseconds:500_000_000)
+                                try await Task.sleep(nanoseconds:350_000_000)
                                 continue
                             }
                             let probe=publicURL.appendingPathComponent("ocp-health").appendingPathComponent(current.uuidString)
@@ -1323,6 +1365,15 @@ private final class OCPPhoneSession:ObservableObject {
                                     self.cloudStage=nil;self.connectingSince=nil;self.notice="";return
                                 }
                             } catch {lastProbeError=(error as NSError).code;lastProbeStatus=nil}
+                            guard self.generation==current,self.active else{return}
+                            if OCPQuickTunnel.dnsFailure(lastProbeError),publicDNSState == .ready,let ip=publicDNSIP,
+                               await OCPQuickTunnel.probeViaResolvedIP(probe:probe,host:host,ip:ip,id:current) {
+                                guard self.generation==current,self.active,process.isRunning,Date()<totalDeadline else{return}
+                                UserDefaults.standard.set(transport,forKey:OCPQuickTunnel.preferredTransportKey)
+                                self.address=publicURL.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))+"/#"+self.token
+                                self.scheduleExpiry(current)
+                                self.cloudStage=nil;self.connectingSince=nil;self.notice="";return
+                            }
                             guard self.generation==current,self.active else{return}
                             let detail=lastProbeStatus.map{"HTTP \($0)"} ?? lastProbeError.map{"URLSession \($0)"} ?? "HTTPS"
                             if OCPQuickTunnel.dnsFailure(lastProbeError) {
