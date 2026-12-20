@@ -4196,7 +4196,7 @@ struct OCPUpdateView: View {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
                     Text(store.local("Phiên bản hiện tại","Installed version")).font(.system(size:13,weight:.semibold))
-                    Text("v"+BuildInfo.version+" · build "+BuildInfo.build+(BuildInfo.commit == "local" ? " · local" : "")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("LAB · v"+BuildInfo.version+" · build "+BuildInfo.build+(BuildInfo.commit == "local" ? " · local" : "")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { check() } label: { Image(systemName:"arrow.clockwise").font(.system(size:16)) }
