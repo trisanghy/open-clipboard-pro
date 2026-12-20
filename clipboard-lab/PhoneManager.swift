@@ -617,9 +617,9 @@ final class OCPPhoneUpload {
     var saveDestination="clipboard"
     // Kept as a compatibility mirror for existing diagnostics and older callers.
     var saveToDownloads=false
-    private var segments:[Int64:SHA256.Digest]=[:]
+    private var segments:[Int64:Int]=[:]
     private var inFlight=Set<Int64>()
-    private var segmentPendingHashes:[Int64:String]=[:]
+    private var segmentPendingHashes:[Int64:Int]=[:]
     private var segmentCompletions:[Int64:[(Int)->Void]]=[:]
     private var payloadReceived:Int64=0
     private var parallelChecksumNanos:Double=0
@@ -690,9 +690,7 @@ final class OCPPhoneUpload {
     }
     let segmentBytes:Int64
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
-        let normalizedHash=hash.lowercased()
-        guard !closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),
-              normalizedHash.utf8.count==64,normalizedHash.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)}) else{completion(400);return}
+        guard !closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset) else{completion(400);return}
         guard parallel || offset<=received else{completion(409);return}
         guard activeSegments<Self.maxLanes,bufferedBytes+Int64(data.count)<=Self.receiverBufferLimit else{backpressureCount+=1;completion(429);return}
         if parallelWriter==nil {
@@ -703,46 +701,34 @@ final class OCPPhoneUpload {
         func release(_ status:Int){
             activeSegments-=1;bufferedBytes-=Int64(data.count);completion(status)
         }
-        Self.segmentHashQueue.async { [self] in
+        if let previous=segments[offset]{release(previous==data.count ? 200:409);return}
+        if inFlight.contains(offset){
+            guard segmentPendingHashes[offset]==data.count else{release(409);return}
+            segmentCompletions[offset,default:[]].append(release);return
+        }
+        guard parallel || offset==received else{release(409);return}
+        inFlight.insert(offset);segmentPendingHashes[offset]=data.count;segmentCompletions[offset]=[release]
+        let writer=parallelWriter
+        streamIO.async { [self] in
             let started=ProcessInfo.processInfo.systemUptime
-            let digest=SHA256.hash(data:data)
-            let valid=digest.map{String(format:"%02x",$0)}.joined()==normalizedHash
+            let ok:Bool
+            do{guard let writer else{throw CocoaError(.fileWriteUnknown)};try writer.writeVerified(data,offset:offset);ok=true}catch{ok=false}
             let elapsed=ProcessInfo.processInfo.systemUptime-started
             DispatchQueue.main.async { [self] in
-                parallelChecksumNanos+=elapsed*1_000_000_000;parallelChecksumBytes+=Int64(data.count)
-                guard !closed else{release(409);return}
-                guard valid else{release(422);return}
-                if let previous=segments[offset]{release(previous==digest ? 200:409);return}
-                if inFlight.contains(offset){
-                    guard segmentPendingHashes[offset]==normalizedHash else{release(409);return}
-                    segmentCompletions[offset,default:[]].append(release);return
+                if ok && !closed {
+                    parallelDiskWriteNanos+=elapsed*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count)
+                    segments[offset]=data.count;received+=Int64(data.count);lastActivity=Date()
                 }
-                guard parallel || offset==received else{release(409);return}
-                inFlight.insert(offset);segmentPendingHashes[offset]=normalizedHash;segmentCompletions[offset]=[release]
-                let writer=parallelWriter
-                streamIO.async { [self] in
-                    let started=ProcessInfo.processInfo.systemUptime
-                    let ok:Bool
-                    do{guard let writer else{throw CocoaError(.fileWriteUnknown)};try writer.writeVerified(data,offset:offset);ok=true}catch{ok=false}
-                    let elapsed=ProcessInfo.processInfo.systemUptime-started
-                    DispatchQueue.main.async { [self] in
-                        if ok && !closed {
-                            parallelDiskWriteNanos+=elapsed*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count)
-                            segments[offset]=digest;received+=Int64(data.count);lastActivity=Date()
-                        }
-                        inFlight.remove(offset);segmentPendingHashes.removeValue(forKey:offset)
-                        let callbacks=segmentCompletions.removeValue(forKey:offset) ?? []
-                        for callback in callbacks {callback(ok && !closed ? 200:507)}
-                    }
-                }
+                inFlight.remove(offset);segmentPendingHashes.removeValue(forKey:offset)
+                let callbacks=segmentCompletions.removeValue(forKey:offset) ?? []
+                for callback in callbacks {callback(ok && !closed ? 200:507)}
             }
         }
     }
-    private static let segmentHashQueue=DispatchQueue(label:"ocp.phone.upload.hash",qos:.userInitiated,attributes:.concurrent)
     private let streamIO=DispatchQueue(label:"ocp.phone.upload.io",qos:.userInitiated)
     private var lastChunkOffset:Int64 = -1
-    private var lastChunkHash:SHA256.Digest?
-    func acknowledges(_ data:Data,offset:Int64)->Bool{offset==lastChunkOffset && lastChunkHash==SHA256.hash(data:data) && Int64(data.count)==received-offset}
+    private var lastChunkLength:Int?
+    func acknowledges(_ data:Data,offset:Int64)->Bool{offset==lastChunkOffset && lastChunkLength==data.count && Int64(data.count)==received-offset}
     init(name:String,size:Int64,segmentBytes:Int64=4*1024*1024,ownerDeviceID:String?=nil,requestID:String?=nil,root:URL=FileManager.default.temporaryDirectory)throws{
         let allowed:[Int64]=[256*1024,512*1024,1024*1024,2*1024*1024,4*1024*1024,8*1024*1024,16*1024*1024,32*1024*1024]
         guard size>=0,allowed.contains(segmentBytes) else{throw CocoaError(.fileWriteUnknown)}
@@ -762,7 +748,7 @@ final class OCPPhoneUpload {
         let diskStart=ProcessInfo.processInfo.systemUptime
         try handle.write(contentsOf:data)
         parallelDiskWriteNanos+=(ProcessInfo.processInfo.systemUptime-diskStart)*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count)
-        lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
+        lastChunkOffset=streaming ? -1 : offset;lastChunkLength=streaming ? nil : data.count;received+=Int64(data.count);lastActivity=Date()
     }
     func finish()throws {
         guard !closed,inFlight.isEmpty,received==size else{throw CocoaError(.fileWriteUnknown)}
@@ -1530,7 +1516,7 @@ private final class OCPPhoneSession:ObservableObject {
                 reply(c,id,200,"text/plain",Data(destination.utf8));return
             }
             if parts.count==2 && parts[1]=="capabilities" {
-                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":OCPPhoneUpload.maxLanes,"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":true]
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":OCPPhoneUpload.maxLanes,"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
             }
             if parts.count==2 && parts[1]=="start" {
@@ -1623,7 +1609,7 @@ private final class OCPPhoneSession:ObservableObject {
             }else{
                 guard let offset=Int64(parts[2]),offset>=0 else{problem(c,id,400,"invalid_offset");return}
                 if !payloadRecorded{pending.recordPayload(body.count,connection:id)}
-                guard let hash=headers["x-ocp-sha256"] else{problem(c,id,400,"invalid_segment");return}
+                let hash=""
                 let length=body.count
                 pending.appendSegment(body,offset:offset,hash:hash){[weak self] status in
                     guard let self,self.upload === pending,self.connections[id] != nil else{return}
@@ -2091,8 +2077,8 @@ async function uploadFiles(prepare){
   const internet=internetUploadProfile(),availableAt=Date.now();
   const experimentalWebKit=isIOS||isSafari;
   if(!parallelFailure&&f.size>=16*1048576){
-   try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.segmentIntegrity===true;
-    if(parallel){serverMax=Math.min(32,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
+   try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.segmentIntegrity===false;
+    if(parallel){serverMax=Math.min(8,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
    }catch{fallbackReason="Capability request failed"}
   }else fallbackReason=parallelFailure||"File below parallel threshold";
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
@@ -2144,19 +2130,9 @@ async function uploadFiles(prepare){
    const controller=adaptiveUploadController(profile.lanes,Math.ceil(f.size/4194304),4194304,internet,budgetBytes,rememberedLanes()),count=controller.max,workers=[];
    let stopped=false,lastAckAt=performance.now();
    const parallelAbort=new AbortController(),abortParallel=()=>parallelAbort.abort();uploadAbortController.signal.addEventListener("abort",abortParallel,{once:true});
-   const metrics={readMs:0,waitMs:0,hashMs:0,hashWallMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};let hashing=0,hashWallStart=0;
+   const metrics={readMs:0,waitMs:0,hashComputedBytes:0,hashMs:0,hashWallMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};let hashing=0,hashWallStart=0;
    try{
-    if(typeof Worker!=="undefined"){
-     const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";"+workerSHA256.toString()+";self.onmessage=async e=>{try{const data=await e.data.arrayBuffer();const t=performance.now();const result=await workerSHA256(data);self.postMessage({...result,computeMs:performance.now()-t})}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
-     try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(8,experimentalWebKit?Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)):Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
-    }
-    const idleWorkers=workers.slice(),hashWaiters=[];let liveWorkers=workers.length;
-    const acquireWorker=()=>idleWorkers.length?Promise.resolve(idleWorkers.pop()):liveWorkers?new Promise(resolve=>hashWaiters.push(resolve)):Promise.resolve(null);
-    const releaseWorker=(worker,healthy)=>{if(!healthy){worker.terminate();liveWorkers--;if(!liveWorkers)while(hashWaiters.length)hashWaiters.shift()(null);return}if(hashWaiters.length)hashWaiters.shift()(worker);else idleWorkers.push(worker)};
-    const hashFor=async(data,worker)=>{
-     if(!worker)return {hash:await segmentSHA256(await data.arrayBuffer())};
-     return new Promise((resolve,reject)=>{const abort=()=>finish(Error("SHA worker aborted"));const timer=setTimeout(()=>finish(Error("SHA worker timeout")),30000);const finish=(error,result)=>{clearTimeout(timer);parallelAbort.signal.removeEventListener("abort",abort);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};if(parallelAbort.signal.aborted){abort();return}parallelAbort.signal.addEventListener("abort",abort,{once:true});worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data)}catch(e){finish(e)}});
-    };
+    const liveWorkers=0,hashWaiters=[];
     let starvationMs=0,starvationStart=null;
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     // Fixed ring slots cover reading, hashing, ready and sending together.
@@ -2165,12 +2141,12 @@ async function uploadFiles(prepare){
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e;parallelAbort.abort()}).finally(()=>{done();running.delete(task)});running.add(task)};
     const prepare=async(offset,end)=>{
-      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();if(hashing++===0)hashWallStart=hashStart;let healthy=true;try{if(stopped||parallelAbort.signal.aborted)throw Error("Hash pipeline aborted");const result=await hashFor(data,worker);hash=result.hash;liveTransfer.hashEngine=result.engine||"JavaScript/WebCrypto";metrics.hashComputedBytes=(metrics.hashComputedBytes||0)+data.size;metrics.hashComputeMs=(metrics.hashComputeMs||0)+(result.computeMs||0)}catch(e){healthy=false;if(stopped||parallelAbort.signal.aborted)throw e;hash=await segmentSHA256(await data.arrayBuffer())}finally{metrics.hashMs+=performance.now()-hashStart;if(--hashing===0)metrics.hashWallMs+=performance.now()-hashWallStart;if(worker)releaseWorker(worker,healthy)}
-
-      checkUploadCancelled();return {offset,end,data,hash};
+      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;
+      if(stopped||parallelAbort.signal.aborted)throw Error("Upload pipeline aborted");
+      return {offset,end,data};
     };
-    const send=async({offset,end,data,hash})=>{
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Parallel pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.size;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000,signal:parallelAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,hashAccumulatedMs:metrics.hashMs,hashWallMs:metrics.hashWallMs+(hashing?performance.now()-hashWallStart:0),ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(stopped||parallelAbort.signal.aborted||e.code==="stale_request"||attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+    const send=async({offset,end,data})=>{
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Parallel pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.size;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000,signal:parallelAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,hashAccumulatedMs:metrics.hashMs,hashWallMs:metrics.hashWallMs+(hashing?performance.now()-hashWallStart:0),ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(stopped||parallelAbort.signal.aborted||e.code==="stale_request"||attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
     };
     metrics.workers=workers.length;
     const target=()=>controller.target;
@@ -2216,13 +2192,13 @@ async function uploadFiles(prepare){
    checkUploadCancelled();
    const end=Math.min(offset+chunk,f.size);
    // Read once and retry the exact same bytes if the network or response fails.
-   const buffer=await readUploadSlice(f,offset,end,ios);const hash=await segmentSHA256(buffer);let next;
+   const buffer=await readUploadSlice(f,offset,end,ios);let next;
    for(let attempt=0;attempt<attempts;attempt++){
     checkUploadCancelled();
     try{
      if(firstSendMs===null)firstSendMs=Date.now()-availableAt;
      liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+buffer.byteLength;
-     next=uploadAck(await (await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:buffer,timeoutMs:timeout})).text());
+     next=uploadAck(await (await request(path+"/"+offset,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:buffer,timeoutMs:timeout})).text());
      if(next!==end){const err=Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));err.retryable=true;throw err}
      break;
     }catch(e){
