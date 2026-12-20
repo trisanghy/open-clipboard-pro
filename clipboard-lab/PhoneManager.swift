@@ -1412,7 +1412,7 @@ html{touch-action:manipulation}input,textarea,select{font-size:16px}.toast{posit
 </style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
-<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
+<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label><input type="checkbox" id="webkitparallel"> Thử nghiệm truyền song song WebKit (LAB)</label><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
@@ -1631,7 +1631,8 @@ async function uploadFiles(prepare){
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false;
-  if(!isIOS&&!isSafari&&f.size>=16*1024*1024){
+  const experimentalWebKit=(isIOS||isSafari)&&typeof document!=="undefined"&&document.getElementById("webkitparallel")?.checked===true&&typeof Worker==="function"&&typeof Blob.prototype.arrayBuffer==="function";
+  if((!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
    try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.maxConnections===8}catch{}
   }
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),...(parallel?{"X-OCP-Parallel":"2"}:{})}};
@@ -1650,7 +1651,7 @@ async function uploadFiles(prepare){
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
-   const count=Math.min(8,Math.ceil(f.size/4194304)),workers=[];
+   const count=Math.min(experimentalWebKit?2:8,Math.ceil(f.size/4194304)),workers=[];
    let stopped=false;
    const metrics={readMs:0,waitMs:0,hashMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
    try{
@@ -1675,7 +1676,7 @@ async function uploadFiles(prepare){
     metrics.workers=workers.length;transferMode="Parallel "+count;
     const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
     const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
-   }finally{workers.forEach(w=>w.terminate());console.info("OCP transfer metrics",JSON.stringify({...metrics,lanes:count,elapsedMs:Date.now()-started}))}
+   }finally{workers.forEach(w=>w.terminate());const report=JSON.stringify({...metrics,lanes:count,chunkBytes:4194304,experimentalWebKit,elapsedMs:Date.now()-started},null,2);console.info("OCP transfer metrics",report);if(typeof document!=="undefined"){const panel=document.getElementById("transfermetrics");if(panel){panel.hidden=false;panel.textContent=report}}}
   }
   if(!parallel&&!ios&&!safari&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
