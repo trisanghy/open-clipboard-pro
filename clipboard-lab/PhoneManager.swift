@@ -915,6 +915,10 @@ final class OCPPhoneUpload {
     private var segmentPendingHashes:[Int64:String]=[:]
     private var segmentCompletions:[Int64:[(Int)->Void]]=[:]
     private var payloadReceived:Int64=0
+    private var parallelChecksumNanos:Double=0
+    private var parallelChecksumBytes:Int64=0
+    private var parallelDiskWriteNanos:Double=0
+    private var parallelDiskWriteBytes:Int64=0
     private var payloadConnections=Set<UUID>()
     private var speedSamples:[(TimeInterval,Int64)]=[]
     private var firstPayloadTime:TimeInterval?
@@ -937,8 +941,12 @@ final class OCPPhoneUpload {
     func transferReport()->[String:Any]{
         let now=ProcessInfo.processInfo.systemUptime
         let rate=receiveRate(now)
-        let checksumSeconds=max(0.000001,binaryChecksumNanos/1_000_000_000)
-        let diskSeconds=max(0.000001,binaryDiskWriteNanos/1_000_000_000)
+        let checksumNanos=binaryChecksumNanos+parallelChecksumNanos
+        let checksumBytes=binaryChecksumBytes+parallelChecksumBytes
+        let checksumSeconds=max(0.000001,checksumNanos/1_000_000_000)
+        let diskNanos=binaryDiskWriteNanos+parallelDiskWriteNanos
+        let diskBytes=binaryDiskWriteBytes+parallelDiskWriteBytes
+        let diskSeconds=max(0.000001,diskNanos/1_000_000_000)
         return [
             "transport":binaryOwner != nil || binaryNeedsVerification ? "binary-websocket":parallel ? "http-parallel":streamOwner != nil ? "http-stream":"legacy-compatibility",
             // Keep all four counters in one receiver snapshot. `submitted` is
@@ -946,7 +954,7 @@ final class OCPPhoneUpload {
             // `written` is durable disk data and `acknowledged` is the session
             // cumulative offset (not a per-socket counter).
             "submittedBytes":payloadReceived,
-            "receivedBytes":payloadReceived,
+            "receivedBytes":received,
             "writtenBytes":received,
             "acknowledgedBytes":binaryNeedsVerification ? binaryContiguous : received,
             "receiveMBps":rate,
@@ -957,12 +965,12 @@ final class OCPPhoneUpload {
             "bufferedBytes":binaryBufferedBytes+orderedHashPendingBytes,
             "peakBufferedBytes":binaryPeakBufferedBytes,
             "bufferLimitBytes":binaryBufferLimit,
-            "checksumBytes":binaryChecksumBytes,
-            "checksumMBps":Double(binaryChecksumBytes)/checksumSeconds/1_000_000,
-            "checksumProcessingMs":binaryChecksumNanos/1_000_000,
-            "diskWriteBytes":binaryDiskWriteBytes,
-            "diskWriteMBps":Double(binaryDiskWriteBytes)/diskSeconds/1_000_000,
-            "diskWriteLatencyMs":binaryDiskWriteNanos/1_000_000,
+            "checksumBytes":checksumBytes,
+            "checksumMBps":Double(checksumBytes)/checksumSeconds/1_000_000,
+            "checksumProcessingMs":checksumNanos/1_000_000,
+            "diskWriteBytes":diskBytes,
+            "diskWriteMBps":Double(diskBytes)/diskSeconds/1_000_000,
+            "diskWriteLatencyMs":diskNanos/1_000_000,
             "backpressureMs":binaryBackpressureNanos/1_000_000,
             "pipelineStarvationMs":binaryStarvationNanos/1_000_000
         ]
@@ -987,16 +995,23 @@ final class OCPPhoneUpload {
             for callback in callbacks {callback(status)}
         }
         Self.segmentHashQueue.async { [self] in
+            let checksumStarted=ProcessInfo.processInfo.systemUptime
             let digest=SHA256.hash(data:data)
+            let checksumElapsed=ProcessInfo.processInfo.systemUptime-checksumStarted
             let valid=digest.map{String(format:"%02x",$0)}.joined()==normalizedHash
             DispatchQueue.main.async { [self] in
+                parallelChecksumNanos += checksumElapsed*1_000_000_000
+                parallelChecksumBytes += Int64(data.count)
                 guard !closed else{complete(409);return}
                 guard valid else{complete(422);return}
                 if let previous=segments[offset]{complete(previous==digest ? 200:409);return}
                 streamIO.async { [self] in
+                    let diskStarted=ProcessInfo.processInfo.systemUptime
                     let ok:Bool
                     do{try handle.seek(toOffset:UInt64(offset));try handle.write(contentsOf:data);ok=true}catch{ok=false}
+                    let diskElapsed=ProcessInfo.processInfo.systemUptime-diskStarted
                     DispatchQueue.main.async { [self] in
+                        if ok {parallelDiskWriteNanos += diskElapsed*1_000_000_000;parallelDiskWriteBytes += Int64(data.count)}
                         if ok && !closed {segments[offset]=digest;recordOrderedWholeHash(offset,data);received+=Int64(data.count);lastActivity=Date()}
                         complete(ok && !closed ? 200:507)
                     }
@@ -1070,7 +1085,7 @@ private final class OCPPhoneSession:ObservableObject {
         return value
     }
     private static func validUploadDestination(_ value:String?)->String? {
-        guard let value,value=="clipboard" || value=="downloads" || value=="desktop" || value=="documents" else{return nil}
+        guard let value,value=="clipboard" || value=="downloads" || value=="desktop" || value=="documents" || value=="movies" || value=="music" || value=="pictures" else{return nil}
         return value
     }
     private func destinationPreference(_ device:String?)->String? {
@@ -2209,7 +2224,7 @@ private final class OCPPhoneSession:ObservableObject {
                     try pending.finish()
                     if pending.saveDestination != "clipboard" {
                         let fm=FileManager.default
-                        let directoryKey:FileManager.SearchPathDirectory = pending.saveDestination=="desktop" ? .desktopDirectory : pending.saveDestination=="documents" ? .documentDirectory : .downloadsDirectory
+                        let directoryKey:FileManager.SearchPathDirectory = pending.saveDestination=="desktop" ? .desktopDirectory : pending.saveDestination=="documents" ? .documentDirectory : pending.saveDestination=="movies" ? .moviesDirectory : pending.saveDestination=="music" ? .musicDirectory : pending.saveDestination=="pictures" ? .picturesDirectory : .downloadsDirectory
                         let directory=try fm.url(for:directoryKey,in:.userDomainMask,appropriateFor:nil,create:true)
                         let original=directory.appendingPathComponent(pending.name)
                         var destination=original
@@ -2352,7 +2367,7 @@ html{touch-action:manipulation}input,textarea,select{font-size:16px}.toast{posit
 .compact-session,.compact-upload{display:flex;flex-wrap:nowrap;gap:5px;align-items:center}.compact-session #minutes{width:42px!important;min-width:0;flex:0 1 42px;padding:8px 5px}.compact-session button,.compact-upload button{min-width:0;flex:1 1 auto;white-space:nowrap;font-size:clamp(10px,3vw,14px);padding:9px 4px}.compact-upload{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}.compact-upload button{width:100%;min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;line-height:1.25;font-size:clamp(12px,3.5vw,14px);padding:8px 4px;box-sizing:border-box}.compact-upload #networkbenchmark,.compact-upload #cancelupload{grid-column:1/-1}.compact-upload [hidden]{display:none!important}.destination{display:flex;align-items:center;gap:8px;margin-top:10px}.destination select{min-width:0;flex:1;background:var(--soft);color:var(--ink);border:0;border-radius:8px;padding:8px}</style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row compact-session" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
-<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="networkbenchmark" type="button">Kiểm tra tốc độ mạng</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option><option value="desktop">Desktop trên Mac</option><option value="documents">Documents trên Mac</option></select></label><details id="iosguide" hidden style="margin-top:8px"><summary id="iosguidetitle">Gửi ảnh và video nhanh hơn trên iPhone</summary><div id="iosguideintro" class="hint"></div><div id="iosguidesteps" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px"></div><div class="row"><button id="iosguideok">Đã hiểu</button><button id="iosguidehide">Không hiện lại</button></div></details><button id="iosguidereopen" hidden>Hướng dẫn iPhone</button><div id="metricssummary" class="hint" hidden></div><details id="metricsdetails" hidden><summary id="metricslabel">Chẩn đoán nâng cao</summary><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="metricscopy">Sao chép báo cáo</button></details><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
+<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="networkbenchmark" type="button">Kiểm tra tốc độ mạng</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option><option value="desktop">Desktop trên Mac</option><option value="documents">Documents trên Mac</option><option value="movies">Movies trên Mac</option><option value="music">Music trên Mac</option><option value="pictures">Pictures trên Mac</option></select></label><details id="iosguide" hidden style="margin-top:8px"><summary id="iosguidetitle">Gửi ảnh và video nhanh hơn trên iPhone</summary><div id="iosguideintro" class="hint"></div><div id="iosguidesteps" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px"></div><div class="row"><button id="iosguideok">Đã hiểu</button><button id="iosguidehide">Không hiện lại</button></div></details><button id="iosguidereopen" hidden>Hướng dẫn iPhone</button><div id="metricssummary" class="hint" hidden></div><details id="metricsdetails" hidden><summary id="metricslabel">Chẩn đoán nâng cao</summary><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="metricscopy">Sao chép báo cáo</button></details><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
@@ -2371,7 +2386,7 @@ if(validKey(fromQR)){
 function clearSessionKey(){try{sessionStorage.removeItem(sessionSlot)}catch{}key="";if(location.hash)history.replaceState(null,"",location.pathname+location.search)}
 const $=id=>document.getElementById(id),items=$("items"),status=$("status"),input=$("new");
 const destinationSlot="ocp.phone.upload.destination.v2",deviceSlot="ocp.phone.device.id.v1";
-const validDestination=v=>["clipboard","downloads","desktop","documents"].includes(v);
+const validDestination=v=>["clipboard","downloads","desktop","documents","movies","music","pictures"].includes(v);
 function stableDeviceID(){
  try{const saved=localStorage.getItem(deviceSlot);if(/^[A-Za-z0-9._:-]{8,128}$/.test(saved||""))return saved;
   const value=globalThis.crypto?.randomUUID?.()||"ocp-"+Array.from(globalThis.crypto?.getRandomValues?.(new Uint8Array(16))||Uint8Array.from({length:16},()=>Math.floor(Math.random()*256)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -2418,7 +2433,7 @@ function renderIOSGuide(){
  reopen.onclick=()=>{guide.hidden=false;guide.open=true;reopen.hidden=true};
 }
 function theme(t){vi=t.language==="vi";renderIOSGuide();document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
-$("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("networkbenchmark").textContent=tr("Kiểm tra tốc độ mạng","Network Speed Test");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text");const destinationOptions=$("uploaddestination")?.options;if(destinationOptions){destinationOptions[0].text=tr("Clipboard","Clipboard");destinationOptions[1].text=tr("Downloads trên Mac","Downloads on Mac");destinationOptions[2].text=tr("Desktop trên Mac","Desktop on Mac");destinationOptions[3].text=tr("Documents trên Mac","Documents on Mac")}}
+$("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("networkbenchmark").textContent=tr("Kiểm tra tốc độ mạng","Network Speed Test");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text");const destinationOptions=$("uploaddestination")?.options;if(destinationOptions){destinationOptions[0].text=tr("Clipboard","Clipboard");destinationOptions[1].text=tr("Downloads trên Mac","Downloads on Mac");destinationOptions[2].text=tr("Desktop trên Mac","Desktop on Mac");destinationOptions[3].text=tr("Documents trên Mac","Documents on Mac");destinationOptions[4].text=tr("Movies trên Mac","Movies on Mac");destinationOptions[5].text=tr("Music trên Mac","Music on Mac");destinationOptions[6].text=tr("Pictures trên Mac","Pictures on Mac")}}
 function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","networkbenchmark","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop","upload","folderupload"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
 async function request(path,opts={}){const {timeoutMs=45000,...fetchOpts}=opts;const headers={...fetchOpts.headers,Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
