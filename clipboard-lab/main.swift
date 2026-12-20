@@ -3681,7 +3681,9 @@ enum OCPUpdater {
         var endpoint=URLComponents(string:"https://api.github.com/repos/\(repo)/git/ref/heads/updates/\(channel)")!
         endpoint.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
         struct RefObject:Decodable { let object:Revision }
-        let ref=try await json(endpoint.url!,as:RefObject.self)
+        let ref:RefObject
+        do { ref=try await json(endpoint.url!,as:RefObject.self) }
+        catch { return try await json(pointerURL(channel),as:VerifiedPointer.self) }
         guard validHash(ref.object.sha,40) else {throw fail("Invalid LAB pointer revision")}
         return try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(ref.object.sha)/verified-update.json")!,as:VerifiedPointer.self)
     }
