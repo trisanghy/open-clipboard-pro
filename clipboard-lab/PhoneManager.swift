@@ -1564,7 +1564,8 @@ private final class OCPPhoneSession:ObservableObject {
                     let restart=headers["x-ocp-restart"]=="1"
                     let exactRestart=restart && sameSelection && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
                     let recovered = !restart && newerSelection && selection>pending.selectionGeneration && headers["x-ocp-new-selection"]=="1" && proof != nil && proof==pending.recoveryProof
-                    guard (pending.belongsToDevice(requestDeviceID) && (exactRestart || (!restart && newerSelection && headers["x-ocp-new-selection"]=="1"))) || recovered else{problem(c,id,409,"upload_busy");return}
+                    if pending.belongsToDevice(requestDeviceID) && !exactRestart && !( !restart && newerSelection && headers["x-ocp-new-selection"]=="1"){problem(c,id,409,"stale_request");return}
+                    guard pending.belongsToDevice(requestDeviceID) || recovered else{problem(c,id,409,"upload_busy");return}
                     if recovered,let oldDevice=pending.ownerDeviceID,oldDevice != requestDeviceID {
                         latestUploadSelection[oldDevice]=max(latestUploadSelection[oldDevice] ?? 0,selection)
                         latestUploadSelectionID[oldDevice]=selectionID
@@ -2074,7 +2075,7 @@ function nextUploadSelection(){
 async function uploadFiles(prepare){
  if(!ready||ended)return;
  const selection=nextUploadSelection(),selectionID=newUploadRequestID();
- if(uploading){uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};while(uploading)await new Promise(resolve=>setTimeout(resolve,25))}
+ if(uploading){uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};while(uploading&&selection===uploadSelectionGeneration)await new Promise(resolve=>setTimeout(resolve,10))}
  if(selection!==uploadSelectionGeneration||busy||ended)return;
  // Diagnostics and transport downgrade state belong to one file transfer.
  // Never carry a previous failure/fallback into the next upload.
@@ -2083,7 +2084,7 @@ async function uploadFiles(prepare){
  const preparingReport={protocol:"Preparing",active:true,bytes:0,elapsedMs:0,receiverMetricsAvailable:false};showTransferMetrics(preparingReport);lastReport=preparingReport;
  const heartbeat=setInterval(()=>{if(upload&&!uploadCancelled&&!ended)request("/upload/"+upload+"/metrics",{timeoutMs:3000}).catch(()=>{})},10000);
  const uploadAbortController=new AbortController();currentUploadAbort=uploadAbortController;
- try{const files=await prepare();checkUploadCancelled();for(const f of files){
+ try{const files=await new Promise((resolve,reject)=>{const signal=uploadAbortController.signal;const abort=()=>reject(Error("Upload cancelled"));if(signal.aborted){abort();return}signal.addEventListener("abort",abort,{once:true});Promise.resolve().then(prepare).then(resolve,reject).finally(()=>signal.removeEventListener("abort",abort))});checkUploadCancelled();for(const f of files){
   checkUploadCancelled();
   showTransferMetrics({protocol:"Preparing",active:true,bytes:0,elapsedMs:0,receiverMetricsAvailable:false});
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
@@ -2247,7 +2248,7 @@ async function uploadFiles(prepare){
    catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
   }
   await completeTransfer(result,{transferElapsedMs,transferSustainedMBps:f.size/Math.max(1,transferElapsedMs)/1000});
- }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST",timeoutMs:8000});rememberUploadID(null)}catch{}}if(!ended){if(lastReport)showTransferMetrics({...lastReport,active:false,error:String(e.message||e),httpStatus:e.http??null,errorCode:e.code??null});msg(e.message,true)}}
+ }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){rememberUploadID(null);request("/upload/"+upload+"/cancel",{method:"POST",timeoutMs:8000}).catch(()=>{})}if(!ended){if(lastReport)showTransferMetrics({...lastReport,active:false,error:String(e.message||e),httpStatus:e.http??null,errorCode:e.code??null});msg(e.message,true)}}
  finally{clearInterval(heartbeat);uploading=false;currentXHR=null;if(currentUploadAbort===uploadAbortController)currentUploadAbort=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
 async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
