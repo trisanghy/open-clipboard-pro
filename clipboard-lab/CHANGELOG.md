@@ -2,9 +2,9 @@
 
 - Phone Manager (macOS): private QR sharing over local LAN or HTTPS Quick Tunnel (with DoH-resolved IPv4 TLS probe fallback when system DNS returns `-1003`).
 - Fast uploads: HTTP Parallel 8 (4 MiB segments) as primary transport with exact-byte retry checks, `TCP_NODELAY`, materialized ArrayBuffer reads on iOS/WebKit, folder auto-ZIP, and persistent save destinations (Clipboard, Downloads, Desktop, Documents, Movies, Music, Pictures).
-- Cleaner UI: removed protocol display and advanced diagnostics from the phone web UI; removed the manual cancel-upload button on Mac and automatically cancel in-flight uploads when switching sharing mode or selecting a new file.
+- Cleaner UI: removed protocol display, advanced diagnostics, and network speed test from the phone web UI; removed the manual cancel-upload button on Mac and automatically cancel in-flight uploads when switching sharing mode or selecting a new file.
 - macOS desktop: bounded preview thumbnails for received files, ephemeral no-cache updater requests with GitHub ref resolution.
-- Windows: aligned version 0.3.0 with native QR phone manager, Cloudflared verification, persistent sequential queue sets, and UI parity updates.
+- Windows: aligned version 0.3.0 with verified native QR phone manager (local text sharing), themed popups, smooth scrolling, and UI parity updates.
 
 ## LAB V26 — HTTP engine candidate (device benchmark pending)
 
