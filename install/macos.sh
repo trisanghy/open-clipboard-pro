@@ -4,7 +4,7 @@ repo=trisanghy/open-clipboard-pro
 # Auto selects a verified native DMG for the actual hardware (including Rosetta).
 mode="${1:---auto}"
 fallback=0
-case "$mode" in --auto) mode=--stable; fallback=1 ;; --ci) ;; --universal|--stable) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal|--stable]' >&2; exit 2 ;; esac
+case "$mode" in --auto) mode=--ci; fallback=0 ;; --ci) ;; --universal|--stable) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal|--stable]' >&2; exit 2 ;; esac
 if [[ "$mode" == --universal ]]; then force_universal=1; mode=--ci; else force_universal=0; fi
 work=$(mktemp -d)
 mounted=0
@@ -36,8 +36,8 @@ if [[ "$mode" == --ci ]]; then
   # must not prevent a compatible Universal install.
   candidate() {
     local channel="$1" pointer_branch folder revision raw result
-    if [[ "$channel" == arm64 ]]; then pointer_branch=updates/ocp-arm64; folder=macos-arm64
-    else pointer_branch=updates/ocp-verified; folder=macos; fi
+    if [[ "$channel" == arm64 ]]; then pointer_branch=updates/ocp-lab-arm64; folder=macos-arm64
+    else pointer_branch=updates/ocp-lab-universal; folder=macos; fi
     curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/$pointer_branch/verified-update.json" -o "$work/$channel-pointer.json" || return 1
     revision=$(osascript -l JavaScript - "$work/$channel-pointer.json" <<'JXA'
 ObjC.import('Foundation');
