@@ -22,7 +22,7 @@ const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,c
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024*1024,false),8*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,false),128*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,true),16*1024*1024);
-assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),128*1024*1024);
+assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),256*1024*1024);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'binary-websocket');
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{parallelSegments:true,version:2,chunkBytes:4194304},webSocketAvailable:true}).transport,'http-parallel');
 assert.equal(transport.selectTransferTransport({internet:true,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:null,webSocketAvailable:true}).transport,'http-stream');
@@ -31,7 +31,8 @@ assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[33554432],receiverBufferBytes:4194304},64*1024*1024),0);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:false,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'http-stream');
 assert(source.includes('"binaryWebSocketDefault":lan')); 
-assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[1048576,2097152,4194304,8388608,16777216,33554432],receiverBufferBytes:16777216},5*1024**3),16777216);
+assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[262144,524288,1048576,2097152,4194304,8388608,16777216,33554432],receiverBufferBytes:16777216},5*1024**3),16777216);
+assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[262144,524288],receiverBufferBytes:16777216},512*1024),524288);
 const controllerCode=script.slice(script.indexOf('function binaryWindowController('),script.indexOf('class BinaryWindow {'));
 const makeWindow=vm.runInNewContext(controllerCode+';binaryWindowController');
 const wsCtrl=makeWindow(128*1048576,4194304);assert.equal(wsCtrl.target,8*1048576);
@@ -290,7 +291,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  close(){}
  }
  const benchmark=vm.runInNewContext(code+';benchmarkWebSocket',{WebSocket:MockSocket,URL,location:{href:'http://localhost/',protocol:'http:'},key:'test-token',Uint8Array,performance,setTimeout,clearTimeout});
- const results=await benchmark();assert.equal(sockets,15);assert.equal(Array.from(results,r=>r.lanes).join(','),'1,2,4,8');for(const r of results)assert.equal(r.bytes,r.lanes*16777216);
+ const results=await benchmark();assert.equal(sockets,31);assert.equal(Array.from(results,r=>r.lanes).join(','),'1,2,4,8,16');for(const r of results)assert.equal(r.bytes,r.lanes*16777216);
  console.log('PASS: WebSocket benchmark sender, handshake protocols and byte accounting');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
