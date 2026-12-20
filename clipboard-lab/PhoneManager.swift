@@ -1716,8 +1716,8 @@ private final class OCPPhoneSession:ObservableObject {
                 reply(c,id,200,"text/plain",Data(destination.utf8));return
             }
             if parts.count==2 && parts[1]=="capabilities" {
-                let capability:[String:Any]=["version":2,"parallelSegments":true,"streamingSegments":true,"streamChunkBytes":33554432,"iosStreamChunkBytes":16777216,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
-                reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"streamingSegments":false,"streamChunkBytes":33554432,"iosStreamChunkBytes":16777216,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
+                reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data(),keepAlive:headers["connection"]?.lowercased() != "close");return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -2828,8 +2828,6 @@ struct OCPPhoneManagerView: View {
             HStack(spacing:8){
                 Button{session.chooseMode(session.effectiveMode == .local ? .internet : .local)}label:{Label(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local"),systemImage:"arrow.left.arrow.right").frame(maxWidth:.infinity)}
                     .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
-                Button{session.confirmCancelCurrentUpload()}label:{Label(store.local("Hủy lượt tải tệp hiện tại","Cancel current upload"),systemImage:"xmark.circle").frame(maxWidth:.infinity)}
-                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
                 Button{session.stop()}label:{Label(store.local("Dừng chia sẻ","Stop sharing"),systemImage:"stop").frame(maxWidth:.infinity)}
                     .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
