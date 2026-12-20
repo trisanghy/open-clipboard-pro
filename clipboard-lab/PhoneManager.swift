@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 68911)
-Total output lines: 3572
-
 import AppKit
 import SwiftUI
 import Network
@@ -1996,7 +1993,365 @@ private final class OCPPhoneSession:ObservableObject {
                     self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
                 }
                 if transfer=="chunked"{
-                 …8911 tokens truncated…sdetails" hidden><summary id="metricslabel">Chẩn đoán nâng cao</summary><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="metricscopy">Sao chép báo cáo</button></details><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
+                    switch OCPHTTPBody.chunked(Data(all[boundary.upperBound...]),limit:self.maxBody){
+                    case .complete(let body,let consumed):
+                        let end=boundary.upperBound+consumed
+                        if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
+                        self.route(c,id,String(request[0]),String(request[1]),headers,body);return
+                    case .invalid:self.problem(c,id,400,"invalid_framing");return
+                    case .tooLarge:self.problem(c,id,413,"invalid_framing");return
+                    case .incomplete:break
+                    }
+                }else if all.count-boundary.upperBound>=length{
+                    let end=boundary.upperBound+length
+                    let body=Data(all[boundary.upperBound..<end])
+                    if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
+                    self.route(c,id,String(request[0]),String(request[1]),headers,body);return
+                }
+            } else if all.count>16384 {self.reply(c,id,400,"text/plain",Data());return}
+            if ended {self.close(id)} else {self.receiveHTTP(c,id,all)}
+    }
+    private func list(_ store:Store)->[Item] {
+        store.clips.compactMap{clip in
+            guard scope.contains(clip.id),let snapshot=snapshots[clip.id],snapshot.updated==clip.updated else{return nil}
+            let assets=snapshot.assets.enumerated().map{i,a in
+                AssetInfo(index:i,name:a.name,mime:a.mime,format:a.format,size:a.size,preview:a.preview,mediaKind:a.mediaKind)
+            }
+            return Item(id:clip.id,title:String(clip.summary.prefix(180)),kind:clip.kind,app:clip.app,text:String(clip.text.prefix(maxText)),revision:snapshot.revision,editable:OCPPhoneTransfer.editable(clip),assets:assets,omitted:snapshot.omitted)
+        }
+    }
+    private func problem(_ c:NWConnection,_ id:UUID,_ status:Int,_ code:String){
+        let data=(try? JSONEncoder().encode(["code":code])) ?? Data()
+        reply(c,id,status,"application/json",data)
+    }
+    private func route(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ body:Data) {
+        guard active,isUnexpired,let store=store else {reply(c,id,403,"text/plain",Data());return}
+        // Probe only this session's origin. No clipboard data, token, or approval state is exposed.
+        if effectiveMode == .internet && method=="GET" && path==OCPQuickTunnel.healthPath(generation){
+            reply(c,id,200,"text/plain",OCPQuickTunnel.healthBody(generation));return
+        }
+        if method=="GET" && path=="/" {reply(c,id,200,"text/html; charset=utf-8",Data(Self.page.utf8));return}
+        // Browser downloads use short-lived one-time capabilities issued only
+        // from the authenticated API, never the session token in a URL.
+        if method=="GET",path.hasPrefix("/download/") {
+            let parts=path.split(separator:"/")
+            guard parts.count==2,let key=UUID(uuidString:String(parts[1])),
+                  let ticket=downloadTickets.removeValue(forKey:key),Date()<ticket.expires,
+                  let asset=sharedAsset(store,ticket.clip,ticket.index,revision:ticket.revision) else{reply(c,id,403,"text/plain",Data());return}
+            replyAsset(c,id,asset,attachment:true);return
+        }
+        guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
+        // The explicit start consent and valid per-session bearer authorize this request.
+        connected=true
+        if method=="POST",path=="/benchmark/network" {
+            guard !body.isEmpty,body.count<=4*1024*1024 else{reply(c,id,400,"text/plain",Data());return}
+            let report:[String:Any]=["bytes":body.count,"tcpConnections":connections.count,"connectionID":String(describing:id)]
+            reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:report)) ?? Data());return
+        }
+        if method=="GET",path=="/session" {
+            guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes),destination:destinationPreference(headers["x-ocp-device-id"]))) else{reply(c,id,500,"text/plain",Data());return}
+            reply(c,id,200,"application/json",data);return
+        }
+        if method=="GET",path.hasPrefix("/thumbnail/") {
+            let parts=path.split(separator:"/")
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),
+                  let asset=sharedAsset(store,key,index),asset.preview,let snapshot=snapshots[key] else{reply(c,id,404,"text/plain",Data());return}
+            let cacheKey="\(generation.uuidString):\(key.uuidString):\(snapshot.revision):\(index)" as NSString
+            if let cached=thumbnailCache.object(forKey:cacheKey){
+                reply(c,id,200,"image/png",cached as Data);return
+            }
+            guard thumbnailGenerationCount<2 else{reply(c,id,503,"text/plain",Data());return}
+            thumbnailGenerationCount+=1
+            let current=generation,revision=snapshot.revision
+            thumbnailCache.totalCostLimit=24*1024*1024
+            thumbnailQueue.async{[weak self] in
+                let data=autoreleasepool{OCPPhoneTransfer.thumbnail(asset)}
+                DispatchQueue.main.async{[weak self] in
+                    guard let self else{return}
+                    self.thumbnailGenerationCount=max(0,self.thumbnailGenerationCount-1)
+                    guard self.generation==current,self.active,self.isUnexpired,self.connections[id] != nil,
+                          let store=self.store,self.sharedAsset(store,key,index,revision:revision) != nil else{self.close(id);return}
+                    guard let data else{self.reply(c,id,404,"text/plain",Data());return}
+                    self.thumbnailCache.setObject(data as NSData,forKey:cacheKey,cost:data.count)
+                    self.reply(c,id,200,"image/png",data)
+                }
+            };return
+        }
+        if (method=="GET" || method=="POST"),path.hasPrefix("/asset/"){
+            let parts=path.split(separator:"/")
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])),let index=Int(parts[2]),
+                  let asset=sharedAsset(store,key,index),let snapshot=snapshots[key] else{reply(c,id,404,"text/plain",Data());return}
+            if method=="POST" {
+                downloadTickets=downloadTickets.filter{$0.value.expires>Date()}
+                guard downloadTickets.count<32 else{reply(c,id,409,"text/plain",Data());return}
+                let ticket=UUID()
+                downloadTickets[ticket]=DownloadTicket(clip:key,index:index,revision:snapshot.revision,expires:Date().addingTimeInterval(120))
+                reply(c,id,200,"text/plain",Data(ticket.uuidString.utf8));return
+            }
+            replyAsset(c,id,asset,attachment:false);return
+        }
+        if method=="GET" && path.hasPrefix("/upload/") {
+            let parts=path.split(separator:"/")
+            guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics" || parts[2]=="resume"),let key=UUID(uuidString:String(parts[1])),
+                  let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            if parts[2]=="resume"{guard let offset=pending.binaryResumeOffset,Date().timeIntervalSince(pending.lastActivity)<45 else{problem(c,id,409,"resume_unavailable");return};reply(c,id,200,"text/plain",Data(String(offset).utf8));return}
+            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport())) ?? Data());return}
+            reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
+        }
+        if method=="POST" && path.hasPrefix("/upload/") {
+            let parts=path.split(separator:"/")
+            if parts.count==2 && parts[1]=="preference" {
+                guard body.isEmpty,
+                      let device=Self.validDeviceIdentifier(headers["x-ocp-device-id"]),
+                      let destination=Self.validUploadDestination(headers["x-ocp-destination"]),
+                      setDestinationPreference(device,destination) else{problem(c,id,400,"invalid_preference");return}
+                reply(c,id,200,"text/plain",Data(destination.utf8));return
+            }
+            if parts.count==2 && parts[1]=="capabilities" {
+                let lan=effectiveMode != .internet
+                let capacity=OCPPhoneUpload.binaryReceiverBufferLimit
+                let chunks=[256,512,1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":32,"chunkBytes":4194304,
+                    "binaryWebSocket":true,"binaryWebSocketDefault":true,"binaryPreconnect":true,"binaryResume":true,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
+                    "binaryFrameMaxBytes":chunks.last ?? 4194304,"receiverBufferBytes":capacity]
+                reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
+            }
+            if parts.count==2 && parts[1]=="ws-ticket" {
+                webSocketTickets=webSocketTickets.filter{$0.value.expires>Date()}
+                guard body.isEmpty,webSocketTickets.count+preparedWebSockets.count<8 else{problem(c,id,409,"ws_busy");return}
+                let ticket=UUID()
+                webSocketTickets[ticket]=WebSocketTicket(expires:Date().addingTimeInterval(70),deviceID:Self.validDeviceIdentifier(headers["x-ocp-device-id"]))
+                reply(c,id,200,"text/plain",Data(ticket.uuidString.utf8));return
+            }
+            if parts.count==2 && parts[1]=="start" {
+                if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
+                guard let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
+                      let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{problem(c,id,400,"invalid_file");return}
+                let requestDeviceID=Self.validDeviceIdentifier(headers["x-ocp-device-id"])
+                if let pending=upload,headers["x-ocp-restart"]=="1" {
+                    // Restart is a destructive operation.  The flag by itself
+                    // is never sufficient: it must name this exact upload and
+                    // come from the device that created it.
+                    guard UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id,
+                          pending.belongsToDevice(requestDeviceID) else{problem(c,id,409,"restart_mismatch");return}
+                    guard pending.safeForReplacement else{problem(c,id,409,"upload_busy");return}
+                    pending.abandonForReplacement();upload=nil
+                }
+                if upload?.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
+                var prepared:PreparedWebSocket?
+                if let socket=headers["x-ocp-websocket"]{
+                    guard headers["x-ocp-parallel"]==nil,let ticket=UUID(uuidString:socket),
+                          let entry=preparedWebSockets[ticket],connections[entry.id] != nil,
+                          entry.deviceID==requestDeviceID else{problem(c,id,409,"ws_not_ready");return}
+                    prepared=entry
+                }
+                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300,
+                   pending.belongsToDevice(requestDeviceID),pending.safeForReplacement {
+                    // A browser that lost its connection may start again
+                    // without a second QR scan, but only its own idle session
+                    // may be reclaimed.  Other devices still receive 409.
+                    pending.abandonForReplacement();upload=nil
+                }
+                guard upload==nil else{problem(c,id,409,"upload_busy");return}
+                do{
+                    let requestedSegment=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 4*1024*1024
+                    guard requestedSegment<=OCPPhoneUpload.binaryReceiverBufferLimit else{problem(c,id,400,"invalid_segment");return}
+                    let requestedDestination=Self.validUploadDestination(headers["x-ocp-destination"]) ?? destinationPreference(headers["x-ocp-device-id"]) ?? "clipboard"
+                    if headers["x-ocp-destination"] != nil { _=setDestinationPreference(headers["x-ocp-device-id"],requestedDestination) }
+                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment,ownerDeviceID:requestDeviceID);pending.parallel=headers["x-ocp-parallel"]=="2";pending.requireWholeFileVerification=headers["x-ocp-verify-whole"]=="1";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";upload=pending
+                    if let prepared,let socket=headers["x-ocp-websocket"],let ticket=UUID(uuidString:socket){
+                        preparedWebSockets.removeValue(forKey:ticket)
+                        do{try prepared.activate(pending)}catch{upload=nil;close(prepared.id);problem(c,id,409,"ws_not_ready");return}
+                    }
+                    reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
+                }catch{reply(c,id,507,"text/plain",Data())};return
+            }
+            guard parts.count==3,let key=UUID(uuidString:String(parts[1])) else{reply(c,id,404,"text/plain",Data());return}
+            if parts[2]=="finish",body.isEmpty,completedUploads.contains(key) {
+                // Idempotent finish: send the current shared list again without importing twice.
+            } else {
+            guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            if let owner=pending.binaryOwner {
+                if parts[2]=="cancel"{
+                    guard pending.ownerDeviceID == nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"])) else{problem(c,id,409,"session_conflict");return}
+                    let owners=pending.binaryOwnersSnapshot
+                    _=pending.cancelBinary();upload=nil
+                    for socketOwner in owners {close(socketOwner)}
+                    reply(c,id,200,"text/plain",Data());return
+                }
+                problem(c,id,409,"upload_busy");return
+            }
+            if parts[2]=="cancel" {
+                guard pending.ownerDeviceID == nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"])) else{problem(c,id,409,"session_conflict");return}
+                pending.abandonForReplacement();upload=nil;reply(c,id,200,"text/plain",Data());return
+            }
+            guard !pending.binaryNeedsVerification else{problem(c,id,409,"upload_busy");return}
+            if let owner=pending.streamOwner,owner != id {problem(c,id,409,"upload_busy");return}
+            if parts[2]=="finish" {
+                if pending.saveDestination=="clipboard",let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
+                guard body.isEmpty,pending.received==pending.size else{problem(c,id,409,"incomplete_file");return}
+                if pending.requireWholeFileVerification || headers["x-ocp-sha256"] != nil {
+                    guard let expected=headers["x-ocp-sha256"]?.lowercased(),expected.utf8.count==64,expected.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)}) else{problem(c,id,422,"whole_checksum_required");return}
+                    if let verified=pending.verifiedWholeHash {
+                        guard verified==expected else{problem(c,id,422,"whole_checksum_mismatch");return}
+                    }else{
+                        guard !pending.wholeVerificationInProgress else{problem(c,id,409,"paste_busy");return}
+                        pending.verifyWholeFileAsync(expected){[weak self] valid in
+                            guard let self,self.active,self.isUnexpired,self.upload === pending else{return}
+                            guard valid else{self.upload=nil;self.problem(c,id,422,"whole_checksum_mismatch");return}
+                            guard self.connections[id] != nil else{return}
+                            self.route(c,id,method,path,headers,body)
+                        };return
+                    }
+                }
+                do{
+                    try pending.finish()
+                    if pending.saveDestination != "clipboard" {
+                        let fm=FileManager.default
+                        let directoryKey:FileManager.SearchPathDirectory = pending.saveDestination=="desktop" ? .desktopDirectory : pending.saveDestination=="documents" ? .documentDirectory : .downloadsDirectory
+                        let directory=try fm.url(for:directoryKey,in:.userDomainMask,appropriateFor:nil,create:true)
+                        let original=directory.appendingPathComponent(pending.name)
+                        var destination=original
+                        var suffix=1
+                        while fm.fileExists(atPath:destination.path){
+                            let ext=original.pathExtension
+                            let stem=original.deletingPathExtension().lastPathComponent
+                            destination=directory.appendingPathComponent(stem+" ("+String(suffix)+")"+(ext.isEmpty ? "" : "."+ext));suffix+=1
+                        }
+                        try fm.moveItem(at:pending.file,to:destination)
+                        // Keep folder delivery direct-to-disk while exposing a native file URL
+                        // in the Mac clipboard so Finder/apps can paste it immediately.
+                        publishSavedFileURL(destination)
+                        completedUploads.append(pending.id)
+                        if completedUploads.count>64 {completedUploads.removeFirst()}
+                        upload=nil
+                    } else {
+                    guard let key=store.addPhoneFile(pending.name,staged:pending.file),let clip=store.clips.first(where:{$0.id==key}) else{upload=nil;reply(c,id,507,"text/plain",Data());return}
+                    completedUploads.append(pending.id)
+                    if completedUploads.count>64 {completedUploads.removeFirst()}
+                    upload=nil;scope.insert(key);capture(clip)
+                    }
+                }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
+            }else{
+                guard let offset=Int64(parts[2]),offset>=0 else{problem(c,id,400,"invalid_offset");return}
+                pending.recordPayload(body.count,connection:id)
+                if pending.parallel {
+                    guard let hash=headers["x-ocp-sha256"] else{problem(c,id,400,"invalid_segment");return}
+                    pending.appendSegment(body,offset:offset,hash:hash){[weak self] status in
+                        guard let self,self.upload === pending,self.connections[id] != nil else{return}
+                        if status==200 {self.reply(c,id,200,"text/plain",Data(String(offset+Int64(body.count)).utf8),// Keep every successful segment response persistent, including Cloudflare/Internet sessions. Closing each 4 MiB response destroys HTTP Parallel throughput by reconnecting per segment.
+                        keepAlive:headers["connection"]?.lowercased() != "close")}
+                        else{self.problem(c,id,status,"segment_failed")}
+                    };return
+                }
+                // If the response was lost, acknowledge an already committed chunk.
+                if offset<pending.received,pending.acknowledges(body,offset:offset){reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return}
+                guard offset==pending.received else{problem(c,id,409,"invalid_offset");return}
+                do{try pending.append(body,offset:offset);reply(c,id,200,"text/plain",Data(String(pending.received).utf8))}
+                catch{upload=nil;reply(c,id,507,"text/plain",Data())};return
+            }
+            }
+        } else {
+            guard path=="/api" else{reply(c,id,404,"text/plain",Data());return}
+            if method=="POST" {
+                guard body.count<=262144,let change=try? JSONDecoder().decode(Change.self,from:body) else {problem(c,id,400,"invalid_request");return}
+                if change.action != "duration" && change.action != "stop",let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
+                switch change.action {
+                case "duration":
+                    guard let value=change.text,setDuration(value) else {reply(c,id,400,"text/plain",Data());return}
+                case "stop":
+                    let current=generation
+                    reply(c,id,200,"application/json",Data("{}".utf8)){[weak self] in
+                        guard let self,self.generation==current else{return};self.stop()
+                    };return
+                case "add":
+                    guard let text=change.text,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.utf8.count<=maxText else{problem(c,id,400,"invalid_text");return}
+                    guard let key=store.addPhoneText(text),let clip=store.clips.first(where:{$0.id==key}) else{problem(c,id,409,"save_failed");return}
+                    scope.insert(key);capture(clip)
+                case "edit","delete","rename":
+                    guard let key=change.id,scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),
+                          let snapshot=snapshots[key],snapshot.updated==clip.updated,change.revision==snapshot.revision else {problem(c,id,409,"stale_item");return}
+                    if change.action=="edit" {
+                        guard OCPPhoneTransfer.editable(clip),let text=change.text,!text.isEmpty,text.utf8.count<=maxText,store.editText(key,text) else {reply(c,id,409,"text/plain",Data());return}
+                    } else if change.action=="rename" {
+                        guard let title=change.text,title.utf8.count<=800 else{reply(c,id,400,"text/plain",Data());return}
+                        store.rename(key,title)
+                    } else {store.phoneSharedIDs.remove(key);store.delete([key]);scope.remove(key);snapshots.removeValue(forKey:key)}
+                    if let updated=store.clips.first(where:{$0.id==key}),let prior=snapshots[key] {
+                        if change.action=="rename" {
+                            snapshots[key]=OCPPhoneTransfer.Snapshot(updated:updated.updated,revision:"\(updated.updated.timeIntervalSince1970):\(updated.fingerprint)",assets:prior.assets,omitted:prior.omitted)
+                        }else{capture(updated)}
+                    }
+                    store.flush();store.saveQueues()
+                default:reply(c,id,400,"text/plain",Data());return
+                }
+            } else if method != "GET" {reply(c,id,405,"text/plain",Data());return}
+        }
+        let light=OCPTheme.scheme(store.theme).map{$0 == .light} ?? (NSApp.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua)
+        let palette=store.appearancePalette(light:light)
+        let theme=WebTheme(canvas:OCPPhoneTransfer.hex(palette.canvas),surface:OCPPhoneTransfer.hex(palette.surface),accent:OCPPhoneTransfer.hex(store.themeAccent),light:light,language:store.language)
+        guard let encoded=try? JSONEncoder().encode(WebResponse(items:list(store),theme:theme,seconds:remainingSeconds,minutes:String(durationMinutes),destination:destinationPreference(headers["x-ocp-device-id"]))) else{reply(c,id,500,"text/plain",Data());return}
+        reply(c,id,200,"application/json",encoded)
+    }
+    private func sharedAsset(_ store:Store,_ key:UUID,_ index:Int,revision:String?=nil)->OCPPhoneTransfer.Asset? {
+        guard scope.contains(key),let clip=store.clips.first(where:{$0.id==key}),let snapshot=snapshots[key],snapshot.updated==clip.updated,
+              revision==nil || revision==snapshot.revision,snapshot.assets.indices.contains(index) else{return nil}
+        return snapshot.assets[index]
+    }
+    private func replyAsset(_ c:NWConnection,_ id:UUID,_ asset:OCPPhoneTransfer.Asset,attachment:Bool){
+        let handle=asset.file?.openHandle()
+        guard asset.file==nil || handle != nil else{reply(c,id,409,"text/plain",Data());return}
+        let allowed=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let name=asset.name.addingPercentEncoding(withAllowedCharacters:allowed) ?? "clipboard.bin"
+        let disposition=attachment ? "Content-Disposition: attachment; filename=clipboard.bin; filename*=UTF-8''\(name)\r\n" : ""
+        let header=Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(asset.size)\r\n\(disposition)Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\r\n".utf8)
+        c.send(content:header,completion:.contentProcessed{[weak self] error in
+            guard let self else{return}
+            guard error==nil else{self.close(id);return}
+            self.sendAsset(c,id,asset,handle,offset:0)
+        })
+    }
+    private func sendAsset(_ c:NWConnection,_ id:UUID,_ asset:OCPPhoneTransfer.Asset,_ handle:FileHandle?,offset:Int64){
+        guard active,isUnexpired,connections[id] != nil else{close(id);return}
+        lastActivity[id]=Date()
+        guard offset<asset.size else{close(id);return}
+        let count=Int(min(Int64(1024*1024),asset.size-offset))
+        let bytes:Data
+        if let handle,let file=asset.file{
+            do{
+                guard file.matches(handle.fileDescriptor),let data=try handle.read(upToCount:count),data.count==count,file.matches(handle.fileDescriptor) else{close(id);return}
+                bytes=data
+            }catch{close(id);return}
+        }else if let data=asset.data{bytes=data.subdata(in:Int(offset)..<(Int(offset)+count))}
+        else{close(id);return}
+        c.send(content:bytes,completion:.contentProcessed{[weak self] error in
+            guard let self else{return}
+            guard error==nil else{self.close(id);return}
+            self.sendAsset(c,id,asset,handle,offset:offset+Int64(count))
+        })
+    }
+    private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil,keepAlive:Bool=false) {
+        let reason=status==200 ? "OK" : "Error"
+        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: \(keepAlive ? "keep-alive" : "close")\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'\(Self.webSocketCSPSource(address)); base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
+        response.append(body)
+        c.send(content:response,completion:.contentProcessed{[weak self] error in
+            guard let self else{return}
+            if keepAlive,error==nil,self.active,self.isUnexpired,self.connections[id] != nil {
+                self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,self.pendingHTTPBytes.removeValue(forKey:id) ?? Data())
+            }else{self.close(id)}
+            after?()
+        })
+    }
+    static let page = #"""
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>Open Clipboard Pro</title>
+<style>
+:root{color-scheme:dark;--bg:#15171e;--surface:#242833;--accent:#ba9cff;--onaccent:#15171e;--ink:#f4f4f7;--muted:#adb1bf;--soft:rgba(255,255,255,.07);--danger:#ff9aab;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.45}main{width:min(100%,700px);margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom))}header{display:flex;align-items:center;gap:12px;margin-bottom:18px}.brand{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent)}.brand svg{width:25px;height:25px}h1{font-size:21px;margin:0;letter-spacing:-.5px}h2{font-size:16px;margin:0}small,.sub{color:var(--muted);font-size:12px}.session{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;color:var(--muted)}.panel,article{background:var(--surface);border-radius:16px;padding:15px;margin-bottom:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.label{color:var(--muted);font-size:12px;font-weight:650}.status{min-height:20px;font-size:13px;color:var(--muted);margin:9px 0 15px}.status.error{color:var(--danger)}textarea,input[type=search],input[inputmode=numeric]{width:100%;background:var(--soft);color:var(--ink);border:0;outline:none;border-radius:10px;padding:12px;font:inherit}textarea{min-height:80px;resize:vertical;margin:10px 0}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}button,.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;border:0;border-radius:10px;padding:9px 13px;font:inherit;font-weight:600;color:var(--ink);background:var(--soft);cursor:pointer;text-decoration:none}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:var(--onaccent)}.danger{color:var(--danger)}.head{display:flex;align-items:center;gap:10px}.glyph{height:36px;width:36px;flex:none;border-radius:10px;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-weight:750;font-size:13px}.title{font-weight:650;overflow-wrap:anywhere}.pill{font-size:11px;color:var(--accent);background:var(--soft);border-radius:7px;padding:3px 7px;margin-left:auto;flex:none}.preview{display:block;max-width:100%;max-height:280px;object-fit:contain;margin:10px auto;border-radius:10px}.media-preview{position:relative;display:block;margin:10px 0;min-height:54px;border-radius:12px;background:var(--soft);overflow:hidden;cursor:pointer}.media-preview .preview{width:100%;max-height:340px;margin:0;object-fit:contain}.media-preview .media-label{position:absolute;right:9px;bottom:9px;padding:5px 8px;border-radius:8px;background:rgba(0,0,0,.72);color:white;font-size:12px;pointer-events:none}.media-placeholder{padding:16px 10px;text-align:center;color:var(--muted);font-size:12px}.snippet{white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;margin:10px 0;font-size:14px;scrollbar-width:none}.asset{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid var(--soft)}.asset>div{min-width:0;overflow-wrap:anywhere}.asset button{flex:none;font-size:12px;min-height:36px}.actions{margin-top:10px}details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px 0}.empty{padding:28px 8px;text-align:center;color:var(--muted)}.hint{font-size:12px;color:var(--muted);margin:7px 0}.filepick,[hidden]{display:none!important}.drop-hint{margin:10px 0 0;padding:10px;border:1px dashed var(--muted);border-radius:10px;text-align:center}#dropzone.drag-over{outline:2px dashed var(--accent);outline-offset:-3px}#dropzone.drag-over .drop-hint{background:var(--soft);color:var(--accent)}#listhead{margin:20px 0 10px}.count{font-size:12px;color:var(--muted)}@media(prefers-reduced-motion:no-preference){button:active{transform:scale(.98)}}
+html{touch-action:manipulation}input,textarea,select{font-size:16px}.toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:100;max-width:90%;padding:10px 16px;border-radius:10px;background:var(--ink);color:var(--bg);box-shadow:0 4px 20px #0005;text-align:center}
+.compact-session,.compact-upload{display:flex;flex-wrap:nowrap;gap:5px;align-items:center}.compact-session #minutes{width:42px!important;min-width:0;flex:0 1 42px;padding:8px 5px}.compact-session button,.compact-upload button{min-width:0;flex:1 1 auto;white-space:nowrap;font-size:clamp(10px,3vw,14px);padding:9px 4px}.compact-upload{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}.compact-upload button{width:100%;min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;line-height:1.25;font-size:clamp(12px,3.5vw,14px);padding:8px 4px;box-sizing:border-box}.compact-upload #networkbenchmark,.compact-upload #cancelupload{grid-column:1/-1}.compact-upload [hidden]{display:none!important}.destination{display:flex;align-items:center;gap:8px;margin-top:10px}.destination select{min-width:0;flex:1;background:var(--soft);color:var(--ink);border:0;border-radius:8px;padding:8px}</style></head><body><main>
+<header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
+<section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row compact-session" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
+<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="networkbenchmark" type="button">Kiểm tra tốc độ mạng</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option><option value="desktop">Desktop trên Mac</option><option value="documents">Documents trên Mac</option></select></label><details id="iosguide" hidden style="margin-top:8px"><summary id="iosguidetitle">Gửi ảnh và video nhanh hơn trên iPhone</summary><div id="iosguideintro" class="hint"></div><div id="iosguidesteps" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px"></div><div class="row"><button id="iosguideok">Đã hiểu</button><button id="iosguidehide">Không hiện lại</button></div></details><button id="iosguidereopen" hidden>Hướng dẫn iPhone</button><div id="metricssummary" class="hint" hidden></div><details id="metricsdetails" hidden><summary id="metricslabel">Chẩn đoán nâng cao</summary><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="metricscopy">Sao chép báo cáo</button></details><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
