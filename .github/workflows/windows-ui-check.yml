@@ -43,7 +43,7 @@ jobs:
   native-smoke:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
