@@ -144,6 +144,10 @@ extension View {
 enum BuildInfo {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.83"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
+    static var labVersionLabel: String {
+        let architecture = OCPUpdater.supportsARM64 ? "Apple Silicon" : "Intel"
+        return "LAB · v\(version) · build \(build) · \(commit) · \(architecture)"
+    }
     static let channel = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardChannel") as? String ?? "lab"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
@@ -4197,7 +4201,7 @@ struct OCPUpdateView: View {
             HStack {
                 VStack(alignment:.leading,spacing:3) {
                     Text(store.local("Phiên bản hiện tại","Installed version")).font(.system(size:13,weight:.semibold))
-                    Text("LAB · v"+BuildInfo.version+" · build "+BuildInfo.build+" · "+BuildInfo.commit+" · "+(OCPUpdater.supportsARM64 ? "Apple Silicon" : "Intel")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(BuildInfo.labVersionLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { check() } label: { Image(systemName:"arrow.clockwise").font(.system(size:16)) }
