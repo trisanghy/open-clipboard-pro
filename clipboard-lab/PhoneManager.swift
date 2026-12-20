@@ -2281,10 +2281,10 @@ class IncrementalSHA256 {
  constructor(){
   this.h=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
   this.k=new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
-  this.buffer=new Uint8Array(64);this.bufferLength=0;this.bytes=0;
+  this.buffer=new Uint8Array(64);this.schedule=new Uint32Array(64);this.bufferLength=0;this.bytes=0;
  }
  _compress(input,offset){
-  const rotr=(x,n)=>(x>>>n)|(x<<(32-n)),w=new Uint32Array(64);
+  const rotr=(x,n)=>(x>>>n)|(x<<(32-n)),w=this.schedule;
   for(let i=0;i<16;i++){const p=offset+i*4;w[i]=((input[p]<<24)|(input[p+1]<<16)|(input[p+2]<<8)|input[p+3])>>>0}
   for(let i=16;i<64;i++){const a=w[i-15],b=w[i-2];const s0=(rotr(a,7)^rotr(a,18)^(a>>>3))>>>0,s1=(rotr(b,17)^rotr(b,19)^(b>>>10))>>>0;w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0}
   let [a,b,c,d,e,f,g,h]=this.h;
@@ -2356,14 +2356,14 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  metrics.workers=pool.slots.length;metrics.pipelineDepth=depth;metrics.chunkBytes=chunkBytes;
  const prepare=item=>{const begin=performance.now();const job=binarySegmentFrame(file,item.offset,item.offset+item.length,pool,chunkBytes).then(frame=>({frame}),error=>({error}));preparing.set(item.offset,job);job.then(()=>{metrics.prepareMs=(metrics.prepareMs||0)+performance.now()-begin;notify()});};
  const send=async (item,prepared)=>{
-  const frame=prepared||await binarySegmentFrame(file,item.offset,item.offset+item.length,pool);check();
+  const frame=prepared||await binarySegmentFrame(file,item.offset,item.offset+item.length,pool,chunkBytes);check();
   if(!window.pending.has(item.offset))return;
   const begin=performance.now();
   while(ws.bufferedAmount+frame.size>limit+44*32){check();if(performance.now()-begin>60000)throw Error("Binary backpressure timeout");await pause(20);if(!window.pending.has(item.offset))return}
   metrics.backpressureMs+=performance.now()-begin;item.sent=true;item.at=performance.now();ws.send(frame);metrics.submittedBytes+=item.length;
  };
  try{
-  const deadline=Date.now()+60000;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
+  const deadline=Date.now()+10000;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
   if(ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
   while(window.acked<file.size){
    check();while(preparing.size<depth){const item=window.reserve();if(!item)break;prepare(item);report()}
@@ -2411,15 +2411,16 @@ async function uploadFiles(prepare){
   let parallel=false, fallbackReason="",serverMax=8;
   const internet=internetUploadProfile(),adaptive=internet;
   let transportCapability=null;
-  const transportOverride=queryParam("binaryws")==="1";
+  const transportOverride=queryParam("binaryws")==="1",transportDisabled=queryParam("binaryws")==="0";
   const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof Blob!=="undefined"&&typeof Blob.prototype.arrayBuffer==="function"&&(typeof Worker==="function"||!!globalThis.crypto?.subtle);
   if((!isIOS&&!isSafari||experimentalWebKit||transportOverride)&&f.size>=16*1024*1024){
    msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
    try{transportCapability=await uploadCapabilities();parallel=transportCapability.version===2&&transportCapability.parallelSegments===true&&transportCapability.chunkBytes===4194304&&Number.isInteger(transportCapability.maxConnections)&&transportCapability.maxConnections>0;if(parallel)serverMax=Math.min(32,transportCapability.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
-  const transportDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:typeof WebSocket==="function",override:transportOverride});
+  const transportDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:!transportDisabled&&typeof WebSocket==="function"&&experimentalWebKit,override:transportOverride});
   const binaryExperimental=transportDecision.transport==="binary-websocket";
+   const parallelFallback=parallel;
   const binaryChunkBytes=chooseBinaryChunkBytes(transportCapability,f.size);
   if(binaryExperimental){parallel=false;fallbackReason=transportDecision.reason}
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Browser capability unavailable";
@@ -2444,15 +2445,31 @@ async function uploadFiles(prepare){
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(binaryExperimental){
    transferMode="Binary WebSocket";liveTransfer.lanes=1;
+   let wholeHash;
    try{
-    const wholeHash=await binaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes);
-    const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
+    wholeHash=await binaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes);
    }catch(error){
-    checkUploadCancelled();fallbackReason="Binary WebSocket fallback: "+String(error.message||error);liveTransfer.fallbackReason=fallbackReason;
+    checkUploadCancelled();if(error.http===403)throw error;
+    fallbackReason="Binary WebSocket fallback: "+String(error.message||error);
     try{await request(path+"/cancel",{method:"POST",timeoutMs:8000})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
+    // Restart with the original negotiated HTTP protocol and its fixed segment size.
+    delete options.headers["X-OCP-Segment-Bytes"];
+    parallel=parallelFallback;
+    if(parallel)options.headers["X-OCP-Parallel"]="2";
     upload=await (await request("/upload/start",options)).text();
     if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid fallback upload ID");
-    path="/upload/"+upload;transferMode=ios?"Safari / iOS fallback":"HTTP fallback";started=Date.now();progress(0);
+    path="/upload/"+upload;transferMode=parallel?"Parallel":ios?"Safari / iOS fallback":"HTTP fallback";
+    liveTransfer={fallbackReason};receiverMetrics={};started=Date.now();progress(0);
+   }
+   if(wholeHash){
+    // A lost finish response may mean the file was already imported. Retry the same ID only.
+    let result;
+    for(let attempt=0;attempt<3;attempt++){
+     checkUploadCancelled();
+     try{result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();break}
+     catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
+    }
+    upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
    }
   }
   if(parallel){

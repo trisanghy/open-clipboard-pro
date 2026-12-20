@@ -131,11 +131,11 @@ assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedByt
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
 function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
-function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommit=false,dropFinish=false,failRead=false,cancel=false,streamFail=false,parallel=false}){
+function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommit=false,dropFinish=false,failRead=false,cancel=false,streamFail=false,parallel=false,binary=false}){
  let ctx,active=null,completed=[],attempts=0,maxChunk=0,reads=0,requests=0,finishAttempts=0,cancels=0,streams=0;
  let readFailed=false,ackDropped=false,finishDropped=false,failed=0;
  const messages=[],nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
- let concurrent=0,peak=0,segmentRetries=0;let sequence=0;const uuid=()=>id.slice(0,-4)+String(++sequence).padStart(4,'0');
+ let concurrent=0,peak=0,segmentRetries=0;const starts=[];let sequence=0;const uuid=()=>id.slice(0,-4)+String(++sequence).padStart(4,'0');
  class FakeReader {
   readAsArrayBuffer(blob){reads++;
    if(failRead&&!readFailed){readFailed=true;this.error=Error('provider failed');return queueMicrotask(()=>this.onerror())}
@@ -165,9 +165,9 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
  const response=(text,json)=>({text:async()=>text,json:async()=>json});
  const request=async(path,opts={})=>{
   requests++;
-  if(path==='/upload/capabilities')return response('',{version:parallel?2:1,parallelSegments:parallel,maxConnections:parallel?8:1,chunkBytes:4194304});
+  if(path==='/upload/capabilities')return response('',{version:parallel?2:1,parallelSegments:parallel,maxConnections:parallel?8:1,chunkBytes:4194304,binaryWebSocket:binary,binaryWebSocketDefault:binary,binaryChunkBytes:[4194304,8388608]});
   if(path==='/upload/start'){
-   assert(!active);active={id:uuid(),name:decodeURIComponent(opts.headers['X-OCP-Filename']),size:Number(opts.headers['X-OCP-Size']),received:0,chunks:[],parallel:opts.headers['X-OCP-Parallel']==='2',segments:new Map()};
+   assert(!active);starts.push({...opts.headers});active={id:uuid(),name:decodeURIComponent(opts.headers['X-OCP-Filename']),size:Number(opts.headers['X-OCP-Size']),received:0,chunks:[],parallel:opts.headers['X-OCP-Parallel']==='2',segments:new Map()};
    return response(active.id);
   }
   if(active?.parallel&&/\/\d+$/.test(path)){
@@ -185,7 +185,7 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
  };
  ctx={console,Blob,ArrayBuffer,setInterval,clearInterval,TextEncoder,performance,Uint8Array,Uint32Array,FileReader:FakeReader,AbortController,navigator:{userAgent:ua,platform,maxTouchPoints:touch},XMLHttpRequest:FakeXHR,fetch,$:name=>nodes[name]||(nodes[name]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:(value,error=false)=>messages.push({value,error}),setBusy:()=>{},bytes:n=>String(n),setTimeout:(fn,ms)=>setTimeout(fn,ms<3000?0:ms),clearTimeout,confirm:()=>true,endSession:()=>{ctx.ended=true},update:()=>{},request,pumpPreviews:()=>{}};
  vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
- return {ctx,nodes,messages,completed,stats:()=>({attempts,maxChunk,reads,requests,finishAttempts,cancels,streams,failed,ackDropped,finishDropped,readFailed,peak,segmentRetries})}
+ return {ctx,nodes,messages,completed,starts,commitBinary:data=>{assert(active);active.chunks=[data];active.received=data.length},stats:()=>({attempts,maxChunk,reads,requests,finishAttempts,cancels,streams,failed,ackDropped,finishDropped,readFailed,peak,segmentRetries})}
 }
 const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
 const android='Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36';
@@ -209,6 +209,20 @@ const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
  const parallelData=crypto.randomBytes(33*1024*1024+17);
  const multi=harness({ua:android,expectedChunk:4194304,parallel:true,dropAfterCommit:true});let report;multi.ctx.showTransferMetrics=value=>{report=value};multi.nodes.files.files=[file('parallel.mp4',parallelData)];await multi.nodes.files.onchange();assert.equal(multi.completed.length,1);assert(multi.completed[0].data.equals(parallelData));assert(multi.stats().peak>=2&&multi.stats().peak<=8);assert.equal(multi.stats().segmentRetries,1);assert(report.peakBufferedSegments>=2&&report.peakBufferedSegments<=10);assert.equal(report.bytes,parallelData.length);assert(multi.stats().peak<=8);assert.equal(multi.stats().streams,0);assert(!multi.messages.some(x=>x.error));console.log('PASS: parallel browser requests, segment SHA256, out-of-order completion, selective retry and exact bytes');
  const iosFast=harness({ua:iphone,expectedChunk:4194304,parallel:true});iosFast.ctx.crypto=crypto.webcrypto;iosFast.nodes.files.files=[file('ios-fast.mov',parallelData)];await iosFast.nodes.files.onchange();assert.equal(iosFast.completed.length,1);assert(iosFast.completed[0].data.equals(parallelData));assert.equal(iosFast.stats().streams,0);assert(iosFast.stats().peak>=2);assert(!page.includes('id="webkitparallel"'));assert(page.includes('grid-template-columns:repeat(3,minmax(0,1fr))'));
+ // Binary failure must use a fresh negotiated 4 MiB HTTP Parallel session, not streaming.
+ const binaryFail=harness({ua:iphone,expectedChunk:4194304,parallel:true,binary:true});
+ binaryFail.ctx.crypto=crypto.webcrypto;binaryFail.ctx.WebSocket=function(){};binaryFail.ctx.navigator.deviceMemory=8;
+ binaryFail.ctx.binaryUpload=async()=>{throw Error('socket disconnected')};
+ binaryFail.nodes.files.files=[file('binary-fallback.mov',parallelData)];await binaryFail.nodes.files.onchange();
+ assert.equal(binaryFail.starts.length,2);assert.equal(binaryFail.starts[0]['X-OCP-Segment-Bytes'],'8388608');assert.equal(binaryFail.starts[1]['X-OCP-Segment-Bytes'],undefined);assert.equal(binaryFail.starts[1]['X-OCP-Parallel'],'2');
+ assert.equal(binaryFail.completed.length,1);assert(binaryFail.completed[0].data.equals(parallelData));assert.equal(binaryFail.stats().cancels,1);assert.equal(binaryFail.stats().streams,0);
+ // Losing the HTTP finish reply after binary commit must retry the same upload ID.
+ const binaryFinish=harness({ua:iphone,expectedChunk:4194304,parallel:true,binary:true,dropFinish:true});
+ binaryFinish.ctx.crypto=crypto.webcrypto;binaryFinish.ctx.WebSocket=function(){};
+ binaryFinish.ctx.binaryUpload=async()=>{binaryFinish.commitBinary(parallelData);return crypto.createHash('sha256').update(parallelData).digest('hex')};
+ binaryFinish.nodes.files.files=[file('binary-finish.mov',parallelData)];await binaryFinish.nodes.files.onchange();
+ assert.equal(binaryFinish.starts.length,1);assert.equal(binaryFinish.stats().finishAttempts,2);assert.equal(binaryFinish.stats().cancels,0);assert.equal(binaryFinish.completed.length,1);assert(binaryFinish.completed[0].data.equals(parallelData));assert(!binaryFinish.messages.some(x=>x.error));
+ console.log('PASS: binary disconnect falls back to HTTP Parallel; lost binary finish response does not duplicate file');
  const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:4*1024*1024});
  pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,4*1024*1024);
  const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:4*1024*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
