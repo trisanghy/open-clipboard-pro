@@ -7,7 +7,10 @@ new vm.Script(script);
 const gate=script.split('const experimentalWebKit=')[1].split(';')[0];
 const eligible=(checked,worker)=>vm.runInNewContext(gate,{isIOS:true,isSafari:true,document:{getElementById:()=>({checked})},Worker:worker,Blob});
 assert.strictEqual(eligible(false,function(){}),false);assert.strictEqual(eligible(true,undefined),false);assert.strictEqual(eligible(true,function(){}),true);
-assert(script.includes('Math.min(experimentalWebKit?2:8,Math.ceil(f.size/4194304))'));
+const adaptiveCode=script.slice(script.indexOf('function adaptiveUploadController('),script.indexOf('async function uploadFiles(prepare)'));
+const adaptive=vm.runInNewContext(adaptiveCode+';adaptiveUploadController');
+const ctl=adaptive(8,100,4194304);assert.equal(ctl.target,2);assert.equal(ctl.observe(10,100,0),4);assert.equal(ctl.observe(20,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,300,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,100,1),6);assert.equal(adaptive(3,100,4194304).max,3);assert.equal(adaptive(16,100,8388608).max,4);assert.equal(adaptive(8,1,4194304).target,1);
+console.log('PASS: adaptive WebKit concurrency, retry/RTT backoff, cooldown recovery, server and buffer limits');
 
 // Exercise the actual shared pool scheduler with more lanes than workers.
 const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),script.indexOf('const hashFor=async'));
