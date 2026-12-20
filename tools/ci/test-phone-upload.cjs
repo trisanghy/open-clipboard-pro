@@ -22,7 +22,7 @@ const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,c
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024*1024,false),8*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,false),128*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,true),16*1024*1024);
-assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),128*1024*1024);
+assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),256*1024*1024);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'binary-websocket');
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{parallelSegments:true,version:2,chunkBytes:4194304},webSocketAvailable:true}).transport,'http-parallel');
 assert.equal(transport.selectTransferTransport({internet:true,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:null,webSocketAvailable:true}).transport,'http-stream');
