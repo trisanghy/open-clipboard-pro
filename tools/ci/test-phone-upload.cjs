@@ -421,3 +421,22 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  const large=new Blob([Buffer.alloc(4194304,7)]);assert.equal((await build(large,0,large.size)).size,4194348);
  console.log('PASS: binary sender header, SHA-256, >4 GiB offset and 4 MiB segment');
  })().catch(e=>{console.error(e);process.exitCode=1});
+
+
+ // Exercise the production window accounting with out-of-order and duplicate ACKs.
+ {
+ const start=script.indexOf('class BinaryWindow {'),end=script.indexOf('async function binaryUpload(',start);
+ const Window=vm.runInNewContext(script.slice(start,end)+';BinaryWindow');
+ for(const mib of [8,16,32,64,128]){
+  const limit=mib*1048576,w=new Window(5*1024**3,limit),items=[];
+  for(let item;(item=w.reserve());){item.sent=true;items.push(item)}
+  assert.equal(w.bytes,limit);assert(items.length>=2);assert.equal(w.reserve(),null);
+  const last=items.pop();assert(w.ack(last.offset,last.length));assert.equal(w.bytes,limit-last.length);
+  assert.equal(w.ack(last.offset,last.length),null);assert.equal(w.bytes,limit-last.length);
+  assert(w.reserve());assert.equal(w.bytes,limit);
+  assert.throws(()=>w.ack(w.cursor,4194304));
+  for(const item of items)w.ack(item.offset,item.length);
+  assert.equal(w.bytes,4194304);
+ }
+ console.log('PASS: sliding window limits, out-of-order ACK and duplicate accounting');
+ }
