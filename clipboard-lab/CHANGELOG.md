@@ -1,3 +1,10 @@
+# macOS LAB 0.2.97 — multi-WebSocket extreme transfer
+
+- Added real 1/2/4/6/8-lane Binary WebSocket uploads sharing one session, offset writer, bounded hash/disk pipeline and cumulative ACKs.
+- Added adaptive worker/pipeline/window diagnostics and canonical submitted/received/written/acknowledged byte snapshots.
+- Kept HTTP Parallel 8 and Legacy Compatibility independent fallbacks; fixed stale Browser capability diagnostics.
+- Preserved direct-to-disk ordered SHA-256 verification, instant atomic finalization and persistent Clipboard/Downloads/Desktop/Documents destinations.
+
 # macOS LAB 0.2.96 — instant finalization and persistent destinations
 - Finalize all three upload transports directly to disk after the ordered in-pipeline SHA-256 check, using atomic rename and no whole-file reread; thumbnails and metadata remain asynchronous.
 - Persist the upload destination in browser localStorage and Mac UserDefaults per stable paired-device ID. Restore Clipboard, Downloads, Desktop, or Documents across QR scans, network/transport changes, and restarts without storing the bearer token.
