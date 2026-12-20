@@ -1387,7 +1387,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil) {
         let reason=status==200 ? "OK" : "Error"
-        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
+        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
         response.append(body)
         c.send(content:response,completion:.contentProcessed{[weak self] _ in self?.close(id);after?()})
     }
@@ -1637,19 +1637,29 @@ async function uploadFiles(prepare){
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(parallel){
-   transferMode="Parallel segments";let cursor=0,committed=0,lanes=1,previous=0;
-   while(cursor<f.size){
-    checkUploadCancelled();const begin=performance.now(),batch=[];let failures=0,amount=0;
-    for(let i=0;i<lanes&&cursor<f.size;i++){const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;amount+=end-offset;
-     batch.push((async()=>{const data=await f.slice(offset,end).arrayBuffer();const hash=await segmentSHA256(data);
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");committed+=end-offset;progress(committed);return}catch(e){failures++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
-     })());
+   transferMode="Parallel";let cursor=0,committed=0;
+   const count=Math.min(8,Math.ceil(f.size/4194304)),workers=[];
+   let stopped=false;
+   try{
+    if(!globalThis.crypto?.subtle&&typeof Worker!=="undefined"){
+     const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(e.data)})}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
+     try{for(let i=0;i<Math.min(count,4);i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
     }
-    const results=await Promise.allSettled(batch);const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
-    const rate=amount/Math.max(1,performance.now()-begin);
-    if(failures||previous&&rate<previous*0.75)lanes=Math.max(1,lanes/2);else if(!previous||rate>=previous*0.95)lanes=Math.min(8,lanes*2);
-    previous=rate;transferMode="Parallel "+lanes;
-   }
+    const hashFor=async(data,worker)=>{
+     if(!worker)return segmentSHA256(data);
+     return new Promise((resolve,reject)=>{worker.onmessage=e=>e.data.error?reject(Error(e.data.error)):resolve(e.data.hash);worker.onerror=()=>reject(Error("SHA worker failed"));worker.postMessage(data)});
+    };
+    const lane=async(worker)=>{
+     while(!stopped&&cursor<f.size){
+      checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
+      const data=await f.slice(offset,end).arrayBuffer();let hash;try{hash=await hashFor(data,worker)}catch{hash=await segmentSHA256(data)}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");committed+=end-offset;progress(committed);break}catch(e){if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+     }
+    };
+    transferMode="Parallel "+count;
+    const results=await Promise.allSettled(Array.from({length:count},(_,i)=>lane(workers[i]).catch(e=>{stopped=true;throw e})));
+    const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
+   }finally{workers.forEach(w=>w.terminate())}
   }
   if(!parallel&&!ios&&!safari&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
