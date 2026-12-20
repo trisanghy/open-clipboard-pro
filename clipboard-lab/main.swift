@@ -3671,17 +3671,8 @@ enum OCPUpdater {
         return url.url!
     }
     static func freshLabPointer(_ channel:String) async throws -> VerifiedPointer {
-        do {
-            let encoded="updates/"+channel
-            var components=URLComponents(string:"https://api.github.com/repos/\(repo)/git/ref/heads/\(encoded)")!
-            components.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
-            struct Ref:Decodable { struct Object:Decodable {let sha:String};let object:Object }
-            let ref=try await json(components.url!,as:Ref.self)
-            guard validHash(ref.object.sha,40) else{throw fail("Invalid LAB ref")}
-            return try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(ref.object.sha)/verified-update.json")!,as:VerifiedPointer.self)
-        } catch {
-            return try await json(pointerURL(channel),as:VerifiedPointer.self)
-        }
+        // The verified pointer pins an immutable manifest; no REST lookup is required.
+        return try await json(pointerURL(channel),as:VerifiedPointer.self)
     }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
         try await retryVerified { try await loadVerifiedPreview() }
@@ -3777,7 +3768,7 @@ enum OCPUpdater {
         let scans = [nativeScan,universalScan]
         var candidates=scans.compactMap { $0.choice }
         var warnings=scans.compactMap { $0.warning }
-        if let first=normalizedCatalog(candidates).first, !isInstalled(first), !isDowngrade(first) { return UpdateScan(choice:first,warnings:warnings) }
+        if let first=normalizedCatalog(candidates).first, warnings.isEmpty || (!isInstalled(first) && !isDowngrade(first)) { return UpdateScan(choice:first,warnings:warnings) }
         // Fallback is still verified, but it cannot prove that a failed channel is current.
         do {
             let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/lab-preview-builds")!,as:Branch.self)
