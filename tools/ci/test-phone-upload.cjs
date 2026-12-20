@@ -5,28 +5,32 @@ const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
 
 assert(!/binaryWebSocket|upload-ws|ws-ticket|verifyWholeFileAsync|verifiedFileSHA256|X-OCP-Verify-Whole/.test(source));
-const profileCode=script.slice(script.indexOf('function fastPathProfile('),script.indexOf('function recoverableTransportError('));
-const {fastPathProfile,adaptiveUploadController}=vm.runInNewContext('const laneSteps=[8,12,16,24,32];'+profileCode+';({fastPathProfile,adaptiveUploadController})');
+assert(!/workerSHA256|segmentSHA256|hashWaiters|WebAssembly|acquireWorker|X-OCP-SHA256/.test(script));
+const profileCode=script.slice(script.indexOf('const laneSteps='),script.indexOf('function recoverableTransportError('));
+const {laneSteps,fastPathProfile,adaptiveUploadController}=vm.runInNewContext(profileCode+';({laneSteps,fastPathProfile,adaptiveUploadController})');
 const mib=1048576;
+assert.deepEqual(laneSteps,[8]);
 assert.equal(fastPathProfile(true,false,32,100,0).initial,8);
-assert.equal(fastPathProfile(true,false,32,100,8).lanes,32);
-assert.equal(fastPathProfile(true,false,32,100,0).lanes,32);
-assert.equal(fastPathProfile(true,false,32,100,0,64*mib).lanes,16);
+assert.equal(fastPathProfile(true,false,32,100,8).lanes,8);
+assert.equal(fastPathProfile(true,false,32,100,0).lanes,8);
+assert.equal(fastPathProfile(true,false,32,100,0,64*mib).lanes,8);
+assert.equal(fastPathProfile(true,false,32,3,0,64*mib).lanes,3);
 let ctl=adaptiveUploadController(32,100,4*mib,false,128*mib,32);
 assert.equal(ctl.target,8);
-for(const [rate,next] of [[30,8],[30,12],[34,12],[34,12],[34,16],[39,16],[39,16],[39,24],[44,24],[44,24],[44,32],[49,32]]) {
- assert.equal(ctl.observe(rate,50,0),next);
+assert.equal(ctl.max,8);
+for(const rate of [30,30,34,34,39,44,49]) {
+ assert.equal(ctl.observe(rate,50,0),8);
 }
-assert.equal(ctl.optimal,32);
-assert.equal(ctl.observe(20,150,1),24);
-ctl=adaptiveUploadController(32,100,4*mib,false,48*mib,32);
-assert.equal(ctl.max,12);ctl.observe(30,50,0);assert.equal(ctl.observe(30,50,0),12);assert.equal(ctl.observe(29,50,0),8);
+assert.equal(ctl.optimal,8);
+assert.equal(ctl.observe(20,150,1),8);
+ctl=adaptiveUploadController(32,100,4*mib,false,16*mib,8);
+assert.equal(ctl.max,4);assert.equal(ctl.target,4);
 assert.equal(adaptiveUploadController(32,1,4*mib).target,1);
-console.log('PASS: HTTP adaptive 8→12→16→24→32; reject non-improving probes and congestion; bounded memory');
+console.log('PASS: HTTP Parallel capped at 8 lanes with bounded memory and zero SHA-256/WASM code');
 const uploadPath=script.slice(script.indexOf('async function uploadFiles('),script.indexOf('async function benchmarkNetwork('));
-assert(!/workerSHA256|segmentSHA256|acquireWorker|X-OCP-SHA256/.test(uploadPath));
+assert(!/workerSHA256|segmentSHA256|hashWaiters|acquireWorker|X-OCP-SHA256/.test(uploadPath));
 assert(uploadPath.includes('serverMax=Math.min(8,'));
-assert.equal(adaptiveUploadController(8,100,4*mib,false,128*mib,32).max,8);
+assert.equal(adaptiveUploadController(8,100,4*mib,false,128*mib,8).max,8);
 // Verify parser remainder ownership and cleanup on every connection lifecycle.
 assert(source.includes('let end=boundary.upperBound+length'));
 assert(source.includes('if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}'));
@@ -195,6 +199,7 @@ const {ctx}=harness({ua:iphone});
   const h=harness({ua,dropStart:true,dropAck:true,dropFinish:true});h.nodes.files.files=[file('file.bin',data)];await h.nodes.files.onchange();
   assert.equal(h.completed.length,1);assert(h.completed[0].equals(data));assert.equal(h.stats().starts,1);assert.equal(h.stats().finishes,2);assert.equal(h.stats().retries,1);assert(h.stats().peak>=2&&h.stats().peak<=8);
   assert.equal(h.reports.at(-1).active,false);assert.equal(h.reports.at(-1).writtenBytes,data.length);assert(!h.messages.some(m=>m.error));
+  assert.equal(h.reports.at(-1).hashComputedBytes,0);assert.equal(h.reports.at(-1).checksumBytes,0);assert.equal(h.reports.at(-1).hashWallMs,0);assert.equal(h.reports.at(-1).hashWorkerWaitAccumulatedMs,0);
  }
  const legacy=harness({ua:iphone,parallel:false,dropAck:true});legacy.nodes.files.files=[file('file.bin',data),file('empty',Buffer.alloc(0))];await legacy.nodes.files.onchange();assert.equal(legacy.completed.length,2);assert(legacy.completed[0].equals(data));assert.equal(legacy.stats().peak,1);
  const fallback=harness({ua:android,failParallel:true});fallback.nodes.files.files=[file('file.bin',data)];await fallback.nodes.files.onchange();assert.equal(fallback.stats().starts,2);assert(fallback.completed[0].equals(data));assert.equal(fallback.reports.at(-1).activeTransport,'legacy-compatibility');
@@ -238,27 +243,31 @@ assert(page.includes('id="dropzone"') && page.includes('webkitdirectory') && scr
 const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstaller.includes("refusing older fallback") && labInstaller.includes("verified-update.json?refresh="));assert(desktop.includes("Cannot establish latest verified LAB build; refusing older fallback"));
 
 // Compile and exercise the real Swift writer/receiver on macOS CI.
-// Linux can run the browser harness but Apple CryptoKit/Darwin are unavailable.
+// Linux can run the browser harness but Apple Darwin APIs are unavailable.
 if(process.platform==='darwin'){
  const os=require('os'),path=require('path'),cp=require('child_process');
  const a=source.indexOf('final class OCPHTTPPositionalWriter'),b=source.indexOf('private final class OCPPhoneSession',a);
  assert(a>=0&&b>a);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-http-v26-'));
  try{
- const swift='import Foundation\nimport CryptoKit\nimport Darwin\nenum OCPPhoneTransfer {static let chunkSize=8*1024*1024;static func safeName(_ name:String)->String{name}}\n'+source.slice(a,b)+`
- let bytes=Data(repeating:0x55,count:4194304),other=Data(repeating:0x44,count:4194304)
- func hash(_ data:Data)->String{SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()}
+ const swift='import Foundation\nimport Darwin\nenum OCPPhoneTransfer {static let chunkSize=8*1024*1024;static func safeName(_ name:String)->String{name}}\n'+source.slice(a,b)+`
+ let bytes=Data(repeating:0x55,count:4194304),other=Data(repeating:0x44,count:4194304),corrupt=Data(repeating:0x99,count:4194304)
  func wait(_ done:()->Bool){let limit=Date().addingTimeInterval(20);while !done() && Date()<limit{RunLoop.current.run(until:Date().addingTimeInterval(0.01))};precondition(done())}
  let upload=try OCPPhoneUpload(name:"parallel",size:8388608,ownerDeviceID:"device-a")
  upload.parallel=true
  precondition(upload.belongsToDevice("device-a") && !upload.belongsToDevice("device-b"))
- var high:Int?,low:Int?,dup:Int?,bad:Int?
- upload.appendSegment(other,offset:4194304,hash:hash(other)){high=$0}
- upload.appendSegment(bytes,offset:0,hash:hash(bytes)){low=$0}
- upload.appendSegment(bytes,offset:0,hash:hash(bytes)){dup=$0}
- upload.appendSegment(other,offset:1,hash:""){bad=$0}
- wait{high != nil && low != nil && dup != nil && bad != nil}
- precondition(high==200 && low==200 && dup==200 && bad==400 && upload.received==8388608)
+ var high:Int?,low:Int?,dup:Int?,inFlightBad:Int?,committedBad:Int?,committedDup:Int?,bad:Int?
+ upload.appendSegment(other,offset:4194304){high=$0}
+ upload.appendSegment(bytes,offset:0){low=$0}
+ upload.appendSegment(bytes,offset:0){dup=$0}
+ upload.appendSegment(corrupt,offset:0){inFlightBad=$0}
+ upload.appendSegment(other,offset:1){bad=$0}
+ wait{high != nil && low != nil && dup != nil && inFlightBad != nil && bad != nil}
+ precondition(high==200 && low==200 && dup==200 && inFlightBad==409 && bad==400 && upload.received==8388608)
+ upload.appendSegment(bytes,offset:0){committedDup=$0}
+ upload.appendSegment(corrupt,offset:0){committedBad=$0}
+ wait{committedDup != nil && committedBad != nil}
+ precondition(committedDup==200 && committedBad==409 && upload.received==8388608)
  try upload.finish()
  let actual=try Data(contentsOf:upload.file);precondition(actual==bytes+other)
  let report=upload.transferReport(activeConnectionCount:0)
@@ -266,47 +275,29 @@ if(process.platform==='darwin'){
  precondition((report["checksumBytes"] as? Int64)==0)
  precondition((report["activeTCPConnections"] as? Int)==0)
  let legacy=try OCPPhoneUpload(name:"legacy",size:8388608)
- var reject:Int?,first:Int?,repeatAck:Int?,second:Int?
- legacy.appendSegment(other,offset:4194304,hash:hash(other)){reject=$0}
+ var reject:Int?,first:Int?,repeatAck:Int?,repeatBad:Int?,second:Int?
+ legacy.appendSegment(other,offset:4194304){reject=$0}
  precondition(reject==409)
- legacy.appendSegment(bytes,offset:0,hash:hash(bytes)){first=$0};wait{first != nil}
- legacy.appendSegment(bytes,offset:0,hash:hash(bytes)){repeatAck=$0};wait{repeatAck != nil}
- legacy.appendSegment(other,offset:4194304,hash:hash(other)){second=$0};wait{second != nil}
- precondition(first==200 && repeatAck==200 && second==200)
+ legacy.appendSegment(bytes,offset:0){first=$0};wait{first != nil}
+ legacy.appendSegment(bytes,offset:0){repeatAck=$0};wait{repeatAck != nil}
+ legacy.appendSegment(corrupt,offset:0){repeatBad=$0};wait{repeatBad != nil}
+ legacy.appendSegment(other,offset:4194304){second=$0};wait{second != nil}
+ precondition(first==200 && repeatAck==200 && repeatBad==409 && second==200)
  try legacy.finish()
  let cancelled=try OCPPhoneUpload(name:"cancel",size:4194304)
  cancelled.parallel=true;var status:Int?
- cancelled.appendSegment(bytes,offset:0,hash:hash(bytes)){status=$0}
+ cancelled.appendSegment(bytes,offset:0){status=$0}
  cancelled.abandonForReplacement();wait{status != nil};precondition(status != 200 && cancelled.received==0 && !FileManager.default.fileExists(atPath:cancelled.folder.path))
  let big=try OCPPhoneUpload(name:"sparse",size:4294967297)
  big.parallel=true;var tail:Int?
  let last=Data([0x7f])
- big.appendSegment(last,offset:4294967296,hash:hash(last)){tail=$0};wait{tail != nil};precondition(tail==200)
+ big.appendSegment(last,offset:4294967296){tail=$0};wait{tail != nil};precondition(tail==200)
  do{try big.finish();fatalError("gap accepted")}catch{}
  let handle=try FileHandle(forReadingFrom:big.file);try handle.seek(toOffset:4294967296);let end=try handle.read(upToCount:1);try handle.close();precondition(end==last)
  big.abandonForReplacement()
- print("PASS: actual Swift HTTP positional writes, duplicate offset checking, legacy order, cancellation, size verification and >4 GiB offsets")
+ print("PASS: actual Swift HTTP positional writes, exact-byte duplicate/corrupt retry checking, legacy order, cancellation, size verification and >4 GiB offsets")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 }
 
-(async()=>{
- const start=script.indexOf('async function workerSHA256(data)');
- const end=script.indexOf('async function segmentSHA256(data)',start);
- assert(start>=0&&end>start);
- const code=script.slice(start,end);
- const match=code.match(/atob\("([A-Za-z0-9+/=]+)"\)/);
- assert(match,'Embedded scalar WASM missing');
- const bytes=Buffer.from(match[1],'base64');
- assert(WebAssembly.validate(bytes),'Invalid scalar WASM');
- const e=(await WebAssembly.instantiate(bytes)).instance.exports;
- for(const size of [0,1,55,56,63,64,65,119,120,127,128,1024,4194304]){
-  const data=crypto.randomBytes(size);
-  new Uint8Array(e.memory.buffer,e.input(),size).set(data);
-  e.hash(size);
-  const actual=Array.from(new Uint32Array(e.memory.buffer,e.output(),8),v=>v.toString(16).padStart(8,'0')).join('');
-  assert.strictEqual(actual,crypto.createHash('sha256').update(data).digest('hex'),'WASM SHA256 size '+size);
- }
- console.log('PASS: scalar WASM random data, padding boundaries and 4 MiB');
-})().catch(e=>{console.error(e);process.exitCode=1});

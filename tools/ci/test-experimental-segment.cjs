@@ -1,6 +1,9 @@
-const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto'),vm=require('node:vm');
+const fs=require('node:fs'),assert=require('node:assert/strict');
 const src=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
-const fn=src.split('async function segmentSHA256(data){')[1].split('async function uploadFiles(prepare)')[0];
-const ctx=vm.createContext({Uint8Array,Uint32Array,Math,Array});
-vm.runInContext('async function segmentSHA256(data){'+fn,ctx);
-(async()=>{for(const n of [0,1,55,56,63,64,65,1024,4194304]){const data=crypto.randomBytes(n);assert.equal(await ctx.segmentSHA256(data),crypto.createHash('sha256').update(data).digest('hex'));}console.log('PASS LAN SHA256 fallback vectors')})().catch(e=>{console.error(e);process.exitCode=1});
+const page=src.split('static let page = #"""')[1].split('"""#')[0];
+const script=page.split('<script>')[1].split('</script>')[0];
+assert(!/workerSHA256|segmentSHA256|hashWaiters|WebAssembly|X-OCP-SHA256/.test(script),'Upload JS must not contain SHA-256 or WASM hash code');
+assert(!/func write\(_ data:Data,offset:Int64,sha256:Data\)/.test(src),'Upload writer must not contain SHA-256 segment write path');
+assert(src.includes('private func committedBytesMatch(_ data:Data,offset:Int64)->Bool'),'Receiver must verify retry byte equality directly');
+assert(src.includes('const laneSteps=[8];'),'HTTP Parallel must stay capped at 8 lanes');
+console.log('PASS hash-free HTTP Parallel 8 segment contract');
