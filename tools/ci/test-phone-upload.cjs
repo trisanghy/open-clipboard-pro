@@ -206,7 +206,7 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
    return response(active.id);
   }
   if(active?.parallel&&/\/\d+$/.test(path)){
-   if(parallelFail)throw Error("HTTP parallel unavailable");
+   if(parallelFail){const error=Error("HTTP parallel timeout");error.http=503;throw error}
    const offset=Number(path.split('/').pop()),data=Buffer.from(opts.body);assert.equal(opts.headers['X-OCP-SHA256'],crypto.createHash('sha256').update(data).digest('hex'));assert.equal(offset%4194304,0);assert.equal(data.length,Math.min(4194304,active.size-offset));concurrent++;peak=Math.max(peak,concurrent);await new Promise(r=>setTimeout(r,offset%8388608===0?15:1));concurrent--;if(active.segments.has(offset)){assert(active.segments.get(offset).equals(data));segmentRetries++}else{active.segments.set(offset,data);active.received+=data.length;if(dropAfterCommit&&!ackDropped){ackDropped=true;throw Error('lost segment acknowledgement')}}return response(String(offset+data.length));
   }
   if(path.endsWith('/status')){assert(active);return response(String(active.received))}
@@ -714,10 +714,10 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
 }
 
 (async()=>{
- const start=script.indexOf('try{upload=await (await request("/upload/start",options)).text()}');
- const end=script.indexOf('if(!/^[0-9a-f-]{36}$/i.test(upload))',start);
+ const start=script.indexOf('const startTransport=async()=>{');
+ const end=script.indexOf('\n  upload=await startTransport();',start);
  assert(start>=0&&end>start);
- const run=vm.runInNewContext('(async(request,options,preparedBinary)=>{let upload,binaryExperimental=true,parallel=false,fallbackReason="";const parallelFallback=true;'+script.slice(start,end)+';return {upload,parallel,binaryExperimental}})');
+ const run=vm.runInNewContext('(async(request,options,preparedBinary)=>{let upload,binaryExperimental=true,parallel=false,fallbackReason="",transportHealth={binaryFailure:"",parallelFailure:""};const parallelFallback=true;const checkUploadCancelled=()=>{};const recoverableTransportError=e=>e&&e.http===409;'+script.slice(start,end)+';upload=await startTransport();return {upload,parallel,binaryExperimental}})');
  let calls=0,closed=0;
  const options={headers:{"X-OCP-WebSocket":"expired","X-OCP-Segment-Bytes":"8388608","X-OCP-Verify-Whole":"1",Authorization:"Bearer test"}};
  const result=await run(async(path,opts)=>{assert.equal(path,"/upload/start");if(++calls===1)throw Object.assign(Error("not ready"),{http:409,code:"ws_not_ready"});assert.equal(opts.headers["X-OCP-WebSocket"],undefined);assert.equal(opts.headers["X-OCP-Segment-Bytes"],undefined);assert.equal(opts.headers["X-OCP-Parallel"],"2");assert.equal(opts.headers.Authorization,"Bearer test");assert.equal(opts.headers["X-OCP-Verify-Whole"],"1");return {text:async()=>"new-session"}},options,{ws:{close(){closed++}}});
