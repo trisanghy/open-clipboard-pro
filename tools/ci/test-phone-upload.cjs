@@ -406,3 +406,18 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  cp.execFileSync('swift',[file],{stdio:'inherit'});
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
  }
+
+
+ // Execute the browser binary frame builder with real SHA-256 and Blob slices.
+ (async()=>{
+ const start=script.indexOf('async function binarySegmentFrame('),end=script.indexOf('async function binaryUpload(',start);
+ assert(start>=0&&end>start);
+ const build=vm.runInNewContext(script.slice(start,end)+';binarySegmentFrame',{Blob,Uint8Array,DataView,segmentSHA256:async data=>crypto.createHash('sha256').update(Buffer.from(data)).digest('hex')});
+ const bytes=Buffer.from([1,2,3,4]),offset=4294967296+17;
+ const file={slice:(a,b)=>{assert.equal(a,offset);assert.equal(b,offset+4);return new Blob([bytes])}};
+ const frame=Buffer.from(await (await build(file,offset,offset+4)).arrayBuffer());
+ assert.equal(frame.length,48);assert.equal(frame.readBigUInt64BE(0),BigInt(offset));assert.equal(frame.readUInt32BE(8),4);
+ assert.deepEqual(frame.subarray(12,44),crypto.createHash('sha256').update(bytes).digest());assert.deepEqual(frame.subarray(44),bytes);
+ const large=new Blob([Buffer.alloc(4194304,7)]);assert.equal((await build(large,0,large.size)).size,4194348);
+ console.log('PASS: binary sender header, SHA-256, >4 GiB offset and 4 MiB segment');
+ })().catch(e=>{console.error(e);process.exitCode=1});
