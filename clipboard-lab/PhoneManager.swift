@@ -1650,21 +1650,24 @@ async function uploadFiles(prepare){
    try{
     if(!globalThis.crypto?.subtle&&typeof Worker!=="undefined"){
      const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(e.data),data:e.data},[e.data])}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
-     try{for(let i=0;i<Math.min(count,4);i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
+     try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(4,Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
     }
+    const idleWorkers=workers.slice(),hashWaiters=[];let liveWorkers=workers.length;
+    const acquireWorker=()=>idleWorkers.length?Promise.resolve(idleWorkers.pop()):liveWorkers?new Promise(resolve=>hashWaiters.push(resolve)):Promise.resolve(null);
+    const releaseWorker=(worker,healthy)=>{if(!healthy){worker.terminate();liveWorkers--;if(!liveWorkers)while(hashWaiters.length)hashWaiters.shift()(null);return}if(hashWaiters.length)hashWaiters.shift()(worker);else idleWorkers.push(worker)};
     const hashFor=async(data,worker)=>{
      if(!worker)return {hash:await segmentSHA256(data),data};
      return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{worker.terminate();reject(Error("SHA worker timeout"))},30000);const finish=(error,result)=>{clearTimeout(timer);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data,[data])}catch(e){finish(e)}});
     };
-    const lane=async(worker)=>{
+    const lane=async()=>{
      while(!stopped&&cursor<f.size){
       checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
-      let data=await f.slice(offset,end).arrayBuffer();let hash;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{if(worker){worker.terminate();worker=null}if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}
+      let data=await f.slice(offset,end).arrayBuffer();let hash;const worker=await acquireWorker();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{if(worker)releaseWorker(worker,healthy)}
       for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");committed+=end-offset;progress(committed);break}catch(e){if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
      }
     };
     transferMode="Parallel "+count;
-    const results=await Promise.allSettled(Array.from({length:count},(_,i)=>lane(workers[i]).catch(e=>{stopped=true;throw e})));
+    const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
     const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
    }finally{workers.forEach(w=>w.terminate())}
   }
