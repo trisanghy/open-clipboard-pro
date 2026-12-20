@@ -1,3 +1,8 @@
+# macOS LAB 0.2.91 — bounded continuous transfer engine
+- Add a bounded Swift receiver pipeline with independent network parsing, SHA-256 verification and positional disk writing.
+- Add cumulative ACK-safe finalization, whole-file SHA-256 verification and receiver diagnostics.
+- Keep Binary WebSocket Fast Path capability-gated until device compatibility benchmarks prove it safe.
+
 # macOS/Windows 0.2.83 — fix iOS upload CI expectations
 - Update all iPhone/iPad upload assertions to the restored 4 MiB frame size.
 
