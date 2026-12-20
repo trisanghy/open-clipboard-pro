@@ -571,6 +571,10 @@ final class OCPPhoneUpload {
     private(set) var binaryOwner:UUID?
     private var binaryWriter:OCPBinarySegmentWriter?
     private var binarySegments:[Int64:Data]=[:]
+    private(set) var binaryContiguous:Int64=0
+    private func advanceBinaryContiguous(){
+        while binaryContiguous<size,binarySegments[binaryContiguous] != nil {binaryContiguous+=min(segmentBytes,size-binaryContiguous)}
+    }
     private let binaryIO=DispatchQueue(label:"ocp.phone.binary.io",qos:.userInitiated)
     private var binaryWriting=false
     // Session state is confined to the main queue; cancellation invalidates ownership before waiting for disk I/O.
@@ -594,7 +598,7 @@ final class OCPPhoneUpload {
             DispatchQueue.main.async { [self] in
                 binaryWriting=false
                 guard binaryOwner==owner,!closed else{completion("invalid_session");return}
-                if result=="ack"{binarySegments[offset]=sha256;received+=Int64(payload.count);lastActivity=Date()}
+                if result=="ack"{binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date()}
                 completion(result)
             }
         }
@@ -609,10 +613,10 @@ final class OCPPhoneUpload {
         guard sha256.count==32,SHA256.hash(data:payload).elementsEqual(sha256) else{return "invalid_checksum"}
         if let old=binarySegments[offset]{return old==sha256 ? "ack":"invalid_overlap"}
         do{try writer.write(payload,offset:offset,sha256:sha256)}catch{return "upload_storage"}
-        binarySegments[offset]=sha256;received+=Int64(payload.count);lastActivity=Date();return "ack"
+        binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
     }
     func endBinary(_ owner:UUID)->Bool {
-        guard binaryOwner==owner,!closed,!binaryWriting,received==size else{return false}
+        guard binaryOwner==owner,!closed,!binaryWriting,received==size,binaryContiguous==size else{return false}
         binaryWriter?.close();binaryWriter=nil;binarySegments.removeAll();binaryOwner=nil;parallel=false;return true
     }
     var parallel=false
@@ -1324,6 +1328,21 @@ private final class OCPPhoneSession:ObservableObject {
                 if error != nil{self.close(id)}else{next()}
             })
         }
+        var lastAck:Int64=0
+        var ackTimer:DispatchWorkItem?
+        func flushAck(){
+            ackTimer?.cancel();ackTimer=nil
+            guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{return}
+            lastAck=pending.binaryContiguous
+            send("cack:"+pending.id.uuidString.lowercased()+":"+String(lastAck)){}
+        }
+        func scheduleAck(){
+            if pending.binaryContiguous-lastAck>=8*1024*1024 || pending.binaryContiguous==pending.size {flushAck();return}
+            if ackTimer==nil {
+                let task=DispatchWorkItem{flushAck()}
+                ackTimer=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.01,execute:task)
+            }
+        }
         func consume(_ data:Data){
             guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
             var b=data
@@ -1347,6 +1366,8 @@ private final class OCPPhoneSession:ObservableObject {
                     }
                     b.removeFirst(h+4+n)
                     if n==0 {
+                        guard pending.binaryContiguous==pending.size else{send("error:incomplete_file"){self.close(id)};return}
+                        flushAck()
                         guard pending.endBinary(id) else{send("error:incomplete_file"){self.close(id)};return}
                         send("complete:"+pending.id.uuidString.lowercased()+":"+String(pending.size)){self.close(id)};return
                     }
@@ -1356,7 +1377,7 @@ private final class OCPPhoneSession:ObservableObject {
                     }
                     pending.acceptBinaryAsync(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256){result in
                         guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
-                        if result=="ack"{send("ack:"+pending.id.uuidString.lowercased()+":"+String(segment.offset)+":"+String(segment.payload.count)){consume(b)}}
+                        if result=="ack"{scheduleAck();consume(b)}
                         else{pending.cancelBinary(id);if self.upload === pending{self.upload=nil};send("error:"+result){self.close(id)}}
                     }
                     return
@@ -1974,6 +1995,7 @@ class BinaryHashPool {
  close(){this.closed=true;for(const slot of this.slots){if(slot.job)slot.job.reject(Error("Hash pool closed"));slot.worker.terminate()}this.slots=[];if(this.url){URL.revokeObjectURL(this.url);this.url=null}}
 }
 class BinaryWindow {
+ cumulative(offset){if(!Number.isSafeInteger(offset)||offset<0||offset>this.size||offset>this.cursor||(offset!==this.size&&offset%4194304))throw Error("Invalid cumulative ACK");if(offset<=this.acked)return [];const items=[];let pos=this.acked;while(pos<offset){const item=this.pending.get(pos);if(!item||!item.sent||pos+item.length>offset)throw Error("Premature cumulative ACK");items.push(item);pos+=item.length}for(const item of items){this.pending.delete(item.offset);this.bytes-=item.length}this.acked=offset;return items}
  constructor(size,limit){this.size=size;this.limit=limit;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
  reserve(){if(this.cursor>=this.size)return null;const offset=this.cursor,length=Math.min(4194304,this.size-offset);if(this.bytes+length>this.limit)return null;const item={offset,length,sent:false,retries:0,at:0};this.pending.set(offset,item);this.bytes+=length;this.cursor+=length;return item}
  ack(offset,length){if(!Number.isSafeInteger(offset)||offset<0||offset%4194304||length!==Math.min(4194304,this.size-offset)||length<=0)throw Error("Invalid binary ACK");const item=this.pending.get(offset);if(!item){if(offset<this.cursor)return null;throw Error("Unsent binary ACK")}if(!item.sent)throw Error("Premature binary ACK");this.pending.delete(offset);this.bytes-=length;this.acked+=length;return item}
@@ -1995,8 +2017,8 @@ async function binaryUpload(file,id,progress,metrics){
  ws.onmessage=e=>{try{
   check();const message=String(e.data);
   if(message==="complete:"+session+":"+file.size&&finishing&&window.acked===file.size){complete=true;notify();return}
-  const parts=message.split(":");if(parts.length!==4||parts[0]!=="ack"||parts[1]!==session||!/^\d+$/.test(parts[2])||!/^\d+$/.test(parts[3]))throw Error(message);
-  const item=window.ack(Number(parts[2]),Number(parts[3]));if(item){const now=performance.now();metrics.ackMs+=now-item.at;metrics.segments++;metrics.peakMBps=Math.max(metrics.peakMBps,item.length/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
+  const parts=message.split(":");if(parts.length!==3||parts[0]!=="cack"||parts[1]!==session||!/^[0-9]+$/.test(parts[2]))throw Error(message);
+  const items=window.cumulative(Number(parts[2]));if(items.length){const now=performance.now();let bytes=0;for(const item of items){metrics.ackMs+=now-item.at;metrics.segments++;bytes+=item.length}metrics.peakMBps=Math.max(metrics.peakMBps,bytes/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
  }catch(e){fail(e)}};
  const requestedWorkers=Number(new URLSearchParams(location.search).get("wsworkers")||2);
  const workers=[1,2,4,6,8].includes(requestedWorkers)?requestedWorkers:2;
