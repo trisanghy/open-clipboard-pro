@@ -6,7 +6,7 @@ new vm.Script(script);
 // WebKit parallel is opt-in and bounded; legacy Safari path remains the default.
 const gate=script.split('const experimentalWebKit=')[1].split(';')[0];
 const eligible=(checked,worker)=>vm.runInNewContext(gate,{isIOS:true,isSafari:true,document:{getElementById:()=>({checked})},Worker:worker,Blob});
-assert.strictEqual(eligible(false,function(){}),false);assert.strictEqual(eligible(true,undefined),false);assert.strictEqual(eligible(true,function(){}),true);
+assert.strictEqual(eligible(false,function(){}),true);assert.strictEqual(eligible(true,undefined),false);assert.strictEqual(eligible(true,function(){}),true);
 const adaptiveCode=script.slice(script.indexOf('function adaptiveUploadController('),script.indexOf('async function uploadFiles(prepare)'));
 const adaptive=vm.runInNewContext(adaptiveCode+';adaptiveUploadController');
 const ctl=adaptive(8,100,4194304);assert.equal(ctl.target,2);assert.equal(ctl.observe(10,100,0),4);assert.equal(ctl.observe(20,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,300,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,100,1),6);assert.equal(adaptive(3,100,4194304).max,3);assert.equal(adaptive(16,100,8388608).max,4);assert.equal(adaptive(8,1,4194304).target,1);
@@ -110,7 +110,7 @@ assert(source.includes('chunk=ios?4*1024*1024:8*1024*1024') && source.includes('
 assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await readUploadSlice(f,offset,end,ios)'));
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
-assert(script.includes('xhr.open("POST","/upload-stream/"+upload,true)') && script.includes('if(!parallel&&!ios&&!safari&&f.size>0)'));
+assert(script.includes('xhr.open("POST","/upload-stream/"+upload,true)') && script.includes('if(!parallel&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
 assert(script.includes('worker.postMessage(data,[data])') && script.includes('data:e.data},[e.data]'));
 assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA worker timeout'));
@@ -195,6 +195,7 @@ const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
  console.log('PASS: Android 17 MiB transfer with 8 MiB frames and exact bytes');
  const parallelData=crypto.randomBytes(33*1024*1024+17);
  const multi=harness({ua:android,expectedChunk:4194304,parallel:true,dropAfterCommit:true});let report;multi.ctx.showTransferMetrics=value=>{report=value};multi.nodes.files.files=[file('parallel.mp4',parallelData)];await multi.nodes.files.onchange();assert.equal(multi.completed.length,1);assert(multi.completed[0].data.equals(parallelData));assert(multi.stats().peak>=2&&multi.stats().peak<=8);assert.equal(multi.stats().segmentRetries,1);assert(report.peakBufferedSegments>=2&&report.peakBufferedSegments<=10);assert.equal(report.bytes,parallelData.length);assert(multi.stats().peak<=8);assert.equal(multi.stats().streams,0);assert(!multi.messages.some(x=>x.error));console.log('PASS: parallel browser requests, segment SHA256, out-of-order completion, selective retry and exact bytes');
+ const iosFast=harness({ua:iphone,expectedChunk:4194304,parallel:true});iosFast.ctx.crypto=crypto.webcrypto;iosFast.nodes.files.files=[file('ios-fast.mov',parallelData)];await iosFast.nodes.files.onchange();assert.equal(iosFast.completed.length,1);assert(iosFast.completed[0].data.equals(parallelData));assert.equal(iosFast.stats().streams,0);assert(iosFast.stats().peak>=2);assert(!page.includes('id="webkitparallel"'));assert(page.includes('grid-template-columns:repeat(3,minmax(0,1fr))'));
  const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:4*1024*1024});
  pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,4*1024*1024);
  const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:4*1024*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
