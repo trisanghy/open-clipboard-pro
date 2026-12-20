@@ -2842,7 +2842,7 @@ async function uploadFiles(prepare){
   if(transportHealth.parallelFailure)parallel=false;
   const transportDecision=transportHealth.binaryFailure||transportHealth.parallelFailure?selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:parallel?transportCapability:null,webSocketAvailable:false}):requestedDecision;
   if(transportHealth.binaryFailure||transportHealth.parallelFailure)fallbackReason=[transportHealth.binaryFailure,transportHealth.parallelFailure].filter(Boolean).join(" → ");
-  const binaryExperimental=transportDecision.transport==="binary-websocket"&&parallel&&chooseBinaryChunkBytes(transportCapability,f.size)>0;
+  let binaryExperimental=transportDecision.transport==="binary-websocket"&&parallel&&chooseBinaryChunkBytes(transportCapability,f.size)>0;
   if(preparedBinary&&!binaryExperimental){try{preparedBinary.ws.close()}catch{}}
   const parallelFallback=parallel;
   const binaryChunkBytes=chooseBinaryChunkBytes(transportCapability,f.size);
@@ -2851,7 +2851,7 @@ async function uploadFiles(prepare){
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Verify-Whole":"1","X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{}),...(binaryExperimental&&preparedBinary?{"X-OCP-WebSocket":preparedBinary.ticket}:{})}};
   const sessionStart=Date.now();
-  try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
+  try{upload=await (await request("/upload/start",options)).text()}catch(e){if(binaryExperimental&&e.http===409&&e.code==="ws_not_ready"&&parallelFallback){try{preparedBinary?.ws.close()}catch{};delete options.headers["X-OCP-WebSocket"];delete options.headers["X-OCP-Segment-Bytes"];options.headers["X-OCP-Parallel"]="2";binaryExperimental=false;parallel=true;fallbackReason="WebSocket not ready → HTTP Parallel";upload=await (await request("/upload/start",options)).text()}else{if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -2880,6 +2880,7 @@ async function uploadFiles(prepare){
     fallbackReason="Binary WebSocket fallback: "+String(error.message||error);transportHealth.binaryFailure=fallbackReason;
     try{await request(path+"/cancel",{method:"POST",timeoutMs:8000})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
     // Restart with the original negotiated HTTP protocol and its fixed segment size.
+    delete options.headers["X-OCP-WebSocket"];
     delete options.headers["X-OCP-Segment-Bytes"];
     parallel=parallelFallback;
     if(parallel)options.headers["X-OCP-Parallel"]="2";
