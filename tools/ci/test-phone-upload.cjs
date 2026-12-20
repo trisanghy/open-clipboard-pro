@@ -291,3 +291,23 @@ if(process.platform==='darwin'){
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 }
+
+(async()=>{
+ const start=script.indexOf('async function workerSHA256(data)');
+ const end=script.indexOf('async function segmentSHA256(data)',start);
+ assert(start>=0&&end>start);
+ const code=script.slice(start,end);
+ const match=code.match(/atob\("([A-Za-z0-9+/=]+)"\)/);
+ assert(match,'Embedded scalar WASM missing');
+ const bytes=Buffer.from(match[1],'base64');
+ assert(WebAssembly.validate(bytes),'Invalid scalar WASM');
+ const e=(await WebAssembly.instantiate(bytes)).instance.exports;
+ for(const size of [0,1,55,56,63,64,65,119,120,127,128,1024,4194304]){
+  const data=crypto.randomBytes(size);
+  new Uint8Array(e.memory.buffer,e.input(),size).set(data);
+  e.hash(size);
+  const actual=Array.from(new Uint32Array(e.memory.buffer,e.output(),8),v=>v.toString(16).padStart(8,'0')).join('');
+  assert.strictEqual(actual,crypto.createHash('sha256').update(data).digest('hex'),'WASM SHA256 size '+size);
+ }
+ console.log('PASS: scalar WASM random data, padding boundaries and 4 MiB');
+})().catch(e=>{console.error(e);process.exitCode=1});
