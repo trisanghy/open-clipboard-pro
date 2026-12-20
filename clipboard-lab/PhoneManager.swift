@@ -2321,9 +2321,12 @@ class BinaryWindow {
  reserve(){if(this.cursor>=this.size)return null;const offset=this.cursor,length=Math.min(4194304,this.size-offset);if(this.bytes+length>this.limit)return null;const item={offset,length,sent:false,retries:0,at:0};this.pending.set(offset,item);this.bytes+=length;this.cursor+=length;return item}
  ack(offset,length){if(!Number.isSafeInteger(offset)||offset<0||offset%4194304||length!==Math.min(4194304,this.size-offset)||length<=0)throw Error("Invalid binary ACK");const item=this.pending.get(offset);if(!item){if(offset<this.cursor)return null;throw Error("Unsent binary ACK")}if(!item.sent)throw Error("Premature binary ACK");this.pending.delete(offset);this.bytes-=length;this.acked+=length;return item}
 }
+function queryParam(name){
+ try{return typeof URLSearchParams==="function"&&typeof location!=="undefined"?new URLSearchParams(location.search).get(name):null}catch{return null}
+}
 async function binaryUpload(file,id,progress,metrics){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
- const requested=Number(new URLSearchParams(location.search).get("wswindow")||0);
+ const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
  const limit=([8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit);
  const window=new BinaryWindow(file.size,limit),session=id.toLowerCase();
@@ -2342,7 +2345,7 @@ async function binaryUpload(file,id,progress,metrics){
   const parts=message.split(":");if(parts.length!==3||parts[0]!=="cack"||parts[1]!==session||!/^[0-9]+$/.test(parts[2]))throw Error(message);
   const items=window.cumulative(Number(parts[2]));if(items.length){const now=performance.now();let bytes=0;for(const item of items){metrics.ackMs+=now-item.at;metrics.segments++;bytes+=item.length}metrics.peakMBps=Math.max(metrics.peakMBps,bytes/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
  }catch(e){fail(e)}};
- const requestedWorkers=Number(new URLSearchParams(location.search).get("wsworkers")||2);
+ const requestedWorkers=Number(queryParam("wsworkers")||2);
  const workers=[1,2,4,6,8].includes(requestedWorkers)?requestedWorkers:2;
  const depth=Math.min(workers,Math.max(1,Math.floor(limit/4194304)));
  const pool=new BinaryHashPool(depth),preparing=new Map();
@@ -2397,7 +2400,7 @@ async function uploadFiles(prepare){
   let parallel=false, fallbackReason="",serverMax=8;
   const internet=internetUploadProfile(),adaptive=internet;
   let transportCapability=null;
-  const transportOverride=new URLSearchParams(location.search).get("binaryws")==="1";
+  const transportOverride=queryParam("binaryws")==="1";
   const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof Blob!=="undefined"&&typeof Blob.prototype.arrayBuffer==="function"&&(typeof Worker==="function"||!!globalThis.crypto?.subtle);
   if((!isIOS&&!isSafari||experimentalWebKit||transportOverride)&&f.size>=16*1024*1024){
