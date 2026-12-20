@@ -1046,7 +1046,9 @@ private final class OCPPhoneSession:ObservableObject {
         generation=UUID()
         let current=generation
         do {
-            let parameters=NWParameters.tcp
+            let tcpOptions=NWProtocolTCP.Options()
+            tcpOptions.noDelay=true
+            let parameters=NWParameters(tls:nil,tcp:tcpOptions)
             parameters.requiredLocalEndpoint = .hostPort(host:NWEndpoint.Host(ip),port:.any)
             let server=try NWListener(using:parameters)
             listener=server;active=true;notice=""
@@ -1407,7 +1409,9 @@ private final class OCPPhoneSession:ObservableObject {
     // Header parsing is complete. Accumulate exactly the advertised body; TCP
     // bytes for a subsequent keep-alive request stay in Network.framework.
     private func receiveFixedHTTPBody(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ first:Data,_ length:Int){
-        var body=first
+        var body=Data()
+        body.reserveCapacity(length)
+        body.append(first)
         let parts=path.split(separator:"/")
         let measuring:OCPPhoneUpload?
         if method=="POST",parts.count==3,parts[0]=="upload",Int64(parts[2]) != nil,
@@ -1420,7 +1424,7 @@ private final class OCPPhoneSession:ObservableObject {
             guard self.connections[id] != nil,self.active,self.isUnexpired else{self.close(id);return}
             let left=length-body.count
             if left==0 {self.route(c,id,method,path,headers,body,payloadRecorded:measuring != nil);return}
-            c.receive(minimumIncompleteLength:min(left,256*1024),maximumLength:min(left,4*1024*1024)){[weak self] chunk,_,done,error in
+            c.receive(minimumIncompleteLength:1,maximumLength:min(left,1024*1024)){[weak self] chunk,_,done,error in
                 guard let self,self.connections[id] != nil else{return}
                 if let chunk{body.append(chunk);self.lastActivity[id]=Date();if let measuring,self.upload === measuring{measuring.recordPayload(chunk.count,connection:id)}}
                 if body.count==length{self.route(c,id,method,path,headers,body,payloadRecorded:measuring != nil);return}
@@ -1520,8 +1524,8 @@ private final class OCPPhoneSession:ObservableObject {
             guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             guard pending.ownerDeviceID==nil || pending.belongsToDevice(device) else{problem(c,id,409,"session_conflict");return}
             pending.touchUpload()
-            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport(activeConnectionCount:pending.activePayloadConnectionCount(Set(connections.keys))))) ?? Data());return}
-            reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
+            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport(activeConnectionCount:pending.activePayloadConnectionCount(Set(connections.keys))))) ?? Data(),keepAlive:headers["connection"]?.lowercased() != "close");return}
+            reply(c,id,200,"text/plain",Data(String(pending.received).utf8),keepAlive:headers["connection"]?.lowercased() != "close");return
         }
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
@@ -1722,7 +1726,8 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil,keepAlive:Bool=false) {
         let reason=status==200 ? "OK" : "Error"
-        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: \(keepAlive ? "keep-alive" : "close")\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
+        let persistence=keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=60, max=1000\r\n" : "Connection: close\r\n"
+        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n\(persistence)Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
         response.append(body)
         c.send(content:response,completion:.contentProcessed{[weak self] error in
             guard let self else{return}
