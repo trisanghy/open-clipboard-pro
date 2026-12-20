@@ -1738,26 +1738,43 @@ async function uploadFiles(prepare){
      return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{worker.terminate();reject(Error("SHA worker timeout"))},30000);const finish=(error,result)=>{clearTimeout(timer);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data,[data])}catch(e){finish(e)}});
     };
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
-    const lane=async()=>{
-     while(!stopped&&cursor<f.size){
-      if((experimentalWebKit||adaptive)&&activeLanes>controller.target)return;
-      checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
+    // Fixed ring slots cover reading, hashing, ready and sending together.
+    const capacity=Math.max(1,Math.min(8,count)),ring=new Array(capacity);
+    let head=0,tail=0,ready=0,reserved=0,preparing=0,failure;
+    const running=new Set();
+    const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e}).finally(()=>{done();running.delete(task)});running.add(task)};
+    const prepare=async(offset,end)=>{
       const readStart=performance.now();let data=await f.slice(offset,end).arrayBuffer();metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
+
+      return {offset,end,data,hash};
+    };
+    const send=async({offset,end,data,hash})=>{
       for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
-     }
     };
     metrics.workers=workers.length;
-    if(!experimentalWebKit&&!adaptive){
-     transferMode="Parallel "+count;
-     const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
-     const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
-    }else{
-     // Each task owns one segment buffer; no batch barrier.
-     const running=new Set();let failure;
-     const run=()=>{activeLanes++;const task=lane().catch(e=>{stopped=true;failure=e}).finally(()=>{activeLanes--;running.delete(task)});running.add(task)};
-     const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if(windowSegments>=(internet?2:4)&&now-windowStart>=(internet?2000:1000)){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="Parallel "+controller.target;while(cursor<f.size&&activeLanes<controller.target)run()},250);
-     try{transferMode="Parallel "+controller.target;while(activeLanes<controller.target&&cursor<f.size)run();while(running.size||(!stopped&&cursor<f.size)){while(!stopped&&cursor<f.size&&activeLanes<controller.target)run();if(running.size)await Promise.race(running)}if(failure)throw failure}finally{clearInterval(timer)}
-    }
+    const target=()=>experimentalWebKit||adaptive?controller.target:count;
+    const pump=()=>{
+     if(stopped)return;
+     checkUploadCancelled();
+     while(ready&&activeLanes<target()){
+      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;
+      launch(()=>send(item),()=>{activeLanes--;reserved--});
+     }
+     const budget=Math.min(capacity,target()+2);
+     while(cursor<f.size&&reserved<budget&&preparing<Math.max(1,workers.length||2)){
+      const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
+      launch(async()=>{const item=await prepare(offset,end);if(!stopped){ring[tail]=item;tail=(tail+1)%capacity;ready++}},()=>{preparing--});
+     }
+     metrics.peakBufferedSegments=Math.max(metrics.peakBufferedSegments||0,reserved);
+    };
+    const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if((experimentalWebKit||adaptive)&&windowSegments>=(internet?2:4)&&now-windowStart>=(internet?2000:1000)){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="Parallel "+target()},250);
+    try{
+     transferMode="Parallel "+target();
+     while(!stopped&&(cursor<f.size||reserved)){
+      pump();if(running.size)await Promise.race(running);else if(reserved||cursor<f.size)throw Error("Pipeline stalled");
+     }
+    }catch(e){stopped=true;failure=failure||e}finally{clearInterval(timer);await Promise.allSettled(Array.from(running));ring.fill(undefined)}
+    if(failure)throw failure;
    }finally{workers.forEach(w=>w.terminate());const report={...metrics,protocol:transferMode,lanes:(experimentalWebKit||adaptive)?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
   }
   if(!parallel&&!ios&&!safari&&f.size>0){
