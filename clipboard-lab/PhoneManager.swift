@@ -1546,9 +1546,9 @@ async function uploadFiles(prepare){
      xhr.upload.onprogress=e=>progress(Math.min(f.size,e.loaded));
      xhr.onload=()=>{done();if(xhr.status===403)endSession();if(xhr.status!==200){reject(uploadHTTPError(xhr.status));return}try{resolve(JSON.parse(xhr.responseText))}catch(e){reject(e)}};
      xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{done();reject(Error("Direct upload interrupted"))};
-     try{xhr.send(f.slice(0,f.size))}catch(e){done();reject(e)}
+     try{xhr.send(f instanceof Blob?f:f.slice(0,f.size))}catch(e){done();reject(e)}
     });
-    upload=null;update(result);continue;
+    upload=null;update(result);msg(f.name+" · Streaming · "+(f.size/Math.max(1,Date.now()-started)/1000).toFixed(1)+" MB/s");continue;
    }catch(e){
     checkUploadCancelled();
     // Finish may already have committed despite a lost streaming response.
