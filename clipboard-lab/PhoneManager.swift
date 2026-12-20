@@ -1563,13 +1563,13 @@ private final class OCPPhoneSession:ObservableObject {
                     guard !seenUploadRequests.contains(requestKey) else{problem(c,id,409,"stale_request");return}
                     let restart=headers["x-ocp-restart"]=="1"
                     let exactRestart=restart && sameSelection && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
-                    let recovered = !restart && newerSelection && selection>pending.selectionGeneration && headers["x-ocp-new-selection"]=="1" && proof != nil && proof==pending.recoveryProof
-                    if pending.belongsToDevice(requestDeviceID) && !exactRestart && !( !restart && newerSelection && headers["x-ocp-new-selection"]=="1"){problem(c,id,409,"stale_request");return}
-                    guard pending.belongsToDevice(requestDeviceID) || recovered else{problem(c,id,409,"upload_busy");return}
-                    if recovered,let oldDevice=pending.ownerDeviceID,oldDevice != requestDeviceID {
-                        latestUploadSelection[oldDevice]=max(latestUploadSelection[oldDevice] ?? 0,selection)
-                        latestUploadSelectionID[oldDevice]=selectionID
-                        retiredSelectionFloor=max(retiredSelectionFloor,pending.selectionGeneration)
+                    // A fresh explicit selection from any authenticated sharing client wins.
+                    // Retries and fallback requests cannot replace an unrelated upload.
+                    let freshSelection = !restart && newerSelection && headers["x-ocp-new-selection"]=="1"
+                    guard freshSelection || (pending.belongsToDevice(requestDeviceID) && exactRestart) else{problem(c,id,409,"stale_request");return}
+                    if freshSelection,let oldDevice=pending.ownerDeviceID,oldDevice != requestDeviceID {
+                        latestUploadSelection[oldDevice]=max(latestUploadSelection[oldDevice] ?? 0,pending.selectionGeneration)
+                        latestUploadSelectionID[oldDevice]=pending.selectionIdentity
                     }
                     // Closing the writer and draining streamIO also handles active segments.
                     // Late completions are scoped to the old upload object.
