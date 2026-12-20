@@ -10,6 +10,7 @@ assert.strictEqual(eligible(false,function(){}),false);assert.strictEqual(eligib
 const adaptiveCode=script.slice(script.indexOf('function adaptiveUploadController('),script.indexOf('async function uploadFiles(prepare)'));
 const adaptive=vm.runInNewContext(adaptiveCode+';adaptiveUploadController');
 const ctl=adaptive(8,100,4194304);assert.equal(ctl.target,2);assert.equal(ctl.observe(10,100,0),4);assert.equal(ctl.observe(20,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,300,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,100,1),6);assert.equal(adaptive(3,100,4194304).max,3);assert.equal(adaptive(16,100,8388608).max,4);assert.equal(adaptive(8,1,4194304).target,1);
+assert.equal(adaptive(32,100,4194304,false,134217728).max,32);assert.equal(adaptive(32,100,4194304,false,67108864).max,16);assert.equal(adaptive(32,100,4194304,false,999999999).max,32);
 console.log('PASS: adaptive WebKit concurrency, retry/RTT backoff, cooldown recovery, server and buffer limits');
 const tunnel=adaptive(8,100,4194304,true);assert.equal(tunnel.target,1);assert.equal(tunnel.observe(10,100,0),2);assert.equal(tunnel.observe(15,110,0),3);assert.equal(tunnel.observe(5,500,1),1);assert.equal(tunnel.observe(10,100,0),1);assert.equal(tunnel.observe(10,100,0),1);assert.equal(tunnel.observe(10,100,0),2);
 const profileCode=script.slice(script.indexOf('function internetUploadProfile()'),script.indexOf('let uploadCapabilityCache'));

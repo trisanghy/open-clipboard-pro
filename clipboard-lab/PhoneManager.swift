@@ -825,7 +825,7 @@ private final class OCPPhoneSession:ObservableObject {
                 }
             }
             server.newConnectionHandler={ [weak self] c in
-                guard let self=self,self.active,self.generation==current,self.connections.count<8 else {c.cancel();return}
+                guard let self=self,self.active,self.generation==current,self.connections.count<32 else {c.cancel();return}
                 let id=UUID();self.connections[id]=c
                 c.stateUpdateHandler={ [weak self] state in
                     switch state {case .failed, .cancelled:self?.close(id);default:break}
@@ -1229,6 +1229,11 @@ private final class OCPPhoneSession:ObservableObject {
         guard headers["authorization"]=="Bearer "+token,!token.isEmpty else{reply(c,id,403,"text/plain",Data());return}
         // The explicit start consent and valid per-session bearer authorize this request.
         connected=true
+        if method=="POST",path=="/benchmark/network" {
+            guard !body.isEmpty,body.count<=4*1024*1024 else{reply(c,id,400,"text/plain",Data());return}
+            let report=["bytes":body.count,"tcpConnections":connections.count]
+            reply(c,id,200,"application/json",(try? JSONEncoder().encode(report)) ?? Data());return
+        }
         if method=="GET",path=="/session" {
             guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
             reply(c,id,200,"application/json",data);return
@@ -1280,7 +1285,7 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="capabilities" {
-                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":8,\"chunkBytes\":4194304}".utf8));return
+                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":32,\"chunkBytes\":4194304}".utf8));return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -1444,7 +1449,7 @@ html{touch-action:manipulation}input,textarea,select{font-size:16px}.toast{posit
 .compact-session,.compact-upload{display:flex;flex-wrap:nowrap;gap:5px;align-items:center}.compact-session #minutes{width:42px!important;min-width:0;flex:0 1 42px;padding:8px 5px}.compact-session button,.compact-upload button{min-width:0;flex:1 1 auto;white-space:nowrap;font-size:clamp(10px,3vw,14px);padding:9px 4px}.compact-upload #cancelupload:not([hidden]){flex:0 1 auto}.destination{display:flex;align-items:center;gap:8px;margin-top:10px}.destination select{min-width:0;flex:1;background:var(--soft);color:var(--ink);border:0;border-radius:8px;padding:8px}</style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row compact-session" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
-<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option></select></label><label><input type="checkbox" id="webkitparallel"> Thử nghiệm truyền song song WebKit (LAB)</label><details id="iosguide" hidden style="margin-top:8px"><summary id="iosguidetitle">Gửi ảnh và video nhanh hơn trên iPhone</summary><div id="iosguideintro" class="hint"></div><div id="iosguidesteps" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px"></div><div class="row"><button id="iosguideok">Đã hiểu</button><button id="iosguidehide">Không hiện lại</button></div></details><button id="iosguidereopen" hidden>Hướng dẫn iPhone</button><div id="metricssummary" class="hint" hidden></div><details id="metricsdetails" hidden><summary id="metricslabel">Chẩn đoán nâng cao</summary><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="metricscopy">Sao chép báo cáo</button></details><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
+<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="networkbenchmark" type="button">Network benchmark (HTTP)</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option></select></label><label><input type="checkbox" id="webkitparallel"> Thử nghiệm truyền song song WebKit (LAB)</label><details id="iosguide" hidden style="margin-top:8px"><summary id="iosguidetitle">Gửi ảnh và video nhanh hơn trên iPhone</summary><div id="iosguideintro" class="hint"></div><div id="iosguidesteps" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px"></div><div class="row"><button id="iosguideok">Đã hiểu</button><button id="iosguidehide">Không hiện lại</button></div></details><button id="iosguidereopen" hidden>Hướng dẫn iPhone</button><div id="metricssummary" class="hint" hidden></div><details id="metricsdetails" hidden><summary id="metricslabel">Chẩn đoán nâng cao</summary><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="metricscopy">Sao chép báo cáo</button></details><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
@@ -1689,8 +1694,8 @@ async function uploadCapabilities(){
  if(!uploadCapabilityPending)uploadCapabilityPending=(async()=>{try{const value=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();uploadCapabilityCache={at:Date.now(),value};return value}finally{uploadCapabilityPending=null}})();
  return uploadCapabilityPending;
 }
-function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,internet=false){
- const max=Math.max(1,Math.min(maxConnections,segmentCount,Math.floor(32*1024*1024/chunkBytes)));
+function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,internet=false,budgetBytes=32*1024*1024){
+ const max=Math.max(1,Math.min(maxConnections,segmentCount,Math.floor(Math.min(128*1024*1024,budgetBytes)/chunkBytes)));
  let target=Math.min(internet?1:2,max),baseline=0,baselineRTT=0,cooldown=0;
  return {get target(){return target},max,observe(rate,rtt,retries){
   if(retries||baselineRTT&&rtt>baselineRTT*2.5){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
@@ -1714,7 +1719,7 @@ async function uploadFiles(prepare){
   const experimentalWebKit=(isIOS||isSafari)&&typeof document!=="undefined"&&document.getElementById("webkitparallel")?.checked===true&&typeof Worker==="function"&&typeof Blob.prototype.arrayBuffer==="function";
   if((!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
    msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
-   try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(8,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
+   try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(32,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Experimental mode disabled or browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
@@ -1727,8 +1732,9 @@ async function uploadFiles(prepare){
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
   let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
   let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
-  const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
+  const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;showTransferMetrics({protocol:transferMode,bytes:n,elapsedMs:now-started,chunkBytes:parallel?4194304:chunk,active:true});msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
   if(!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
+  progress(0);
   msg(tr("Đang chuẩn bị phân đoạn đầu tiên: ","Preparing first segment: ")+f.name);
   // Capability discovery is optional: older servers retain the existing transfer path.
   // Parallel transfer remains disabled until both endpoints implement segment integrity.
@@ -1736,13 +1742,14 @@ async function uploadFiles(prepare){
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
-   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304,internet),count=controller.max,workers=[];
+   const memoryGiB=Number(navigator.deviceMemory)||0, budgetBytes=internet?33554432:memoryGiB>=8?134217728:memoryGiB>=4?67108864:33554432;
+   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304,internet,budgetBytes),count=controller.max,workers=[];
    let stopped=false;
    const metrics={readMs:0,waitMs:0,hashMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
    try{
     if(!globalThis.crypto?.subtle&&typeof Worker!=="undefined"){
      const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(e.data),data:e.data},[e.data])}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
-     try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(experimentalWebKit?6:4,experimentalWebKit?Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)):Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
+     try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(8,experimentalWebKit?Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)):Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
     }
     const idleWorkers=workers.slice(),hashWaiters=[];let liveWorkers=workers.length;
     const acquireWorker=()=>idleWorkers.length?Promise.resolve(idleWorkers.pop()):liveWorkers?new Promise(resolve=>hashWaiters.push(resolve)):Promise.resolve(null);
@@ -1753,7 +1760,7 @@ async function uploadFiles(prepare){
     };
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     // Fixed ring slots cover reading, hashing, ready and sending together.
-    const capacity=Math.max(1,Math.min(10,count+2)),ring=new Array(capacity);
+    const capacity=Math.max(1,Math.min(Math.floor(budgetBytes/4194304),count+2)),ring=new Array(capacity);
     let head=0,tail=0,ready=0,reserved=0,preparing=0,failure;
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e}).finally(()=>{done();running.delete(task)});running.add(task)};
@@ -1858,6 +1865,7 @@ async function uploadFiles(prepare){
  }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
  finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
+$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const payload=new Uint8Array(4194304),start=performance.now();let total=0,peak=0;for(let i=0;i<8;i++){const r=await (await request("/benchmark/network",{method:"POST",body:payload,timeoutMs:30000})).json();if(r.bytes!==payload.byteLength)throw Error("Benchmark byte mismatch");total+=r.bytes;peak=Math.max(peak,r.tcpConnections)}showTransferMetrics({protocol:"HTTP network only",bytes:total,elapsedMs:performance.now()-start,chunkBytes:payload.byteLength,tcpConnections:peak})}catch(e){msg(e.message,true)}finally{setBusy(false)}};
 $("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
 $("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
