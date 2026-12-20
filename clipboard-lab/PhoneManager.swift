@@ -1848,7 +1848,7 @@ private final class OCPPhoneSession:ObservableObject {
             if parts.count==2 && parts[1]=="capabilities" {
                 let lan=effectiveMode != .internet
                 let capacity=OCPPhoneUpload.binaryReceiverBufferLimit
-                let chunks=[1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
+                let chunks=[256,512,1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
                 let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":32,"chunkBytes":4194304,
                     "binaryWebSocket":lan,"binaryWebSocketDefault":lan,"binaryResume":lan,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
                     "binaryFrameMaxBytes":chunks.last ?? 4194304,"receiverBufferBytes":capacity]
@@ -2450,7 +2450,7 @@ async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResu
 }
 function adaptiveBinaryWindowBytes(fileSize,internet=false){
  const memory=Number(navigator.deviceMemory)||4;
- const targetMiB=internet?16:memory>=8?128:memory>=4?64:32;
+ const targetMiB=internet?16:memory>=16?256:memory>=8?128:memory>=4?64:32;
  return Math.max(8*1048576,Math.min(targetMiB*1048576,Math.max(8*1048576,fileSize)));
 }
 function chooseBinaryChunkBytes(capability,fileSize){
@@ -2458,7 +2458,7 @@ function chooseBinaryChunkBytes(capability,fileSize){
  const memory=Number(navigator.deviceMemory)||4;
  const preferred=(memory>=16&&fileSize>=1024**3?32:memory>=8&&fileSize>=512*1048576?16:memory>=8?8:memory>=4?4:memory>=2?2:1)*1048576;
  const cap=Math.min(Number(capability?.binaryFrameMaxBytes)||32*1048576,Number(capability?.receiverBufferBytes)||32*1048576,adaptiveBinaryWindowBytes(fileSize));
- const safe=supported.filter(value=>value>=1048576&&value<=32*1048576&&value<=cap&&value<=Math.max(4*1048576,fileSize));
+ const safe=supported.filter(value=>value>=262144&&value<=32*1048576&&value<=cap&&value<=Math.max(262144,fileSize));
  return safe.filter(value=>value<=preferred).sort((a,b)=>b-a)[0]||safe.sort((a,b)=>a-b)[0]||0;
 }
 function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,webSocketAvailable=false,override=false}){
@@ -2690,7 +2690,7 @@ async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
 }
 async function benchmarkWebSocket(){
  const payload=new Uint8Array(1048576),results=[];
- for(const lanes of [1,2,4,8]){
+ for(const lanes of [1,2,4,8,16]){
   const start=performance.now();
   const run=()=>new Promise((resolve,reject)=>{
    const url=new URL("/benchmark/ws",location.href);url.protocol=location.protocol==="https:"?"wss:":"ws:";
