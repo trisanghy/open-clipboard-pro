@@ -541,14 +541,27 @@ final class OCPBinarySegmentWriter {
         self.size=size
         self.handle=try FileHandle(forWritingTo:file)
     }
-    // The caller owns checksum verification. This path performs exactly one positional write.
+    // The caller owns checksum verification. This path performs exactly one
+    // position-independent write; pwrite avoids a shared seek cursor and the
+    // extra seek/write lock contention on the HTTP Parallel fast path.
     func writeVerified(_ data:Data,offset:Int64)throws {
         guard offset>=0,offset<=size,!data.isEmpty,data.count<=32*1024*1024,
               Int64(data.count)<=size-offset else{throw CocoaError(.fileWriteUnknown)}
         lock.lock();defer{lock.unlock()}
         guard !closed else{throw CocoaError(.fileWriteUnknown)}
-        try handle.seek(toOffset:UInt64(offset))
-        try handle.write(contentsOf:data)
+        var written=0
+        try data.withUnsafeBytes { raw in
+            guard let base=raw.baseAddress else{throw CocoaError(.fileWriteUnknown)}
+            while written<data.count {
+                let result=Darwin.pwrite(handle.fileDescriptor,base.advanced(by:written),data.count-written,off_t(offset)+off_t(written))
+                if result < 0 {
+                    if errno == EINTR {continue}
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                guard result > 0 else{throw CocoaError(.fileWriteUnknown)}
+                written += result
+            }
+        }
     }
     // Compatibility path for synchronous HTTP/tests; verifies before writing.
     func write(_ data:Data,offset:Int64,sha256:Data)throws {
@@ -740,6 +753,7 @@ final class OCPPhoneUpload {
         closed=true
         binaryOwnerIDs.removeAll();binaryOwner=nil;binarySuspended=false
         binaryWriter?.close();binaryWriter=nil
+        parallelWriter?.close();parallelWriter=nil
         binaryQueue.removeAll(keepingCapacity:true);binaryPending.removeAll(keepingCapacity:true)
         binaryCompletions.removeAll(keepingCapacity:true);binarySegments.removeAll(keepingCapacity:true)
         inFlight.removeAll();segmentPendingHashes.removeAll();segmentCompletions.removeAll()
@@ -919,6 +933,7 @@ final class OCPPhoneUpload {
     private var parallelChecksumBytes:Int64=0
     private var parallelDiskWriteNanos:Double=0
     private var parallelDiskWriteBytes:Int64=0
+    private var parallelWriter:OCPBinarySegmentWriter?
     private var payloadConnections=Set<UUID>()
     private var speedSamples:[(TimeInterval,Int64)]=[]
     private var firstPayloadTime:TimeInterval?
@@ -978,6 +993,10 @@ final class OCPPhoneUpload {
     let segmentBytes:Int64
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
         guard parallel,!closed,!wholeVerificationInProgress,verifiedWholeHash==nil,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
+        if parallelWriter==nil {
+            do{parallelWriter=try OCPBinarySegmentWriter(file:file,size:size)}
+            catch{completion(507);return}
+        }
         let normalizedHash=hash.lowercased()
         if inFlight.contains(offset) {
             guard segmentPendingHashes[offset]==normalizedHash else{completion(409);return}
@@ -1005,10 +1024,11 @@ final class OCPPhoneUpload {
                 guard !closed else{complete(409);return}
                 guard valid else{complete(422);return}
                 if let previous=segments[offset]{complete(previous==digest ? 200:409);return}
+                let writer=parallelWriter
                 streamIO.async { [self] in
                     let diskStarted=ProcessInfo.processInfo.systemUptime
                     let ok:Bool
-                    do{try handle.seek(toOffset:UInt64(offset));try handle.write(contentsOf:data);ok=true}catch{ok=false}
+                    do{guard let writer else{throw CocoaError(.fileWriteUnknown)};try writer.writeVerified(data,offset:offset);ok=true}catch{ok=false}
                     let diskElapsed=ProcessInfo.processInfo.systemUptime-diskStarted
                     DispatchQueue.main.async { [self] in
                         if ok {parallelDiskWriteNanos += diskElapsed*1_000_000_000;parallelDiskWriteBytes += Int64(data.count)}
@@ -1059,6 +1079,7 @@ final class OCPPhoneUpload {
     }
     func finish()throws {
         guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,(!requireWholeFileVerification||verifiedWholeHash != nil),!streamWriting,inFlight.isEmpty,received==size,orderedWholeHashOffset==size else{throw CocoaError(.fileWriteUnknown)}
+        parallelWriter?.close();parallelWriter=nil
         try handle.synchronize();try handle.close();closed=true
     }
     deinit{try? handle.close();try? FileManager.default.removeItem(at:folder)}
@@ -2409,7 +2430,7 @@ function persistDestination(value){
  request("/upload/preference",{method:"POST",headers:{"X-OCP-Destination":value},timeoutMs:5000}).catch(()=>{});
 }
 let busy=false,list=[],vi=true,deadline=null,urls=[],ready=false,ended=false;
-let uploading=false,uploadCancelled=false,currentXHR=null;
+let uploading=false,uploadCancelled=false,currentXHR=null,currentUploadAbort=null;
 // Best-effort authenticated preconnect. HTTP Parallel remains available immediately.
 let binaryPreconnect=null,binaryPreconnectPending=null,binaryPreconnectBackoff=0,binaryPreconnectAttempts=0;
 let previewEpoch=0,previewQueue=[],previewActive=0,previewObserver=null;
@@ -2435,8 +2456,8 @@ function renderIOSGuide(){
 function theme(t){vi=t.language==="vi";renderIOSGuide();document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("networkbenchmark").textContent=tr("Kiểm tra tốc độ mạng","Network Speed Test");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text");const destinationOptions=$("uploaddestination")?.options;if(destinationOptions){destinationOptions[0].text=tr("Clipboard","Clipboard");destinationOptions[1].text=tr("Downloads trên Mac","Downloads on Mac");destinationOptions[2].text=tr("Desktop trên Mac","Desktop on Mac");destinationOptions[3].text=tr("Documents trên Mac","Documents on Mac");destinationOptions[4].text=tr("Movies trên Mac","Movies on Mac");destinationOptions[5].text=tr("Music trên Mac","Music on Mac");destinationOptions[6].text=tr("Pictures trên Mac","Pictures on Mac")}}
 function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","networkbenchmark","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop","upload","folderupload"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
-$("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
-async function request(path,opts={}){const {timeoutMs=45000,...fetchOpts}=opts;const headers={...fetchOpts.headers,Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
+$("cancelupload").onclick=()=>{uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};setBusy(true)};
+async function request(path,opts={}){const {timeoutMs=45000,signal:providedSignal,...fetchOpts}=opts;const headers={...fetchOpts.headers,Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID};const controller=new AbortController();const sourceSignal=providedSignal||((uploading&&currentUploadAbort)?currentUploadAbort.signal:null);if(sourceSignal){if(sourceSignal.aborted)controller.abort();else sourceSignal.addEventListener("abort",()=>controller.abort(),{once:true})}const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
 async function beginBinaryPreconnect(){
  if(ended||!ready||typeof WebSocket!=="function"||binaryPreconnect||binaryPreconnectPending)return binaryPreconnect;
  binaryPreconnectPending=(async()=>{
@@ -2665,7 +2686,8 @@ let benchmarkLaneHint=0;
 // A downgrade is sticky for this page/session. Reopening the QR permits a fresh probe.
 const transportHealth={binaryFailure:"",parallelFailure:""};
 function fastPathProfile(isWebKit,internet,serverMax,segments,memoryGiB){
- const lanes=Math.max(1,Math.min(serverMax,segments,8));
+ const measuredCap=[1,2,4,6,8,12,16,24,32].includes(benchmarkLaneHint)?benchmarkLaneHint:8;
+ const lanes=Math.max(1,Math.min(serverMax,segments,measuredCap));
  const budget=internet?33554432:isWebKit?Math.max(4194304*(lanes+2),33554432):memoryGiB>=8?134217728:memoryGiB>=4?67108864:33554432;
  return {budget,lanes,initial:internet?1:isWebKit?lanes:Math.min(lanes,benchmarkLaneHint||2)};
 }
@@ -2928,12 +2950,13 @@ function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,we
 }
 async function uploadFiles(prepare){
  if(!ready||ended)return;
- if(uploading){uploadCancelled=true;if(currentXHR)try{currentXHR.abort()}catch{};while(uploading)await new Promise(resolve=>setTimeout(resolve,25))}
+ if(uploading){uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};while(uploading)await new Promise(resolve=>setTimeout(resolve,25))}
  if(busy)return;
  // Diagnostics and transport downgrade state belong to one file transfer.
  // Never carry a previous failure/fallback into the next upload.
  transportHealth.binaryFailure="";transportHealth.parallelFailure="";
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
+ const uploadAbortController=new AbortController();currentUploadAbort=uploadAbortController;
  try{const files=await prepare();checkUploadCancelled();for(const f of files){
   checkUploadCancelled();
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
@@ -3063,7 +3086,7 @@ async function uploadFiles(prepare){
       checkUploadCancelled();return {offset,end,data,hash};
     };
     const send=async({offset,end,data,hash})=>{
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.byteLength;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.byteLength;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;liveTransfer.receivedBytes=committed;liveTransfer.writtenBytes=committed;liveTransfer.acknowledgedBytes=committed;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
     };
     metrics.workers=workers.length;
     const target=()=>internet?controller.target:count;
@@ -3160,11 +3183,11 @@ async function uploadFiles(prepare){
   }
   finalized=true;progress(f.size);upload=null;update(result);showTransferMetrics(diagnostics({...receiverMetrics,...liveTransfer,...completedTransferMetrics,protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,transferElapsedMs,transferSustainedMBps:f.size/Math.max(1,transferElapsedMs)/1000,wholeFileHashMs,wholeFileSHA256:expectedWholeHash,verified:true}));
  }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
- finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
+ finally{uploading=false;currentXHR=null;if(currentUploadAbort===uploadAbortController)currentUploadAbort=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
 async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
  const payload=new Uint8Array(4194304),results=[];
- for(const lanes of [1,2,4,8,16,32]){
+ for(const lanes of [1,2,4,6,8,12,16,24,32]){
   const start=clock(),connections=new Set();let total=0,peak=0,failure=null;
   const run=async()=>{for(let i=0;i<Math.max(2,8/lanes);i++){
    if(failure)return;
@@ -3199,7 +3222,7 @@ async function benchmarkWebSocket(){
  }
  return results;
 }
-if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);if(!internetUploadProfile())benchmarkLaneHint=best.lanes;showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results});if(!internetUploadProfile()){try{const ws=await benchmarkWebSocket();showTransferMetrics({protocol:"HTTP / WebSocket network only",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,results:[...results.map(r=>({...r,transport:"HTTP"})),...ws]})}catch(e){msg(e.message,true)}}}catch(e){msg(e.message,true)}finally{setBusy(false)}};
+if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);if(!internetUploadProfile()&&[1,2,4,6,8,12,16,24,32].includes(best.lanes))benchmarkLaneHint=best.lanes;showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results});if(!internetUploadProfile()){try{const ws=await benchmarkWebSocket();showTransferMetrics({protocol:"HTTP / WebSocket network only",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,results:[...results.map(r=>({...r,transport:"HTTP"})),...ws]})}catch(e){msg(e.message,true)}}}catch(e){msg(e.message,true)}finally{setBusy(false)}};
 if(typeof localDestination==="function"&&typeof persistDestination==="function"&&$("uploaddestination")){
  $("uploaddestination").value=localDestination()||"clipboard";
  $("uploaddestination").addEventListener("change",()=>persistDestination($("uploaddestination").value));
