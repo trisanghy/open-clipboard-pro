@@ -11,6 +11,10 @@ const adaptiveCode=script.slice(script.indexOf('function adaptiveUploadControlle
 const adaptive=vm.runInNewContext(adaptiveCode+';adaptiveUploadController');
 const ctl=adaptive(8,100,4194304);assert.equal(ctl.target,2);assert.equal(ctl.observe(10,100,0),4);assert.equal(ctl.observe(20,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,300,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),6);assert.equal(ctl.observe(30,100,0),8);assert.equal(ctl.observe(30,100,1),6);assert.equal(adaptive(3,100,4194304).max,3);assert.equal(adaptive(16,100,8388608).max,4);assert.equal(adaptive(8,1,4194304).target,1);
 console.log('PASS: adaptive WebKit concurrency, retry/RTT backoff, cooldown recovery, server and buffer limits');
+const tunnel=adaptive(8,100,4194304,true);assert.equal(tunnel.target,1);assert.equal(tunnel.observe(10,100,0),2);assert.equal(tunnel.observe(15,110,0),3);assert.equal(tunnel.observe(5,500,1),1);assert.equal(tunnel.observe(10,100,0),1);assert.equal(tunnel.observe(10,100,0),1);assert.equal(tunnel.observe(10,100,0),2);
+const profileCode=script.slice(script.indexOf('function internetUploadProfile()'),script.indexOf('let uploadCapabilityCache'));
+for(const [protocol,hostname,expected] of [['https:','example.trycloudflare.com',true],['http:','192.168.2.47',false],['https:','localhost',false],['https:','10.0.0.1',false]])assert.equal(vm.runInNewContext(profileCode+';internetUploadProfile()',{location:{protocol,hostname}}),expected);
+console.log('PASS: internet conservative startup and congestion backoff');
 
 // Exercise the actual shared pool scheduler with more lanes than workers.
 const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),script.indexOf('const hashFor=async'));
