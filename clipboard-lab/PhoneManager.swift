@@ -861,6 +861,7 @@ private final class OCPPhoneSession:ObservableObject {
     private var upload:OCPPhoneUpload?
     // Request IDs are single-use within the authenticated sharing session.
     private var seenUploadRequests=Set<String>()
+    private var latestUploadSelection:[String:Int64]=[:]
     // Retain recent successful upload IDs so a lost finish response cannot import a file twice.
     private var completedUploads:[UUID]=[]
     private var completedUploadReports:[UUID:(owner:String?,report:[String:Any])]=[:]
@@ -1289,7 +1290,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         upload?.abandonForReplacement()
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;seenUploadRequests.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;seenUploadRequests.removeAll();latestUploadSelection.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1516,15 +1517,18 @@ private final class OCPPhoneSession:ObservableObject {
                 let requestDeviceID=Self.validDeviceIdentifier(headers["x-ocp-device-id"])
                 guard let requestDeviceID,let requestID=Self.validDeviceIdentifier(headers["x-ocp-request-id"]) else{problem(c,id,400,"invalid_device");return}
                 let requestKey=requestDeviceID+":"+requestID
+                guard let selection=Int64(headers["x-ocp-selection-generation"] ?? ""),selection>0 else{problem(c,id,400,"invalid_selection");return}
+                let latest=latestUploadSelection[requestDeviceID] ?? 0
+                guard selection>=latest else{problem(c,id,409,"stale_request");return}
                 if let pending=upload {
-                    if pending.belongsToDevice(requestDeviceID),pending.requestID==requestID {
+                    if pending.belongsToDevice(requestDeviceID),pending.requestID==requestID,selection==latest {
                         guard pending.name==OCPPhoneTransfer.safeName(name),pending.size==size,pending.parallel==(headers["x-ocp-parallel"]=="2") else{problem(c,id,409,"session_conflict");return}
                         reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8));return
                     }
                     guard !seenUploadRequests.contains(requestKey) else{problem(c,id,409,"stale_request");return}
                     let restart=headers["x-ocp-restart"]=="1"
-                    let exactRestart=restart && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
-                    guard pending.belongsToDevice(requestDeviceID), (exactRestart || (!restart && headers["x-ocp-new-selection"]=="1")) else{problem(c,id,409,"upload_busy");return}
+                    let exactRestart=restart && selection==latest && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
+                    guard pending.belongsToDevice(requestDeviceID), (exactRestart || (!restart && selection>latest && headers["x-ocp-new-selection"]=="1")) else{problem(c,id,409,"upload_busy");return}
                     // Closing the writer and draining streamIO also handles active segments.
                     // Late completions are scoped to the old upload object.
                     pending.abandonForReplacement();upload=nil
@@ -1536,7 +1540,7 @@ private final class OCPPhoneSession:ObservableObject {
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);upload=pending
+                    pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -1999,9 +2003,17 @@ function previousUploadID(){try{return sessionStorage.getItem("ocp.http.pending.
 function rememberUploadID(id){try{if(id)sessionStorage.setItem("ocp.http.pending.v26",id);else sessionStorage.removeItem("ocp.http.pending.v26")}catch{}}
 function newUploadRequestID(){return Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)+"-"+Math.random().toString(36).slice(2)}
 let uploadSelectionGeneration=0;
+function nextUploadSelection(){
+ const storageKey="ocp.http.selection.v26."+deviceID;
+ let previous=uploadSelectionGeneration;
+ try{previous=Math.max(previous,Number(localStorage.getItem(storageKey))||0)}catch{}
+ uploadSelectionGeneration=Math.max(Date.now(),previous+1);
+ try{localStorage.setItem(storageKey,String(uploadSelectionGeneration))}catch{}
+ return uploadSelectionGeneration;
+}
 async function uploadFiles(prepare){
  if(!ready||ended)return;
- const selection=++uploadSelectionGeneration;
+ const selection=nextUploadSelection();
  if(uploading){uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};while(uploading)await new Promise(resolve=>setTimeout(resolve,25))}
  if(selection!==uploadSelectionGeneration||busy||ended)return;
  // Diagnostics and transport downgrade state belong to one file transfer.
@@ -2026,7 +2038,7 @@ async function uploadFiles(prepare){
     if(parallel){serverMax=Math.min(32,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
    }catch{fallbackReason="Capability request failed"}
   }else fallbackReason=parallelFailure||"File below parallel threshold";
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Selection-Generation":String(selection),"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
   const sessionStart=Date.now();
   const startTransport=async()=>{
    for(let attempt=0;attempt<3;attempt++){
