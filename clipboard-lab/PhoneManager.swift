@@ -1532,6 +1532,32 @@ async function uploadFiles(prepare){
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.\n  const path="/upload/"+upload,chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
   const progress=n=>msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
   progress(0);
+  // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
+  const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
+  if(!ios&&!safari&&f.size>0){
+   try{
+    const result=await new Promise((resolve,reject)=>{
+     const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST","/upload-stream/"+upload,true);
+     xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
+     const done=()=>{if(currentXHR===xhr)currentXHR=null};
+     xhr.upload.onprogress=e=>progress(Math.min(f.size,e.loaded));
+     xhr.onload=()=>{done();if(xhr.status===403)endSession();if(xhr.status!==200){reject(uploadHTTPError(xhr.status));return}try{resolve(JSON.parse(xhr.responseText))}catch(e){reject(e)}};
+     xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{done();reject(Error("Direct upload interrupted"))};
+     try{xhr.send(f.slice(0,f.size))}catch(e){done();reject(e)}
+    });
+    upload=null;update(result);continue;
+   }catch(e){
+    checkUploadCancelled();
+    // Finish may already have committed despite a lost streaming response.
+    try{const result=await (await request("/upload/"+upload+"/finish",{method:"POST",timeoutMs:120000})).json();upload=null;update(result);continue}
+    catch(finishError){checkUploadCancelled();if(finishError.http!==404&&finishError.code!=="incomplete_file")throw finishError}
+    // Cancel the partial stream before starting a fresh bounded transfer.
+    try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
+    upload=await (await request("/upload/start",options)).text();
+    if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
+    progress(0);
+   }
+  }
   for(let offset=0;offset<f.size;){
    checkUploadCancelled();
    const end=Math.min(offset+chunk,f.size);
