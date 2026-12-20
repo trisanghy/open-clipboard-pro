@@ -296,7 +296,20 @@ if(process.platform==='darwin'){
  let cancelled=try OCPPhoneUpload(name:"cancel",size:4194304)
  cancelled.parallel=true;var status:Int?
  cancelled.appendSegment(bytes,offset:0){status=$0}
- cancelled.abandonForReplacement();wait{status != nil};precondition(status != 200 && cancelled.received==0 && !FileManager.default.fileExists(atPath:cancelled.folder.path))
+ cancelled.abandonForReplacement();wait{status != nil && !FileManager.default.fileExists(atPath:cancelled.folder.path)};precondition(status != 200 && cancelled.received==0 && !FileManager.default.fileExists(atPath:cancelled.folder.path))
+ let streamed=try OCPPhoneUpload(name:"streamed",size:8388608,segmentBytes:4194304)
+ streamed.parallel=true;streamed.streaming=true
+ guard case .stream(let sw)=streamed.beginStreamSegment(offset:0,length:4194304) else{fatalError("stream start failed")}
+ var streamErr=false,streamDone:Int?,streamDup:Int?,streamBad:Int?
+ streamed.writeStreamSlice(sw,data:bytes.subdata(in:0..<2097152),offset:0){streamErr=true}
+ streamed.writeStreamSlice(sw,data:bytes.subdata(in:2097152..<4194304),offset:2097152){streamErr=true}
+ streamed.finishStreamSegment(offset:0,length:4194304,failed:streamErr){streamDone=$0}
+ wait{streamDone != nil};precondition(streamDone==200 && !streamErr && streamed.received==4194304)
+ guard case .duplicate=streamed.beginStreamSegment(offset:0,length:4194304) else{fatalError("expected duplicate")}
+ streamed.verifyDuplicateSegment(bytes,offset:0){streamDup=$0}
+ streamed.verifyDuplicateSegment(corrupt,offset:0){streamBad=$0}
+ wait{streamDup != nil && streamBad != nil};precondition(streamDup==200 && streamBad==409)
+ streamed.abandonForReplacement()
  let big=try OCPPhoneUpload(name:"sparse",size:4294967297)
  big.parallel=true;var tail:Int?
  let last=Data([0x7f])
