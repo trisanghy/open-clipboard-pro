@@ -18,13 +18,14 @@ for(const [protocol,hostname,expected] of [['https:','example.trycloudflare.com'
 console.log('PASS: internet conservative startup and congestion backoff');
 
 const transportCode=script.slice(script.indexOf('function adaptiveBinaryWindowBytes'),script.indexOf('async function uploadFiles('));
-const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,selectTransferTransport})',{navigator:{deviceMemory:8}});
+const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,chooseBinaryChunkBytes,selectTransferTransport})',{navigator:{deviceMemory:8}});
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024*1024,false),8*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,false),128*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,true),16*1024*1024);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'binary-websocket');
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{parallelSegments:true,version:2,chunkBytes:4194304},webSocketAvailable:true}).transport,'http-parallel');
 assert.equal(transport.selectTransferTransport({internet:true,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:null,webSocketAvailable:true}).transport,'http-stream');
+assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608]},64*1024*1024),8388608);assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304]},64*1024*1024),4194304);
 console.log('PASS: adaptive binary window and safe smart transport selection');
 
 
@@ -126,7 +127,7 @@ assert(script.includes('if(uploading||ended)return;while(previewActive<1') && sc
 assert(script.includes('worker.postMessage(data,[data])') && script.includes('data:e.data},[e.data]'));
 assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA worker timeout'));
 assert(source.includes('Self.segmentHashQueue.async') && source.includes('attributes:.concurrent'));
-assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedBytes') && source.includes('diskWriteLatencyMs'));assert(source.includes('Binary WebSocket fallback') && source.includes('binaryFrameMaxBytes'));assert(source.includes('verifyWholeFileAsync') && source.includes('whole_file_checksum'));
+assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedBytes') && source.includes('diskWriteLatencyMs'));assert(source.includes('Binary WebSocket fallback') && source.includes('binaryFrameMaxBytes'));assert(source.includes('x-ocp-segment-bytes') && source.includes('let segmentBytes:Int64'));assert(source.includes('verifyWholeFileAsync') && source.includes('whole_file_checksum'));
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
 function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
@@ -481,7 +482,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  const frame=Buffer.from(await (await build(file,offset,offset+4)).arrayBuffer());
  assert.equal(frame.length,48);assert.equal(frame.readBigUInt64BE(0),BigInt(offset));assert.equal(frame.readUInt32BE(8),4);
  assert.deepEqual(frame.subarray(12,44),crypto.createHash('sha256').update(bytes).digest());assert.deepEqual(frame.subarray(44),bytes);
- const large=new Blob([Buffer.alloc(4194304,7)]);assert.equal((await build(large,0,large.size)).size,4194348);
+ const large=new Blob([Buffer.alloc(4194304,7)]);assert.equal((await build(large,0,large.size)).size,4194348); const eight=new Blob([Buffer.alloc(8388608,3)]);assert.equal((await build(eight,0,eight.size,null,8388608)).size,8388652);
  const hashCode=script.slice(script.indexOf('class IncrementalSHA256'),script.indexOf('class BinaryWindow'));
  const Incremental=vm.runInNewContext(hashCode+';IncrementalSHA256');
  for(const value of [Buffer.alloc(0),Buffer.from('abc'),crypto.randomBytes(5*1024*1024+17)]){
@@ -496,7 +497,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  {
  const start=script.indexOf('class BinaryWindow {'),end=script.indexOf('async function binaryUpload(',start);
  const Window=vm.runInNewContext(script.slice(start,end)+';BinaryWindow');
- for(const mib of [8,16,32,64,128]){
+ for(const mib of [8,16,32,64,128,256]){
   const limit=mib*1048576,w=new Window(5*1024**3,limit),items=[];
   for(let item;(item=w.reserve());){item.sent=true;items.push(item)}
   assert.equal(w.bytes,limit);assert(items.length>=2);assert.equal(w.reserve(),null);
