@@ -579,6 +579,7 @@ final class OCPPhoneUpload {
     // token authenticates the QR session; this second identity prevents a
     // different paired device from reclaiming or replacing a stale upload.
     let ownerDeviceID:String?
+    var recoveryProof:String?
     let folder:URL
     let file:URL
     private let handle:FileHandle
@@ -1537,7 +1538,12 @@ private final class OCPPhoneSession:ObservableObject {
                     guard !seenUploadRequests.contains(requestKey) else{problem(c,id,409,"stale_request");return}
                     let restart=headers["x-ocp-restart"]=="1"
                     let exactRestart=restart && sameSelection && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
-                    guard pending.belongsToDevice(requestDeviceID), (exactRestart || (!restart && newerSelection && headers["x-ocp-new-selection"]=="1")) else{problem(c,id,409,"upload_busy");return}
+                    let proof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"])
+                    let recovered = !restart && newerSelection && headers["x-ocp-new-selection"]=="1" && proof != nil && proof==pending.recoveryProof
+                    guard (pending.belongsToDevice(requestDeviceID) && (exactRestart || (!restart && newerSelection && headers["x-ocp-new-selection"]=="1"))) || recovered else{problem(c,id,409,"upload_busy");return}
+                    if recovered,let oldDevice=pending.ownerDeviceID,oldDevice != requestDeviceID {
+                        latestUploadSelection[oldDevice]=Int64.max
+                    }
                     // Closing the writer and draining streamIO also handles active segments.
                     // Late completions are scoped to the old upload object.
                     pending.abandonForReplacement();upload=nil
@@ -1549,7 +1555,7 @@ private final class OCPPhoneSession:ObservableObject {
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
+                    pending.recoveryProof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"]);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -2007,6 +2013,9 @@ function rememberedLanes(){
  return 32;
 }
 function rememberLanes(lanes){try{localStorage.setItem(transferProfileKey(),JSON.stringify({lanes,at:Date.now()}))}catch{}}
+function uploadRecoveryProof(){
+ try{const slot="ocp.http.recovery.v27";const saved=sessionStorage.getItem(slot);if(/^[a-f0-9]{64}$/.test(saved||""))return saved;const proof=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");sessionStorage.setItem(slot,proof);return proof}catch{return ""}
+}
 function previousUploadID(){try{return sessionStorage.getItem("ocp.http.pending.v26")||""}catch{return ""}}
 function rememberUploadID(id){try{if(id)sessionStorage.setItem("ocp.http.pending.v26",id);else sessionStorage.removeItem("ocp.http.pending.v26")}catch{}}
 function newUploadRequestID(){return Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)+"-"+Math.random().toString(36).slice(2)}
@@ -2046,7 +2055,7 @@ async function uploadFiles(prepare){
     if(parallel){serverMax=Math.min(32,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
    }catch{fallbackReason="Capability request failed"}
   }else fallbackReason=parallelFailure||"File below parallel threshold";
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Recovery-Proof":uploadRecoveryProof(),"X-OCP-Selection-Generation":String(selection),"X-OCP-Selection-ID":selectionID,"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
   const sessionStart=Date.now();
   const startTransport=async()=>{
    for(let attempt=0;attempt<3;attempt++){
