@@ -1168,6 +1168,49 @@ private final class OCPPhoneSession:ObservableObject {
             self.parseHTTP(c,id,all,ended:done || error != nil)
         }
     }
+
+    private func benchmarkSocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ remainder:Data){
+        guard active,isUnexpired,upload==nil,effectiveMode != .internet,!token.isEmpty,
+              headers["upgrade"]?.lowercased()=="websocket",
+              headers["connection"]?.lowercased().split(separator:",").contains(where:{$0.trimmingCharacters(in:.whitespaces)=="upgrade"})==true,
+              headers["sec-websocket-version"]=="13",
+              let k=headers["sec-websocket-key"],Data(base64Encoded:k)?.count==16,
+              headers["sec-websocket-protocol"]=="ocp-benchmark, "+token else{reply(c,id,403,"text/plain",Data());return}
+        let accept=Data(Insecure.SHA1.hash(data:Data((k+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        let deadline=DispatchTime.now()+30
+        DispatchQueue.main.asyncAfter(deadline:deadline){[weak self] in self?.close(id)}
+        var total=0
+        func consume(_ data:Data){
+            guard self.active,self.isUnexpired,self.upload==nil,self.connections[id] != nil else{self.close(id);return}
+            var b=data
+            while b.count>=2 {
+                let first=b[b.startIndex],second=b[b.startIndex+1]
+                guard first==0x82 || first==0x88,second&0x80 != 0 else{self.close(id);return}
+                var n=Int(second&127),h=2
+                if n==126 {guard b.count>=4 else{break};n=Int(b[b.startIndex+2])*256+Int(b[b.startIndex+3]);h=4}
+                else if n==127 {guard b.count>=10 else{break};guard b.prefix(6).dropFirst(2).allSatisfy({$0==0}) else{self.close(id);return};n=0;for v in b.dropFirst(6).prefix(4){n=n*256+Int(v)};h=10}
+                guard n<=4*1024*1024,total+n<=64*1024*1024 else{self.close(id);return}
+                guard b.count>=h+4+n else{break}
+                if first==0x88 {self.close(id);return}
+                b.removeFirst(h+4+n)
+                total+=n
+                if n==0 {
+                    let payload=Data(String(total).utf8)
+                    var frame=Data([0x81,UInt8(payload.count)]);frame.append(payload)
+                    c.send(content:frame,completion:.contentProcessed{_ in self.close(id)});return
+                }
+            }
+            guard b.count<=4*1024*1024+14 else{self.close(id);return}
+            c.receive(minimumIncompleteLength:1,maximumLength:262144){chunk,_,done,error in
+                guard !done,error==nil,let chunk else{self.close(id);return}
+                b.append(chunk);self.lastActivity[id]=Date();consume(b)
+            }
+        }
+        let response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: ocp-benchmark\r\n\r\n"
+        c.send(content:Data(response.utf8),completion:.contentProcessed{error in
+            if error==nil{consume(remainder)}else{self.close(id)}
+        })
+    }
     private func parseHTTP(_ c:NWConnection,_ id:UUID,_ all:Data,ended:Bool=false){
             if all.count>self.maxBody+262144 {self.reply(c,id,413,"text/plain",Data());return}
             if let boundary=all.range(of:Data("\r\n\r\n".utf8)) {
@@ -1182,6 +1225,7 @@ private final class OCPPhoneSession:ObservableObject {
                     guard headers[key]==nil else {self.reply(c,id,400,"text/plain",Data());return}
                     headers[key]=line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
                 }
+                if request[0]=="GET",request[1]=="/benchmark/ws"{self.benchmarkSocket(c,id,headers,Data(all[boundary.upperBound...]));return}
                 let transfer=headers["transfer-encoding"]?.lowercased()
                 guard transfer==nil || (transfer=="chunked" && headers["content-length"]==nil) else{self.problem(c,id,400,"invalid_framing");return}
                 let lengthText=headers["content-length"] ?? "0"
@@ -1710,7 +1754,7 @@ function showTransferMetrics(report){
  summary.hidden=false;details.hidden=false;
  summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
  if(Number.isFinite(report.receiveMBps))summary.textContent+=" · Mac: "+report.receiveMBps.toFixed(1)+" MB/s now / "+report.averageReceiveMBps.toFixed(1)+" avg / "+report.peakReceiveMBps.toFixed(1)+" peak";
- if(Array.isArray(report.results))summary.textContent+=" · "+report.results.map(r=>r.lanes+": "+r.mbps.toFixed(1)+" MB/s").join(" / ");
+ if(Array.isArray(report.results))summary.textContent+=" · "+report.results.map(r=>(r.transport||"HTTP")+" "+r.lanes+": "+r.mbps.toFixed(1)+" MB/s").join(" / ");
  $("metricslabel").textContent=tr("Chẩn đoán nâng cao","Advanced diagnostics");
  $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
  $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
@@ -1916,7 +1960,26 @@ async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
  }
  return results;
 }
-if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);if(!internetUploadProfile())benchmarkLaneHint=best.lanes;showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results})}catch(e){msg(e.message,true)}finally{setBusy(false)}};
+async function benchmarkWebSocket(){
+ const payload=new Uint8Array(1048576),results=[];
+ for(const lanes of [1,2,4,8]){
+  const start=performance.now();
+  const run=()=>new Promise((resolve,reject)=>{
+   const url=new URL("/benchmark/ws",location.href);url.protocol=location.protocol==="https:"?"wss:":"ws:";
+   const ws=new WebSocket(url,["ocp-benchmark",key]);let sent=0,timer=0,done=false;
+   const finish=(err,value)=>{if(done)return;done=true;clearTimeout(timeout);clearTimeout(timer);ws.close();err?reject(err):resolve(value)};
+   const timeout=setTimeout(()=>finish(Error("WebSocket benchmark timeout")),30000);
+   const pump=()=>{try{while(sent<16777216&&ws.bufferedAmount<2097152){ws.send(payload);sent+=payload.byteLength}if(sent===16777216){ws.send(new Uint8Array(0));return}timer=setTimeout(pump,4)}catch(e){finish(e)}};
+   ws.onopen=pump;ws.onerror=()=>finish(Error("WebSocket benchmark failed"));ws.onclose=()=>finish(Error("WebSocket closed before ACK"));
+   ws.onmessage=e=>{const received=Number(e.data);if(received!==sent||received!==16777216)finish(Error("WebSocket byte mismatch"));else finish(null,received)};
+  });
+  const settled=await Promise.allSettled(Array.from({length:lanes},run));const failure=settled.find(r=>r.status==="rejected");if(failure)throw failure.reason;
+  const bytes=settled.reduce((n,r)=>n+r.value,0),elapsedMs=Math.max(1,performance.now()-start);
+  results.push({transport:"WebSocket",lanes,bytes,elapsedMs,mbps:bytes/elapsedMs/1000});
+ }
+ return results;
+}
+if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);if(!internetUploadProfile())benchmarkLaneHint=best.lanes;showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results});if(!internetUploadProfile()){try{const ws=await benchmarkWebSocket();showTransferMetrics({protocol:"HTTP / WebSocket network only",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,results:[...results.map(r=>({...r,transport:"HTTP"})),...ws]})}catch(e){msg(e.message,true)}}}catch(e){msg(e.message,true)}finally{setBusy(false)}};
 $("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
 $("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
