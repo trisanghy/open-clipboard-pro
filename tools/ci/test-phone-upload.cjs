@@ -119,7 +119,7 @@ assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await rea
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
-assert(script.includes('worker.postMessage(data)') && script.includes('segmentSHA256(await e.data.arrayBuffer())'));
+assert(script.includes('worker.postMessage(data)') && script.includes('const data=await e.data.arrayBuffer()') && script.includes('await workerSHA256(data)') && script.includes('workerSHA256.toString()'));
 assert(script.includes('const data=f.slice(offset,end)') && script.includes('SHA worker timeout'));
 assert(script.includes('hashQueueDepth') && script.includes('readyQueueDepth'));
 assert(source.includes('guard sameSelection || newerSelection') && source.includes('seenUploadRequests.contains(requestKey)'));
