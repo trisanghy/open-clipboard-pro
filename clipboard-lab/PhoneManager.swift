@@ -541,15 +541,19 @@ final class OCPBinarySegmentWriter {
         self.size=size
         self.handle=try FileHandle(forWritingTo:file)
     }
-    func write(_ data:Data,offset:Int64,sha256:Data)throws {
-        guard offset>=0,offset<=size,!data.isEmpty,data.count<=4*1024*1024,
-              Int64(data.count)<=size-offset,sha256.count==32,
-              SHA256.hash(data:data).elementsEqual(sha256) else{throw CocoaError(.fileWriteUnknown)}
-
+    // The caller owns checksum verification. This path performs exactly one positional write.
+    func writeVerified(_ data:Data,offset:Int64)throws {
+        guard offset>=0,offset<=size,!data.isEmpty,data.count<=32*1024*1024,
+              Int64(data.count)<=size-offset else{throw CocoaError(.fileWriteUnknown)}
         lock.lock();defer{lock.unlock()}
         guard !closed else{throw CocoaError(.fileWriteUnknown)}
         try handle.seek(toOffset:UInt64(offset))
         try handle.write(contentsOf:data)
+    }
+    // Compatibility path for synchronous HTTP/tests; verifies before writing.
+    func write(_ data:Data,offset:Int64,sha256:Data)throws {
+        guard sha256.count==32,Data(SHA256.hash(data:data)).elementsEqual(sha256) else{throw CocoaError(.fileWriteUnknown)}
+        try writeVerified(data,offset:offset)
     }
     func close(){lock.lock();defer{lock.unlock()};guard !closed else{return};closed=true;try? handle.close()}
     deinit{close()}
@@ -572,51 +576,211 @@ final class OCPPhoneUpload {
     private var binaryWriter:OCPBinarySegmentWriter?
     private var binarySegments:[Int64:Data]=[:]
     private(set) var binaryContiguous:Int64=0
-    private func advanceBinaryContiguous(){
-        while binaryContiguous<size,binarySegments[binaryContiguous] != nil {binaryContiguous+=min(segmentBytes,size-binaryContiguous)}
+
+    private struct BinaryQueuedSegment {
+        let offset:Int64
+        let payload:Data
+        let sha256:Data
+        let queuedAt:TimeInterval
     }
+    // The queue contains queued, hashing and disk-writing payloads. It is deliberately
+    // bounded so a fast network cannot turn the receiver into an unbounded allocator.
+    private var binaryQueue:[BinaryQueuedSegment]=[]
+    private var binaryPending:[Int64:Data]=[:]
+    private var binaryCompletions:[Int64:(String)->Void]=[:]
+    private var binaryBufferedBytes:Int64=0
+    private var binaryActive=0
+    private let binaryBufferLimit:Int64 = {
+        let physical=ProcessInfo.processInfo.physicalMemory
+        let memory=physical > UInt64(Int64.max) ? Int64.max : Int64(physical)
+        return max(Int64(12*1024*1024),min(Int64(64*1024*1024),memory/64))
+    }()
+    private let binaryMaxActive:Int = ProcessInfo.processInfo.physicalMemory >= 8*1024*1024*1024 ? 4 : 2
+    private let binaryHashQueue=DispatchQueue(label:"ocp.phone.binary.hash",qos:.userInitiated,attributes:.concurrent)
     private let binaryIO=DispatchQueue(label:"ocp.phone.binary.io",qos:.userInitiated)
-    private var binaryWriting=false
-    // Session state is confined to the main queue; cancellation invalidates ownership before waiting for disk I/O.
+    private var binaryCleanupRequested=false
+    private var binaryBackpressureSince:TimeInterval?
+    private(set) var binaryPeakBufferedBytes:Int64=0
+    private(set) var binaryChecksumNanos:Double=0
+    private(set) var binaryDiskWriteNanos:Double=0
+    private(set) var binaryChecksumBytes:Int64=0
+    private(set) var binaryDiskWriteBytes:Int64=0
+    private(set) var binaryBackpressureNanos:Double=0
+    private var binaryStarvationSince:TimeInterval?
+    private(set) var binaryStarvationNanos:Double=0
+    private func noteBinaryPipelineActivity(){
+        let now=ProcessInfo.processInfo.systemUptime
+        if binaryActive==0 && binaryQueue.isEmpty {
+            if binaryStarvationSince==nil {binaryStarvationSince=now}
+        } else if let started=binaryStarvationSince {
+            binaryStarvationNanos += (now-started)*1_000_000_000
+            binaryStarvationSince=nil
+        }
+    }
+
+    private func advanceBinaryContiguous(){
+        while binaryContiguous<size,binarySegments[binaryContiguous] != nil {
+            binaryContiguous+=min(segmentBytes,size-binaryContiguous)
+        }
+    }
+    var binaryQueueDepth:Int {binaryQueue.count+binaryActive}
+    var binaryPipelineIdle:Bool {binaryQueue.isEmpty && binaryActive==0}
+    var binaryBufferedLimit:Int64 {binaryBufferLimit}
+
+    // Called on the session queue before a frame is removed from the receive buffer.
+    func binaryCanAccept(_ owner:UUID,bytes:Int)->Bool {
+        guard binaryOwner==owner,!closed,bytes>0 else{return false}
+        let next=binaryBufferedBytes+Int64(bytes)
+        if next<=binaryBufferLimit {
+            if let started=binaryBackpressureSince {
+                binaryBackpressureNanos += (ProcessInfo.processInfo.systemUptime-started)*1_000_000_000
+                binaryBackpressureSince=nil
+            }
+            return true
+        }
+        if binaryBackpressureSince==nil {binaryBackpressureSince=ProcessInfo.processInfo.systemUptime}
+        return false
+    }
+
+    private func maybeCleanupBinary(){
+        guard binaryCleanupRequested,binaryActive==0 else{return}
+        binaryCleanupRequested=false
+        try? FileManager.default.removeItem(at:folder)
+    }
+
     @discardableResult func cancelBinary(_ owner:UUID)->Bool {
         guard binaryOwner==owner else{return false}
         closed=true
-        binaryIO.sync {binaryWriter?.close()}
-        binaryWriter=nil;binarySegments.removeAll();try? handle.close()
-        try? FileManager.default.removeItem(at:folder)
-        binaryOwner=nil;return true
+        binaryOwner=nil
+        binaryCleanupRequested=true
+        binaryWriter?.close() // stop queued disk writes; in-flight write is serialized by the writer lock
+        binaryWriter=nil
+        let queued=binaryQueue
+        binaryQueue.removeAll(keepingCapacity:true)
+        var callbacks:[(String)->Void]=[]
+        for item in queued {
+            binaryBufferedBytes=max(0,binaryBufferedBytes-Int64(item.payload.count))
+            binaryPending.removeValue(forKey:item.offset)
+            if let callback=binaryCompletions.removeValue(forKey:item.offset){callbacks.append(callback)}
+        }
+        binarySegments.removeAll(keepingCapacity:true)
+        try? handle.close()
+        for callback in callbacks {callback("invalid_session")}
+        maybeCleanupBinary()
+        return true
     }
-    func acceptBinaryAsync(_ owner:UUID,offset:Int64,payload:Data,sha256:Data,completion:@escaping (String)->Void){
-        guard binaryOwner==owner,!closed,!binaryWriting,let writer=binaryWriter else{completion("invalid_session");return}
-        guard offset>=0,offset<size,offset%segmentBytes==0,Int64(payload.count)==min(segmentBytes,size-offset) else{completion("invalid_offset");return}
-        if let old=binarySegments[offset]{completion(old==sha256 && SHA256.hash(data:payload).elementsEqual(sha256) ? "ack":"invalid_overlap");return}
-        binaryWriting=true
-        binaryIO.async { [self] in
-            let result:String
-            if sha256.count != 32 || !SHA256.hash(data:payload).elementsEqual(sha256){result="invalid_checksum"}
-            else{do{try writer.write(payload,offset:offset,sha256:sha256);result="ack"}catch{result="upload_storage"}}
-            DispatchQueue.main.async { [self] in
-                binaryWriting=false
-                guard binaryOwner==owner,!closed else{completion("invalid_session");return}
-                if result=="ack"{binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date()}
-                completion(result)
+
+    private func completeBinarySegment(_ item:BinaryQueuedSegment,result:String){
+        binaryActive=max(0,binaryActive-1)
+        binaryBufferedBytes=max(0,binaryBufferedBytes-Int64(item.payload.count))
+        binaryPending.removeValue(forKey:item.offset)
+        let callback=binaryCompletions.removeValue(forKey:item.offset)
+        let finalResult: String
+        if result=="ack",!closed,binaryOwner != nil {
+            binarySegments[item.offset]=item.sha256
+            received+=Int64(item.payload.count)
+            advanceBinaryContiguous()
+            lastActivity=Date()
+            finalResult="ack"
+        } else if result=="ack" {
+            finalResult="invalid_session"
+        } else {
+            finalResult=result
+        }
+        callback?(finalResult)
+        maybeCleanupBinary()
+        pumpBinary()
+    }
+
+    private func pumpBinary(){
+        while binaryActive<binaryMaxActive,!binaryQueue.isEmpty {
+            let item=binaryQueue.removeFirst()
+            binaryActive+=1
+            binaryHashQueue.async { [weak self] in
+                guard let self else{return}
+                let started=ProcessInfo.processInfo.systemUptime
+                let digest=Data(SHA256.hash(data:item.payload))
+                let valid=digest==item.sha256
+                let elapsed=ProcessInfo.processInfo.systemUptime-started
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else{return}
+                    self.binaryChecksumNanos += elapsed*1_000_000_000
+                    self.binaryChecksumBytes += Int64(item.payload.count)
+                    guard !self.closed,self.binaryOwner != nil else{
+                        self.completeBinarySegment(item,result:"invalid_session");return
+                    }
+                    guard valid,let writer=self.binaryWriter else{
+                        self.completeBinarySegment(item,result:valid ? "upload_storage":"invalid_checksum");return
+                    }
+                    self.binaryIO.async { [weak self] in
+                        let writeStarted=ProcessInfo.processInfo.systemUptime
+                        var result="ack"
+                        do{try writer.writeVerified(item.payload,offset:item.offset)}
+                        catch{result="upload_storage"}
+                        let writeElapsed=ProcessInfo.processInfo.systemUptime-writeStarted
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self else{return}
+                            self.binaryDiskWriteNanos += writeElapsed*1_000_000_000
+                            self.binaryDiskWriteBytes += Int64(item.payload.count)
+                            self.completeBinarySegment(item,result:result)
+                        }
+                    }
+                }
             }
         }
     }
+
+    @discardableResult
+    func acceptBinaryAsync(_ owner:UUID,offset:Int64,payload:Data,sha256:Data,completion:@escaping (String)->Void)->Bool {
+        guard binaryOwner==owner,!closed,!payload.isEmpty else{completion("invalid_session");return true}
+        guard offset>=0,offset<size,offset%segmentBytes==0,Int64(payload.count)==min(segmentBytes,size-offset),sha256.count==32 else{
+            completion("invalid_offset");return true
+        }
+        if let old=binarySegments[offset] {
+            completion(old==sha256 ? "ack":"invalid_overlap");return true
+        }
+        if let pending=binaryPending[offset] {
+            if pending != sha256 {completion("invalid_overlap")}
+            return true // identical duplicate is already owned by the first queued frame
+        }
+        guard binaryCanAccept(owner,bytes:payload.count) else{return false}
+        recordPayload(payload.count,connection:owner)
+        let item=BinaryQueuedSegment(offset:offset,payload:payload,sha256:sha256,queuedAt:ProcessInfo.processInfo.systemUptime)
+        binaryPending[offset]=sha256
+        binaryCompletions[offset]=completion
+        binaryQueue.append(item)
+        binaryBufferedBytes+=Int64(payload.count)
+        noteBinaryPipelineActivity()
+        binaryPeakBufferedBytes=max(binaryPeakBufferedBytes,binaryBufferedBytes)
+        lastActivity=Date()
+        pumpBinary()
+        return true
+    }
+
     func beginBinary(_ owner:UUID)throws {
         guard binaryOwner==nil,streamOwner==nil,!closed,!streamWriting,inFlight.isEmpty,received==0 else{throw CocoaError(.fileWriteUnknown)}
+        binaryQueue.removeAll(keepingCapacity:true)
+        binaryPending.removeAll(keepingCapacity:true)
+        binaryCompletions.removeAll(keepingCapacity:true)
+        binarySegments.removeAll(keepingCapacity:true)
+        binaryBufferedBytes=0;binaryActive=0;binaryContiguous=0
+        binaryPeakBufferedBytes=0;binaryChecksumNanos=0;binaryDiskWriteNanos=0
+        binaryChecksumBytes=0;binaryDiskWriteBytes=0;binaryBackpressureNanos=0
+        binaryBackpressureSince=nil;binaryCleanupRequested=false;binaryStarvationSince=nil;binaryStarvationNanos=0
         binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwner=owner
     }
+
     func acceptBinary(_ owner:UUID,offset:Int64,payload:Data,sha256:Data)->String {
         guard binaryOwner==owner,let writer=binaryWriter else{return "invalid_session"}
         guard offset>=0,offset<size,offset%segmentBytes==0,Int64(payload.count)==min(segmentBytes,size-offset) else{return "invalid_offset"}
-        guard sha256.count==32,SHA256.hash(data:payload).elementsEqual(sha256) else{return "invalid_checksum"}
         if let old=binarySegments[offset]{return old==sha256 ? "ack":"invalid_overlap"}
-        do{try writer.write(payload,offset:offset,sha256:sha256)}catch{return "upload_storage"}
+        guard sha256.count==32,Data(SHA256.hash(data:payload)).elementsEqual(sha256) else{return "invalid_checksum"}
+        do{try writer.writeVerified(payload,offset:offset)}catch{return "upload_storage"}
         binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
     }
+
     func endBinary(_ owner:UUID)->Bool {
-        guard binaryOwner==owner,!closed,!binaryWriting,received==size,binaryContiguous==size else{return false}
+        guard binaryOwner==owner,!closed,binaryPipelineIdle,received==size,binaryContiguous==size else{return false}
         binaryWriter?.close();binaryWriter=nil;binarySegments.removeAll();binaryOwner=nil;parallel=false;return true
     }
     var parallel=false
@@ -646,7 +810,29 @@ final class OCPPhoneUpload {
     func transferReport()->[String:Any]{
         let now=ProcessInfo.processInfo.systemUptime
         let rate=receiveRate(now)
-        return ["receivedBytes":payloadReceived,"writtenBytes":received,"receiveMBps":rate,"averageReceiveMBps":Double(payloadReceived)/max(0.001,now-(firstPayloadTime ?? now))/1_000_000,"peakReceiveMBps":peakReceiveRate,"tcpConnections":payloadConnections.count]
+        let checksumSeconds=max(0.000001,binaryChecksumNanos/1_000_000_000)
+        let diskSeconds=max(0.000001,binaryDiskWriteNanos/1_000_000_000)
+        return [
+            "transport":"binary-websocket",
+            "receivedBytes":payloadReceived,
+            "writtenBytes":received,
+            "receiveMBps":rate,
+            "averageReceiveMBps":Double(payloadReceived)/max(0.001,now-(firstPayloadTime ?? now))/1_000_000,
+            "peakReceiveMBps":peakReceiveRate,
+            "tcpConnections":payloadConnections.count,
+            "receiverQueueDepth":binaryQueueDepth,
+            "bufferedBytes":binaryBufferedBytes,
+            "peakBufferedBytes":binaryPeakBufferedBytes,
+            "bufferLimitBytes":binaryBufferLimit,
+            "checksumBytes":binaryChecksumBytes,
+            "checksumMBps":Double(binaryChecksumBytes)/checksumSeconds/1_000_000,
+            "checksumProcessingMs":binaryChecksumNanos/1_000_000,
+            "diskWriteBytes":binaryDiskWriteBytes,
+            "diskWriteMBps":Double(binaryDiskWriteBytes)/diskSeconds/1_000_000,
+            "diskWriteLatencyMs":binaryDiskWriteNanos/1_000_000,
+            "backpressureMs":binaryBackpressureNanos/1_000_000,
+            "pipelineStarvationMs":binaryStarvationNanos/1_000_000
+        ]
     }
     private let segmentBytes:Int64=4*1024*1024
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
@@ -1258,14 +1444,17 @@ private final class OCPPhoneSession:ObservableObject {
         for byte in header.prefix(8){offset=(offset<<8)|UInt64(byte)}
         var length:UInt32=0
         for byte in header[8..<12]{length=(length<<8)|UInt32(byte)}
-        guard length>0,length<=4*1024*1024,frame.count-headerSize==Int(length),
+        // The negotiated sender currently uses 4 MiB segments; the parser accepts
+        // the larger protocol ceiling so a future negotiated profile can grow
+        // without changing the WebSocket framing code.
+        guard length>0,length<=32*1024*1024,frame.count-headerSize==Int(length),
               offset<=UInt64(Int64.max) else{return nil}
         let (end,overflow)=Int64(offset).addingReportingOverflow(Int64(length))
         guard !overflow,end<=fileSize else{return nil}
-        let payload=frame.dropFirst(headerSize)
         let checksum=Data(header[12..<44])
-        guard SHA256.hash(data:payload).elementsEqual(checksum) else{return nil}
-        return (Int64(offset),payload,checksum)
+        // Do not hash on the network callback. The bounded receiver pipeline hashes
+        // exactly once on its worker queue immediately before the positional write.
+        return (Int64(offset),Data(frame.dropFirst(headerSize)),checksum)
     }
 
     private func benchmarkSocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ remainder:Data){
@@ -1321,18 +1510,25 @@ private final class OCPPhoneSession:ObservableObject {
               let pending=upload,UUID(uuidString:String(path.dropFirst("/upload-ws/".count)))==pending.id else{problem(c,id,403,"invalid_session");return}
         do{try pending.beginBinary(id)}catch{problem(c,id,409,"upload_busy");return}
         let accept=Data(Insecure.SHA1.hash(data:Data((k+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        var buffered=remainder
+        var receiving=false
+        var finishRequested=false
+        var finishTimer:DispatchWorkItem?
+        var lastAck:Int64=0
+        var ackTimer:DispatchWorkItem?
+
         func send(_ message:String,_ next:@escaping ()->Void){
             let payload=Data(message.utf8)
+            guard payload.count<126 else{self.close(id);return}
             var frame=Data([0x81,UInt8(payload.count)]);frame.append(payload)
             c.send(content:frame,completion:.contentProcessed{error in
                 if error != nil{self.close(id)}else{next()}
             })
         }
-        var lastAck:Int64=0
-        var ackTimer:DispatchWorkItem?
         func flushAck(){
             ackTimer?.cancel();ackTimer=nil
             guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{return}
+            guard pending.binaryContiguous>lastAck || pending.binaryContiguous==pending.size else{return}
             lastAck=pending.binaryContiguous
             send("cack:"+pending.id.uuidString.lowercased()+":"+String(lastAck)){}
         }
@@ -1343,55 +1539,90 @@ private final class OCPPhoneSession:ObservableObject {
                 ackTimer=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.01,execute:task)
             }
         }
-        func consume(_ data:Data){
-            guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
-            var b=data
-            if b.count>=2 {
-                let first=b[b.startIndex],second=b[b.startIndex+1]
-                guard first==0x82 || first==0x88,second&0x80 != 0 else{self.close(id);return}
-                var n=Int(second&127),h=2
-                if n==126,b.count>=4 {n=Int(b[b.startIndex+2])*256+Int(b[b.startIndex+3]);h=4}
-                else if n==127,b.count>=10 {
-                    guard b.dropFirst(2).prefix(4).allSatisfy({$0==0}) else{self.close(id);return}
-                    n=0;for v in b.dropFirst(6).prefix(4){n=n*256+Int(v)};h=10
-                }
-                let ready=(second&127<126)||(second&127==126 && h==4)||(second&127==127 && h==10)
-                guard n<=4*1024*1024+44 else{self.close(id);return}
-                if ready,b.count>=h+4+n {
-                    if first==0x88 {self.close(id);return}
-                    let mask=Array(b.dropFirst(h).prefix(4))
-                    var payload=Data(b.dropFirst(h+4).prefix(n))
-                    payload.withUnsafeMutableBytes{(raw:UnsafeMutableRawBufferPointer) in
-                        for i in 0..<raw.count{raw[i] ^= mask[i%4]}
-                    }
-                    b.removeFirst(h+4+n)
-                    if n==0 {
-                        guard pending.binaryContiguous==pending.size else{send("error:incomplete_file"){self.close(id)};return}
-                        flushAck()
-                        guard pending.endBinary(id) else{send("error:incomplete_file"){self.close(id)};return}
-                        send("complete:"+pending.id.uuidString.lowercased()+":"+String(pending.size)){self.close(id)};return
-                    }
-                    guard let segment=Self.parseBinaryFileSegment(payload,fileSize:pending.size) else{
-                        pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
-                        send("error:invalid_segment_or_checksum"){self.close(id)};return
-                    }
-                    pending.acceptBinaryAsync(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256){result in
-                        guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
-                        if result=="ack"{scheduleAck();consume(b)}
-                        else{pending.cancelBinary(id);if self.upload === pending{self.upload=nil};send("error:"+result){self.close(id)}}
-                    }
-                    return
-                }
+        func finishTimeout(){
+            finishTimer?.cancel();finishTimer=nil
+            let task=DispatchWorkItem{
+                guard finishRequested,self.connections[id] != nil else{return}
+                send("error:incomplete_file"){self.close(id)}
             }
-            guard b.count<=4*1024*1024+58 else{self.close(id);return}
+            finishTimer=task;DispatchQueue.main.asyncAfter(deadline:.now()+60,execute:task)
+        }
+        func finalizeIfReady(){
+            guard finishRequested else{return}
+            guard pending.binaryPipelineIdle else{return}
+            finishTimer?.cancel();finishTimer=nil
+            guard pending.binaryContiguous==pending.size,pending.received==pending.size else{
+                send("error:incomplete_file"){self.close(id)};return
+            }
+            flushAck()
+            guard pending.endBinary(id) else{send("error:incomplete_file"){self.close(id)};return}
+            send("complete:"+pending.id.uuidString.lowercased()+":"+String(pending.size)){self.close(id)}
+        }
+        func readMore(){
+            guard !receiving,!finishRequested,self.active,self.isUnexpired,self.upload === pending,
+                  pending.binaryOwner==id,self.connections[id] != nil else{return}
+            receiving=true
             c.receive(minimumIncompleteLength:1,maximumLength:262144){chunk,_,done,error in
+                receiving=false
                 guard !done,error==nil,let chunk else{self.close(id);return}
-                b.append(chunk);self.lastActivity[id]=Date();consume(b)
+                buffered.append(chunk);self.lastActivity[id]=Date();pump()
+            }
+        }
+        func pump(){
+            guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{
+                self.close(id);return
+            }
+            finalizeIfReady()
+            if finishRequested{return}
+            while true {
+                guard buffered.count>=2 else{readMore();return}
+                let first=buffered[buffered.startIndex]
+                let second=buffered[buffered.startIndex+1]
+                guard first==0x82 || first==0x88,second&0x80 != 0 else{self.close(id);return}
+                var n=Int(second&127),headerBytes=2
+                if n==126 {
+                    guard buffered.count>=4 else{readMore();return}
+                    n=Int(buffered[buffered.startIndex+2])*256+Int(buffered[buffered.startIndex+3]);headerBytes=4
+                } else if n==127 {
+                    guard buffered.count>=10 else{readMore();return}
+                    guard buffered.dropFirst(2).prefix(4).allSatisfy({$0==0}) else{self.close(id);return}
+                    n=0;for value in buffered.dropFirst(6).prefix(4){n=n*256+Int(value)};headerBytes=10
+                }
+                guard n<=32*1024*1024+44 else{self.close(id);return}
+                guard buffered.count>=headerBytes+4+n else{readMore();return}
+                if first==0x88 {self.close(id);return}
+                if n==0 {
+                    guard first==0x82 else{self.close(id);return}
+                    buffered.removeFirst(headerBytes+4)
+                    finishRequested=true;finishTimeout();finalizeIfReady();return
+                }
+                guard n>=44,pending.binaryCanAccept(id,bytes:n-44) else{return}
+                let mask=Array(buffered.dropFirst(headerBytes).prefix(4))
+                var framePayload=Data(buffered.dropFirst(headerBytes+4).prefix(n))
+                framePayload.withUnsafeMutableBytes{(raw:UnsafeMutableRawBufferPointer) in
+                    for index in 0..<raw.count{raw[index] ^= mask[index%4]}
+                }
+                buffered.removeFirst(headerBytes+4+n)
+                guard let segment=Self.parseBinaryFileSegment(framePayload,fileSize:pending.size) else{
+                    pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
+                    send("error:invalid_segment"){self.close(id)};return
+                }
+                let accepted=pending.acceptBinaryAsync(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256){result in
+                    guard self.active,self.isUnexpired,self.upload === pending,self.connections[id] != nil else{self.close(id);return}
+                    if result=="ack"{scheduleAck();pump()}
+                    else{
+                        pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
+                        send("error:"+result){self.close(id)}
+                    }
+                }
+                if !accepted {return}
+                // Do not wait for the hash or disk write. Continue parsing frames while
+                // the bounded receiver pipeline has capacity.
             }
         }
         let response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: ocp-file-v3\r\n\r\n"
         c.send(content:Data(response.utf8),completion:.contentProcessed{error in
-            if error==nil{consume(remainder)}else{self.close(id)}
+            if error==nil{pump()}else{self.close(id)}
         })
     }
     private func parseHTTP(_ c:NWConnection,_ id:UUID,_ all:Data,ended:Bool=false){
