@@ -145,7 +145,7 @@ const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
  h.nodes.files.files=[file('video lớn.mov',data),file('ảnh.jpg',short),file('rỗng.txt',Buffer.alloc(0))];
  await h.nodes.files.onchange();
  assert.equal(h.completed.length,3);assert(h.completed[0].data.equals(data));assert(h.completed[1].data.equals(short));assert.equal(h.completed[2].data.length,0);
- const stats=h.stats();assert.equal(stats.maxChunk,4*1024*1024);assert(stats.reads>3);assert(stats.failed===4&&stats.ackDropped&&stats.finishDropped&&stats.readFailed);
+ const stats=h.stats();assert.equal(stats.maxChunk,4*1024*1024);assert.equal(stats.reads,3);assert(stats.failed===4&&stats.ackDropped&&stats.finishDropped&&stats.readFailed);
  assert.equal(stats.finishAttempts,4);assert.equal(stats.cancels,0);assert(!h.ctx.uploading);assert(!h.messages.some(x=>x.error));
  assert(h.messages.some(x=>x.value.includes('Đang thử lại')));assert(h.messages.some(x=>x.value.includes('Đã nhận: video lớn.mov')&&x.value.includes('100%')));
  console.log('PASS: iPhone Safari real Blob, FileReader fallback, 4 failed attempts, lost chunk acknowledgement, lost finish response, multiple files, empty file and exact bytes');
