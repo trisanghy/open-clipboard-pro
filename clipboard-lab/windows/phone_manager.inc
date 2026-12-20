@@ -330,6 +330,47 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
  case WM_DESTROY:KillTimer(h,1);stop();dialog=nullptr;candidates.clear();addresses.clear();return 0;
  }return DefWindowProcW(h,m,w,l);}
 static void open(){if(dialog){ShowWindow(dialog,SW_SHOW);SetForegroundWindow(dialog);return;}WNDCLASSW c{};c.lpfnWndProc=proc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPPhoneManager";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&c);dialog=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,L"OCP QR",WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,730,610,window,nullptr,c.hInstance,nullptr);if(dialog)ShowWindow(dialog,SW_SHOW);}
-static bool socketTest(){auto s=start("127.0.0.1",1,{},true);if(!s)return false;auto request=[&](std::string method,std::string path,std::string auth,std::string body){std::string out;SOCKET c=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(c==INVALID_SOCKET)return out;DWORD timeout=3000;setsockopt(c,SOL_SOCKET,SO_RCVTIMEO,(char*)&timeout,sizeof(timeout));setsockopt(c,SOL_SOCKET,SO_SNDTIMEO,(char*)&timeout,sizeof(timeout));sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons((u_short)std::stoi(s->host.substr(s->host.find(':')+1)));if(connect(c,(sockaddr*)&a,sizeof(a))==0){std::string req=method+" "+path+" HTTP/1.1\r\nHost: "+s->host+"\r\nAuthorization: "+auth+"\r\nContent-Length: "+to_string(body.size())+"\r\n\r\n"+body;size_t off=0;while(off<req.size()){int n=send(c,req.data()+off,(int)(req.size()-off),0);if(n<=0)break;off+=n;}char buf[4096];while(out.size()<2*maxText){int n=recv(c,buf,sizeof(buf),0);if(n<=0)break;out.append(buf,n);}}closesocket(c);return out;};auto a=request("GET","/items","wrong","");auto b=request("POST","/add","Bearer "+s->token,"test payload");auto c=request("GET","/items","Bearer "+s->token,"");s->stop=true;return a.find("HTTP/1.1 401")==0&&b.find("HTTP/1.1 200")==0&&c.find("test payload")!=std::string::npos;}
+static bool socketTest(){
+ auto s=start("127.0.0.1",1,{},true);if(!s)return false;
+ auto finish=[&](){
+  s->stop=true;
+  SOCKET listener=s->listener;s->listener=INVALID_SOCKET;
+  if(listener!=INVALID_SOCKET){shutdown(listener,SD_BOTH);closesocket(listener);}
+ };
+ auto request=[&](std::string method,std::string path,std::string auth,std::string body){
+  std::string out;SOCKET c=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(c==INVALID_SOCKET)return out;
+  auto closeClient=[&](){shutdown(c,SD_BOTH);closesocket(c);};
+  u_long nonBlocking=1;if(ioctlsocket(c,FIONBIO,&nonBlocking)!=0){closeClient();return out;}
+  sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons((u_short)std::stoi(s->host.substr(s->host.find(':')+1)));
+  ULONGLONG deadline=GetTickCount64()+3000;
+  int rc=connect(c,(sockaddr*)&a,sizeof(a));
+  if(rc!=0){
+   int e=WSAGetLastError();if(e!=WSAEWOULDBLOCK&&e!=WSAEINPROGRESS&&e!=WSAEALREADY){closeClient();return out;}
+   while(GetTickCount64()<deadline){
+    fd_set writable;FD_ZERO(&writable);FD_SET(c,&writable);timeval wait{0,100000};
+    int ready=select(0,nullptr,&writable,nullptr,&wait);if(ready<0){closeClient();return out;}if(!ready)continue;
+    int error=0;int size=sizeof(error);getsockopt(c,SOL_SOCKET,SO_ERROR,(char*)&error,&size);
+    if(error!=0){closeClient();return out;}break;
+   }
+   if(GetTickCount64()>=deadline){closeClient();return out;}
+  }
+  std::string req=method+" "+path+" HTTP/1.1\r\nHost: "+s->host+"\r\nAuthorization: "+auth+"\r\nContent-Length: "+to_string(body.size())+"\r\nConnection: close\r\n\r\n"+body;
+  size_t off=0;
+  while(off<req.size()&&GetTickCount64()<deadline){
+   int n=send(c,req.data()+off,(int)min(size_t(32768),req.size()-off),0);
+   if(n>0){off+=n;continue;}
+   int e=WSAGetLastError();if(e!=WSAEWOULDBLOCK&&e!=WSAEINPROGRESS){closeClient();return out;}
+   fd_set writable;FD_ZERO(&writable);FD_SET(c,&writable);timeval wait{0,100000};if(select(0,nullptr,&writable,nullptr,&wait)<0)break;
+  }
+  while(off==req.size()&&GetTickCount64()<deadline){
+   fd_set readable;FD_ZERO(&readable);FD_SET(c,&readable);timeval wait{0,100000};
+   int ready=select(0,&readable,nullptr,nullptr,&wait);if(ready<0)break;if(!ready)continue;
+   char buf[4096];int n=recv(c,buf,sizeof(buf),0);if(n<=0)break;out.append(buf,n);
+  }
+  closeClient();return out;
+ };
+ auto a=request("GET","/items","wrong","");auto b=request("POST","/add","Bearer "+s->token,"test payload");auto c=request("GET","/items","Bearer "+s->token,"");
+ bool ok=a.find("HTTP/1.1 401")==0&&b.find("HTTP/1.1 200")==0&&c.find("test payload")!=std::string::npos;finish();return ok;
+}
 static bool selfTest(){Session s;s.host="192.168.1.1:1234";s.token=std::string(64,'a');s.expires=GetTickCount64()+30000;Request r;r.method="GET";r.path="/items";r.host=s.host;r.auth="Bearer "+s.token;std::string result;if(route(s,r,result)!=200||result!="[]")return false;r.auth="bad";if(route(s,r,result)!=401)return false;r.auth="Bearer "+s.token;r.method="POST";r.path="/add";r.body="hello";if(route(s,r,result)!=200||pending(s)!=1)return false;r.path="/edit/0";r.body="updated";if(route(s,r,result)!=200||s.items[0].value!="updated")return false;r.path="/delete/0";r.body="";if(route(s,r,result)!=200||pending(s)!=0)return false;size_t length=0;Request parsed;if(parseHead("POST /add HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\nContent-Length: 2",parsed,length))return false;if(parseHead("POST /add HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked",parsed,length))return false;ocpqr::Matrix qr{};return ocpqr::encode("https://example.test/#"+s.token,qr)&&!ocpqr::encode(std::string(107,'x'),qr)&&socketTest();}
 }
