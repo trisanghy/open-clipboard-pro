@@ -564,6 +564,10 @@ final class OCPPhoneUpload {
     let id=UUID()
     let name:String
     let size:Int64
+    // The authenticated browser/device that created this upload.  The bearer
+    // token authenticates the QR session; this second identity prevents a
+    // different paired device from reclaiming or replacing a stale upload.
+    let ownerDeviceID:String?
     let folder:URL
     let file:URL
     private let handle:FileHandle
@@ -691,8 +695,13 @@ final class OCPPhoneUpload {
         try? FileManager.default.removeItem(at:folder)
     }
 
-    @discardableResult func cancelBinary(_ owner:UUID)->Bool {
-        guard ownsBinary(owner) else{return false}
+    @discardableResult func cancelBinary(_ owner:UUID?=nil)->Bool {
+        // A cancellation request may arrive over the HTTP control connection
+        // rather than one of the Binary WebSocket connections.  The route has
+        // already authenticated the bearer token and upload ID, so cancellation
+        // must not be rejected merely because that connection is not a binary
+        // owner.  A supplied owner is still checked for socket callbacks.
+        if let owner, !ownsBinary(owner) {return false}
         closed=true
         binaryOwnerIDs.removeAll();binaryOwner=nil
         binarySuspended=false
@@ -713,6 +722,30 @@ final class OCPPhoneUpload {
         for callback in callbacks {callback("invalid_session")}
         maybeCleanupBinary()
         return true
+    }
+
+    // Replacing a stale session is safe only after every asynchronous writer
+    // has drained.  This prevents an old HTTP/WS callback from racing a new
+    // upload and makes the old temporary file unavailable before ownership is
+    // transferred.
+    var safeForReplacement:Bool {
+        !closed && streamOwner==nil && !streamWriting && inFlight.isEmpty &&
+        binaryOwnerIDs.isEmpty && binaryPipelineIdle
+    }
+    func belongsToDevice(_ device:String?)->Bool {
+        guard let ownerDeviceID,let device else{return false}
+        return ownerDeviceID==device
+    }
+    func abandonForReplacement(){
+        closed=true
+        binaryOwnerIDs.removeAll();binaryOwner=nil;binarySuspended=false
+        binaryWriter?.close();binaryWriter=nil
+        binaryQueue.removeAll(keepingCapacity:true);binaryPending.removeAll(keepingCapacity:true)
+        binaryCompletions.removeAll(keepingCapacity:true);binarySegments.removeAll(keepingCapacity:true)
+        inFlight.removeAll();segmentPendingHashes.removeAll();segmentCompletions.removeAll()
+        resetOrderedWholeHash()
+        try? handle.close()
+        try? FileManager.default.removeItem(at:folder)
     }
 
     private func completeBinarySegment(_ item:BinaryQueuedSegment,result:String){
@@ -879,6 +912,8 @@ final class OCPPhoneUpload {
     var saveToDownloads=false
     private var segments:[Int64:SHA256.Digest]=[:]
     private var inFlight=Set<Int64>()
+    private var segmentPendingHashes:[Int64:String]=[:]
+    private var segmentCompletions:[Int64:[(Int)->Void]]=[:]
     private var payloadReceived:Int64=0
     private var payloadConnections=Set<UUID>()
     private var speedSamples:[(TimeInterval,Int64)]=[]
@@ -935,21 +970,35 @@ final class OCPPhoneUpload {
     let segmentBytes:Int64
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
         guard parallel,!closed,!wholeVerificationInProgress,verifiedWholeHash==nil,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
-        guard !inFlight.contains(offset),inFlight.count<8 else{completion(409);return}
+        let normalizedHash=hash.lowercased()
+        if inFlight.contains(offset) {
+            guard segmentPendingHashes[offset]==normalizedHash else{completion(409);return}
+            guard (segmentCompletions[offset]?.count ?? 0)<32 else{completion(409);return}
+            segmentCompletions[offset,default:[]].append(completion)
+            return
+        }
+        guard inFlight.count<8 else{completion(409);return}
         inFlight.insert(offset);lastActivity=Date()
+        segmentPendingHashes[offset]=normalizedHash
+        segmentCompletions[offset]=[completion]
+        func complete(_ status:Int){
+            inFlight.remove(offset);segmentPendingHashes.removeValue(forKey:offset)
+            let callbacks=segmentCompletions.removeValue(forKey:offset) ?? []
+            for callback in callbacks {callback(status)}
+        }
         Self.segmentHashQueue.async { [self] in
             let digest=SHA256.hash(data:data)
-            let valid=digest.map{String(format:"%02x",$0)}.joined()==hash
+            let valid=digest.map{String(format:"%02x",$0)}.joined()==normalizedHash
             DispatchQueue.main.async { [self] in
-                guard valid else{inFlight.remove(offset);completion(422);return}
-                if let previous=segments[offset]{inFlight.remove(offset);completion(previous==digest ? 200:409);return}
+                guard !closed else{complete(409);return}
+                guard valid else{complete(422);return}
+                if let previous=segments[offset]{complete(previous==digest ? 200:409);return}
                 streamIO.async { [self] in
                     let ok:Bool
                     do{try handle.seek(toOffset:UInt64(offset));try handle.write(contentsOf:data);ok=true}catch{ok=false}
                     DispatchQueue.main.async { [self] in
-                        inFlight.remove(offset)
-                        if ok{segments[offset]=digest;recordOrderedWholeHash(offset,data);received+=Int64(data.count);lastActivity=Date()}
-                        completion(ok ? 200:507)
+                        if ok && !closed {segments[offset]=digest;recordOrderedWholeHash(offset,data);received+=Int64(data.count);lastActivity=Date()}
+                        complete(ok && !closed ? 200:507)
                     }
                 }
             }
@@ -960,10 +1009,10 @@ final class OCPPhoneUpload {
     private var lastChunkOffset:Int64 = -1
     private var lastChunkHash:SHA256.Digest?
     func acknowledges(_ data:Data,offset:Int64)->Bool{offset==lastChunkOffset && lastChunkHash==SHA256.hash(data:data) && Int64(data.count)==received-offset}
-    init(name:String,size:Int64,segmentBytes:Int64=4*1024*1024,root:URL=FileManager.default.temporaryDirectory)throws{
+    init(name:String,size:Int64,segmentBytes:Int64=4*1024*1024,ownerDeviceID:String?=nil,root:URL=FileManager.default.temporaryDirectory)throws{
         let allowed:[Int64]=[256*1024,512*1024,1024*1024,2*1024*1024,4*1024*1024,8*1024*1024,16*1024*1024,32*1024*1024]
         guard size>=0,allowed.contains(segmentBytes) else{throw CocoaError(.fileWriteUnknown)}
-        self.name=OCPPhoneTransfer.safeName(name);self.size=size;self.segmentBytes=segmentBytes
+        self.name=OCPPhoneTransfer.safeName(name);self.size=size;self.segmentBytes=segmentBytes;self.ownerDeviceID=ownerDeviceID
         let folder=root.appendingPathComponent("ocp-phone-upload-"+UUID().uuidString,isDirectory:true)
         let file=folder.appendingPathComponent("payload")
         self.folder=folder;self.file=file
@@ -1101,9 +1150,14 @@ private final class OCPPhoneSession:ObservableObject {
     private var downloadTickets:[UUID:DownloadTicket]=[:]
     // One-use, short-lived WebSocket capabilities are issued only by the authenticated QR API.
     // A prepared socket never owns an upload until the authenticated /upload/start binds it.
-    private var webSocketTickets:[UUID:Date]=[:]
+    private struct WebSocketTicket {
+        let expires:Date
+        let deviceID:String?
+    }
+    private var webSocketTickets:[UUID:WebSocketTicket]=[:]
     private struct PreparedWebSocket {
         let id:UUID
+        let deviceID:String?
         let activate:(OCPPhoneUpload)throws->Void
     }
     private var preparedWebSockets:[UUID:PreparedWebSocket]=[:]
@@ -1699,15 +1753,23 @@ private final class OCPPhoneSession:ObservableObject {
         let selected=selectedProtocol.map{"Sec-WebSocket-Protocol: \($0)\r\n"} ?? ""
         return Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\(selected)\r\n".utf8)
     }
+    private static func webSocketRequest(_ raw:String)->(path:String,deviceID:String?) {
+        guard let components=URLComponents(string:"http://ocp.invalid"+raw) else{return (raw,nil)}
+        return (components.path.isEmpty ? raw : components.path,
+                components.queryItems?.first(where:{$0.name=="device"}).flatMap{$0.value})
+    }
     private func binarySocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ path:String,_ remainder:Data,httpVersion:String){
         guard active,isUnexpired,!token.isEmpty,
               let key=Self.webSocketKey(headers,httpVersion:httpVersion),
               Self.webSocketOrigin(headers["origin"],sessionAddress:address) else{problem(c,id,403,"invalid_handshake");return}
-        if path.hasPrefix("/upload-ws/connect/"){
-            guard let ticket=UUID(uuidString:String(path.dropFirst("/upload-ws/connect/".count))),
-                  let expires=webSocketTickets.removeValue(forKey:ticket),Date()<expires,
+        let request=Self.webSocketRequest(path),requestPath=request.path
+        let deviceID=Self.validDeviceIdentifier(request.deviceID)
+        if requestPath.hasPrefix("/upload-ws/connect/"){
+            guard let ticket=UUID(uuidString:String(requestPath.dropFirst("/upload-ws/connect/".count))),
+                  let ticketInfo=webSocketTickets.removeValue(forKey:ticket),Date()<ticketInfo.expires,
+                  ticketInfo.deviceID==deviceID,
                   preparedWebSockets.count<8,remainder.isEmpty else{problem(c,id,403,"invalid_session");return}
-            preparedWebSockets[ticket]=PreparedWebSocket(id:id,activate:{[weak self] pending in
+            preparedWebSockets[ticket]=PreparedWebSocket(id:id,deviceID:deviceID,activate:{[weak self] pending in
                 guard let self,self.active,self.isUnexpired,self.connections[id] != nil else{throw CocoaError(.fileWriteUnknown)}
                 try pending.joinBinary(id)
                 self.lastActivity[id]=Date()
@@ -1725,7 +1787,8 @@ private final class OCPPhoneSession:ObservableObject {
         }
         // Compatibility for existing clients and authenticated resumptions.
         guard Self.validWebSocketProtocols(headers["sec-websocket-protocol"],protocolName:"ocp-file-v3",token:token),
-              let pending=upload,UUID(uuidString:String(path.dropFirst("/upload-ws/".count)))==pending.id else{problem(c,id,403,"invalid_session");return}
+              let pending=upload,UUID(uuidString:String(requestPath.dropFirst("/upload-ws/".count)))==pending.id,
+              pending.ownerDeviceID == nil || pending.belongsToDevice(deviceID) else{problem(c,id,403,"invalid_session");return}
         do{try pending.joinBinary(id)}catch{problem(c,id,409,"upload_busy");return}
         serveBinary(c,id,pending,remainder,upgrade:Self.webSocketUpgrade(key,selectedProtocol:"ocp-file-v3"))
     }
@@ -2054,31 +2117,48 @@ private final class OCPPhoneSession:ObservableObject {
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
             }
             if parts.count==2 && parts[1]=="ws-ticket" {
-                webSocketTickets=webSocketTickets.filter{$0.value>Date()}
+                webSocketTickets=webSocketTickets.filter{$0.value.expires>Date()}
                 guard body.isEmpty,webSocketTickets.count+preparedWebSockets.count<8 else{problem(c,id,409,"ws_busy");return}
                 let ticket=UUID()
-                webSocketTickets[ticket]=Date().addingTimeInterval(70)
+                webSocketTickets[ticket]=WebSocketTicket(expires:Date().addingTimeInterval(70),deviceID:Self.validDeviceIdentifier(headers["x-ocp-device-id"]))
                 reply(c,id,200,"text/plain",Data(ticket.uuidString.utf8));return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
                       let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{problem(c,id,400,"invalid_file");return}
+                let requestDeviceID=Self.validDeviceIdentifier(headers["x-ocp-device-id"])
+                if let pending=upload,headers["x-ocp-restart"]=="1" {
+                    // Restart is a destructive operation.  The flag by itself
+                    // is never sufficient: it must name this exact upload and
+                    // come from the device that created it.
+                    guard UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id,
+                          pending.belongsToDevice(requestDeviceID) else{problem(c,id,409,"restart_mismatch");return}
+                    guard pending.safeForReplacement else{problem(c,id,409,"upload_busy");return}
+                    pending.abandonForReplacement();upload=nil
+                }
                 if upload?.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
                 var prepared:PreparedWebSocket?
                 if let socket=headers["x-ocp-websocket"]{
                     guard headers["x-ocp-parallel"]==nil,let ticket=UUID(uuidString:socket),
-                          let entry=preparedWebSockets[ticket],connections[entry.id] != nil else{problem(c,id,409,"ws_not_ready");return}
+                          let entry=preparedWebSockets[ticket],connections[entry.id] != nil,
+                          entry.deviceID==requestDeviceID else{problem(c,id,409,"ws_not_ready");return}
                     prepared=entry
                 }
-                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}
+                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300,
+                   pending.belongsToDevice(requestDeviceID),pending.safeForReplacement {
+                    // A browser that lost its connection may start again
+                    // without a second QR scan, but only its own idle session
+                    // may be reclaimed.  Other devices still receive 409.
+                    pending.abandonForReplacement();upload=nil
+                }
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
                     let requestedSegment=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 4*1024*1024
                     guard requestedSegment<=OCPPhoneUpload.binaryReceiverBufferLimit else{problem(c,id,400,"invalid_segment");return}
                     let requestedDestination=Self.validUploadDestination(headers["x-ocp-destination"]) ?? destinationPreference(headers["x-ocp-device-id"]) ?? "clipboard"
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(headers["x-ocp-device-id"],requestedDestination) }
-                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment);pending.parallel=headers["x-ocp-parallel"]=="2";pending.requireWholeFileVerification=headers["x-ocp-verify-whole"]=="1";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";upload=pending
+                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment,ownerDeviceID:requestDeviceID);pending.parallel=headers["x-ocp-parallel"]=="2";pending.requireWholeFileVerification=headers["x-ocp-verify-whole"]=="1";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";upload=pending
                     if let prepared,let socket=headers["x-ocp-websocket"],let ticket=UUID(uuidString:socket){
                         preparedWebSockets.removeValue(forKey:ticket)
                         do{try prepared.activate(pending)}catch{upload=nil;close(prepared.id);problem(c,id,409,"ws_not_ready");return}
@@ -2093,14 +2173,18 @@ private final class OCPPhoneSession:ObservableObject {
             guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             if let owner=pending.binaryOwner {
                 if parts[2]=="cancel"{
+                    guard pending.ownerDeviceID == nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"])) else{problem(c,id,409,"session_conflict");return}
                     let owners=pending.binaryOwnersSnapshot
-                    _=pending.cancelBinary(owner);upload=nil
+                    _=pending.cancelBinary();upload=nil
                     for socketOwner in owners {close(socketOwner)}
                     reply(c,id,200,"text/plain",Data());return
                 }
                 problem(c,id,409,"upload_busy");return
             }
-            if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
+            if parts[2]=="cancel" {
+                guard pending.ownerDeviceID == nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"])) else{problem(c,id,409,"session_conflict");return}
+                pending.abandonForReplacement();upload=nil;reply(c,id,200,"text/plain",Data());return
+            }
             guard !pending.binaryNeedsVerification else{problem(c,id,409,"upload_busy");return}
             if let owner=pending.streamOwner,owner != id {problem(c,id,409,"upload_busy");return}
             if parts[2]=="finish" {
@@ -2342,7 +2426,7 @@ async function beginBinaryPreconnect(){
   try{
    const ticket=String(await (await request("/upload/ws-ticket",{method:"POST",timeoutMs:5000})).text()).trim();
    if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid WebSocket ticket");
-   const url=new URL("/upload-ws/connect/"+ticket,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
+   const url=new URL("/upload-ws/connect/"+ticket,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";if(typeof deviceID==="string")url.searchParams.set("device",deviceID);
    const ws=new WebSocket(url);let opened=false,failed=null,wake=null;
    const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
    ws.onopen=()=>{opened=true;notify()};ws.onerror=()=>{failed=Error("Binary WebSocket preconnect failed");notify()};ws.onclose=()=>{if(!opened)failed=Error("Binary WebSocket preconnect closed");else if(binaryPreconnect?.ws===ws){binaryPreconnect=null;setTimeout(()=>beginBinaryPreconnect(),binaryPreconnectBackoff||1000)}notify()};
@@ -2707,7 +2791,7 @@ function chooseBinarySocketCount(fileSize){
  return 2;
 }
 async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resumeOffset=0,preparedSocket=null,wholeHashPromise=null){
- const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
+ const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";if(typeof deviceID==="string")url.searchParams.set("device",deviceID);
  const requested=Number(queryParam("wswindow")||0),socketCount=chooseBinarySocketCount(file.size);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
  const limit=Math.max(chunkBytes,Math.min(adaptiveLimit,[8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit));
@@ -2827,6 +2911,9 @@ function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,we
 }
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
+ // Diagnostics and transport downgrade state belong to one file transfer.
+ // Never carry a previous failure/fallback into the next upload.
+ transportHealth.binaryFailure="";transportHealth.parallelFailure="";
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
  try{const files=await prepare();checkUploadCancelled();for(const f of files){
   checkUploadCancelled();
@@ -2983,7 +3070,7 @@ async function uploadFiles(prepare){
      }
     }catch(e){stopped=true;failure=failure||e}finally{clearInterval(timer);await Promise.allSettled(Array.from(running));ring.fill(undefined)}
     if(failure)throw failure;
-   }catch(error){checkUploadCancelled();if(!recoverableTransportError(error))throw error;try{await request(path+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];upload=await (await request("/upload/start",options)).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");path="/upload/"+upload;parallel=false;transportHealth.parallelFailure="HTTP Parallel fallback: "+String(error.message||error);fallbackReason=[fallbackReason,transportHealth.parallelFailure].filter(Boolean).join(" → ");activeTransport="legacy-compatibility";fallbackLevel=3;transferMode="Legacy Compatibility";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
+   }catch(error){checkUploadCancelled();if(!recoverableTransportError(error))throw error;try{await request(path+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];parallel=false;upload=await startTransport();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");path="/upload/"+upload;transportHealth.parallelFailure="HTTP Parallel fallback: "+String(error.message||error);fallbackReason=[fallbackReason,transportHealth.parallelFailure].filter(Boolean).join(" → ");activeTransport="legacy-compatibility";fallbackLevel=3;transferMode="Legacy Compatibility";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
    }finally{workers.forEach(w=>w.terminate());if(parallel){const report=diagnostics({...receiverMetrics,...liveTransfer,...metrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:internet?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,elapsedMs:Date.now()-started});completedTransferMetrics=report;console.info("OCP transfer metrics",report);showTransferMetrics(report)}}
   }
   if(!parallel&&!transportHealth.parallelFailure&&!transportHealth.binaryFailure&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0){
@@ -3007,7 +3094,7 @@ async function uploadFiles(prepare){
     catch(finishError){checkUploadCancelled();if(finishError.http!==404&&finishError.code!=="incomplete_file")throw finishError}
     // Cancel the partial stream before starting a fresh bounded transfer.
     try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
-    upload=await (await request("/upload/start",options)).text();
+    upload=await startTransport();
     if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
     path="/upload/"+upload;
     transferMode="Legacy Compatibility";activeTransport="legacy-compatibility";started=Date.now();resetRate();progress(0);
