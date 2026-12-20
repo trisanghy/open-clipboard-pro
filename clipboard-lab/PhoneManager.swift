@@ -2222,6 +2222,8 @@ function showTransferMetrics(report){
  summary.hidden=false;details.hidden=false;
  summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
  if(Number.isFinite(report.receiveMBps))summary.textContent+=" · Mac: "+report.receiveMBps.toFixed(1)+" MB/s now / "+report.averageReceiveMBps.toFixed(1)+" avg / "+report.peakReceiveMBps.toFixed(1)+" peak";
+ if(Number.isFinite(report.receiverQueueDepth))summary.textContent+=" · RX queue: "+report.receiverQueueDepth+" · buffer: "+Math.round((report.bufferedBytes||0)/1048576)+" MiB";
+ if(Number.isFinite(report.checksumMBps))summary.textContent+=" · SHA: "+report.checksumMBps.toFixed(1)+" MB/s · disk: "+(report.diskWriteMBps||0).toFixed(1)+" MB/s";
  if(Array.isArray(report.results))summary.textContent+=" · "+report.results.map(r=>(r.transport||"HTTP")+" "+r.lanes+": "+r.mbps.toFixed(1)+" MB/s").join(" / ");
  $("metricslabel").textContent=tr("Chẩn đoán nâng cao","Advanced diagnostics");
  $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
