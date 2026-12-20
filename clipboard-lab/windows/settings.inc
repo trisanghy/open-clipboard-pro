@@ -149,7 +149,7 @@ static void folderSyncTick(bool force=false){
  if(force){syncFolderNow(true);return;}ULONGLONG now=GetTickCount64();if(!folderSyncPath.empty()&&now-folderSyncLast>=15000){folderSyncLast=now;syncFolderNow(false);}
 }
 static void chooseFolderSync(HWND h){
- BROWSEINFOW info{};info.hwndOwner=h;info.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;info.lpszTitle=local(L"Chọn thư mục đồng bộ tin cậy",L"Choose a trusted sync folder");PIDLIST_ABSOLUTE pidl=SHBrowseForFolderW(&info);if(!pidl)return;wchar_t selected[MAX_PATH]{};bool ok=SHGetPathFromIDListW(pidl,selected)!=FALSE;CoTaskMemFree(pidl);if(!ok)return;folderSyncPath=selected;writeFolderSyncPrefs();folderSyncNow(true);
+ BROWSEINFOW info{};info.hwndOwner=h;info.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;info.lpszTitle=local(L"Chọn thư mục đồng bộ tin cậy",L"Choose a trusted sync folder");PIDLIST_ABSOLUTE pidl=SHBrowseForFolderW(&info);if(!pidl)return;wchar_t selected[MAX_PATH]{};bool ok=SHGetPathFromIDListW(pidl,selected)!=FALSE;CoTaskMemFree(pidl);if(!ok)return;folderSyncPath=selected;writeFolderSyncPrefs();syncFolderNow(true);
 }
 
 static void buildSettings(HWND h){
@@ -283,7 +283,7 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
   else if(id==S_PHONE_INFO){openPhoneManager();return 0;}
   else if(id==S_SYNC_ALL){folderSyncAll=!folderSyncAll;writeFolderSyncPrefs();buildSettings(h);return 0;}
   else if(id==S_SYNC_CHOOSE){chooseFolderSync(h);buildSettings(h);return 0;}
-  else if(id==S_SYNC_NOW){folderSyncNow(true);settingsNotice=folderSyncNotice;buildSettings(h);return 0;}
+  else if(id==S_SYNC_NOW){syncFolderNow(true);settingsNotice=folderSyncNotice;buildSettings(h);return 0;}
   else if(id==S_SYNC_DISABLE){folderSyncPath.clear();writeFolderSyncPrefs();settingsNotice=local(L"Đã tắt đồng bộ",L"Folder sync disabled");buildSettings(h);return 0;}
   else if(id==S_BACKUP_EXPORT||id==S_BACKUP_IMPORT){backupDialog(id==S_BACKUP_EXPORT);return 0;}
   else if(id==S_DATA_DIR){auto dir=path.substr(0,path.find_last_of(L"\\"));ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
