@@ -1430,7 +1430,7 @@ html{touch-action:manipulation}input,textarea,select{font-size:16px}.toast{posit
 .compact-session,.compact-upload{display:flex;flex-wrap:nowrap;gap:5px;align-items:center}.compact-session #minutes{width:42px!important;min-width:0;flex:0 1 42px;padding:8px 5px}.compact-session button,.compact-upload button{min-width:0;flex:1 1 auto;white-space:nowrap;font-size:clamp(10px,3vw,14px);padding:9px 4px}.compact-upload #cancelupload:not([hidden]){flex:0 1 auto}.destination{display:flex;align-items:center;gap:8px;margin-top:10px}.destination select{min-width:0;flex:1;background:var(--soft);color:var(--ink);border:0;border-radius:8px;padding:8px}</style></head><body><main>
 <header><div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="3"/><rect x="8" y="3" width="8" height="4" rx="2" fill="currentColor" stroke="none"/><path d="m9 13 2 2 4-4"/></svg></div><div><h1>Open Clipboard Pro</h1><small id="subtitle">Clipboard trên điện thoại</small></div><div class="session" id="timer">05:00</div></header>
 <section class="panel"><div class="row between"><h2 id="sessiontitle">Thời gian chia sẻ</h2></div><div class="row compact-session" style="margin-top:10px"><input id="minutes" inputmode="numeric" pattern="[0-9]*" value="5" aria-label="Số phút / Minutes" style="width:90px"><button id="duration">Áp dụng</button><button id="unlimited">Không giới hạn</button><button class="danger" id="stop">Dừng phiên</button></div></section>
-<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option></select></label><label><input type="checkbox" id="webkitparallel"> Thử nghiệm truyền song song WebKit (LAB)</label><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
+<section class="panel" id="dropzone"><div class="row between"><h2 id="addtitle">Thêm vào Mac</h2><small id="limit">Không giới hạn dung lượng tệp</small></div><textarea id="new" placeholder="Nhập hoặc dán văn bản"></textarea><div class="row compact-upload"><button class="primary" id="add">＋ Thêm văn bản</button><button id="upload">↑ Tải tệp lên</button><button id="folderupload">Chọn thư mục</button><button id="cancelupload" class="danger" hidden>Hủy tải</button><input class="filepick" id="files" type="file" multiple><input class="filepick" id="folders" type="file" webkitdirectory multiple></div><label class="destination">Lưu tệp vào <select id="uploaddestination"><option value="clipboard">Clipboard</option><option value="downloads">Downloads trên Mac</option></select></label><label><input type="checkbox" id="webkitparallel"> Thử nghiệm truyền song song WebKit (LAB)</label><div class="hint">Video iOS: nếu thư viện ảnh chuẩn bị lâu, hãy chọn video gốc đã lưu trong ứng dụng Tệp (Files). OCP không chuyển mã video.</div><pre id="transfermetrics" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre><div id="drophint" class="hint drop-hint">Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP</div></section>
 <div class="row between" id="listhead"><h2 id="shared">Đã chia sẻ</h2><button id="refresh">↻ Làm mới</button></div><input type="search" id="search" placeholder="Tìm nội dung…"><div id="status" class="status" role="status" aria-live="polite"></div><section id="items"></section>
 </main><script>
 "use strict";
@@ -1648,11 +1648,14 @@ async function uploadFiles(prepare){
   if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
-  let parallel=false;
+  let parallel=false, fallbackReason="";
+  const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof document!=="undefined"&&document.getElementById("webkitparallel")?.checked===true&&typeof Worker==="function"&&typeof Blob.prototype.arrayBuffer==="function";
   if((!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
-   try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.maxConnections===8}catch{}
+   try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.maxConnections===8;if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
+  if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Experimental mode disabled or browser capability unavailable";
+  msg(tr("Đang kết nối: ","Connecting: ")+f.name);
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
@@ -1660,8 +1663,9 @@ async function uploadFiles(prepare){
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
   let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
-  let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0;
+  let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
   const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
+  if(!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
   progress(0);
   // Capability discovery is optional: older servers retain the existing transfer path.
   // Parallel transfer remains disabled until both endpoints implement segment integrity.
@@ -1688,13 +1692,13 @@ async function uploadFiles(prepare){
      while(!stopped&&cursor<f.size){
       checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
       const readStart=performance.now();let data=await f.slice(offset,end).arrayBuffer();metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null)firstSendMs=Date.now()-availableAt;try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
      }
     };
     metrics.workers=workers.length;transferMode="Parallel "+count;
     const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
     const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
-   }finally{workers.forEach(w=>w.terminate());const report=JSON.stringify({...metrics,lanes:count,chunkBytes:4194304,experimentalWebKit,elapsedMs:Date.now()-started},null,2);console.info("OCP transfer metrics",report);if(typeof document!=="undefined"){const panel=document.getElementById("transfermetrics");if(panel){panel.hidden=false;panel.textContent=report}}}
+   }finally{workers.forEach(w=>w.terminate());const report=JSON.stringify({...metrics,lanes:count,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started},null,2);console.info("OCP transfer metrics",report);if(typeof document!=="undefined"){const panel=document.getElementById("transfermetrics");if(panel){panel.hidden=false;panel.textContent=report}}}
   }
   if(!parallel&&!ios&&!safari&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
@@ -1730,6 +1734,7 @@ async function uploadFiles(prepare){
    for(let attempt=0;attempt<attempts;attempt++){
     checkUploadCancelled();
     try{
+     if(firstSendMs===null)firstSendMs=Date.now()-availableAt;
      next=attempt%2===0||typeof fetch!=="function"?await uploadChunk(path+"/"+offset,buffer,timeout):await uploadFetchChunk(path+"/"+offset,buffer,timeout);
      if(next!==end){const err=Error(tr("Sai vị trí dữ liệu","Unexpected upload offset"));err.retryable=true;throw err}
      break;
@@ -1749,7 +1754,8 @@ async function uploadFiles(prepare){
    offset=next;progress(offset)
   }
   checkUploadCancelled();
-  msg(tr("Đang lưu tệp trên Mac: ","Saving file on Mac: ")+f.name);
+  msg(tr("Đang xác minh và lưu tệp trên Mac: ","Verifying and saving file on Mac: ")+f.name);
+  if(!parallel&&typeof document!=="undefined"){const panel=document.getElementById("transfermetrics");if(panel){panel.hidden=false;panel.textContent=JSON.stringify({protocol:transferMode,fallbackReason,firstSendMs,chunkBytes:chunk,elapsedMs:Date.now()-started},null,2)}}
   // Finish is idempotent on the server, so a dropped response is safe to retry.
   let result;
   for(let attempt=0;attempt<3;attempt++){
