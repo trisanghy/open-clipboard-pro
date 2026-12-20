@@ -122,7 +122,7 @@ assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await rea
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
-assert(script.includes('const data=f.slice(offset,end)'));
+assert(script.includes('experimentalWebKit?await readUploadSlice(f,offset,end,isIOS):f.slice(offset,end)'));
 assert(script.includes('hashQueueDepth') && script.includes('readyQueueDepth'));
 assert(source.includes('guard sameSelection || newerSelection') && source.includes('seenUploadRequests.contains(requestKey)'));
 assert(!source.includes('Self.segmentHashQueue.async'));
@@ -176,7 +176,9 @@ function harness({ua,parallel=true,dropStart=false,dropAck=false,dropFinish=fals
   }
   assert.equal(sid,active?.id);
   if(operation==='status')return response(String(active.received));
-  const session=active,offset=Number(operation),data=Buffer.from(opts.body instanceof Blob?await opts.body.arrayBuffer():opts.body);
+  const session=active,offset=Number(operation);
+  if(/iPhone|iPad|iPod/i.test(ua))assert(opts.body instanceof ArrayBuffer,'iOS must send materialized ArrayBuffer, not lazy Blob');
+  const data=Buffer.from(opts.body instanceof Blob?await opts.body.arrayBuffer():opts.body);
   assert(!opts.headers['X-OCP-SHA256']);assert.equal(offset% (4*mib),0);assert.equal(data.length,Math.min(4*mib,session.size-offset));
   if(cancel){ctx.uploadCancelled=true;throw Error('network cancelled')}
   if(badChecksum)throw error(400,'invalid_segment');
