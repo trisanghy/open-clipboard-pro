@@ -88,7 +88,7 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
  let ctx,active=null,completed=[],attempts=0,maxChunk=0,reads=0,requests=0,finishAttempts=0,cancels=0,streams=0;
  let readFailed=false,ackDropped=false,finishDropped=false,failed=0;
  const messages=[],nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
- const uuid=()=>id.slice(0,-4)+String(completed.length+1).padStart(4,'0');
+ let sequence=0;const uuid=()=>id.slice(0,-4)+String(++sequence).padStart(4,'0');
  class FakeReader {
   readAsArrayBuffer(blob){reads++;
    if(failRead&&!readFailed){readFailed=true;this.error=Error('provider failed');return queueMicrotask(()=>this.onerror())}
@@ -108,7 +108,7 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
   return {status:200,text:String(active.received)}
  }
  class FakeXHR {
-  constructor(){this.status=0}
+  constructor(){this.status=0;this.upload={}}
   open(method,path){this.path=path}
   setRequestHeader(){}
   send(buffer){if(this.path.startsWith('/upload-stream/')){streams++;assert(buffer instanceof Blob);buffer.arrayBuffer().then(raw=>{if(streamFail){active.received=1024;active.chunks=[Buffer.from(raw).subarray(0,1024)];this.onerror();return}assert.equal(raw.byteLength,active.size);completed.push({name:active.name,data:Buffer.from(raw)});active=null;this.status=200;this.responseText=JSON.stringify({items:[]});this.onload()});return}const res=handle(this.path,buffer);queueMicrotask(()=>{if(res.abort)this.onabort();else if(res.error)this.onerror();else{this.status=res.status;this.responseText=res.text;this.onload()}})}
