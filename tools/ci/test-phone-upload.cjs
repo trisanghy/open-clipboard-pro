@@ -145,6 +145,16 @@ assert(script.includes('worker.postMessage(data,[data])') && script.includes('da
 assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA worker timeout'));
 assert(source.includes('Self.segmentHashQueue.async') && source.includes('attributes:.concurrent'));
 assert(source.includes('receiverQueueDepth') && source.includes('peakBufferedBytes') && source.includes('diskWriteLatencyMs'));assert(source.includes('Binary WebSocket fallback') && source.includes('binaryFrameMaxBytes'));assert(source.includes('x-ocp-segment-bytes') && source.includes('let segmentBytes:Int64'));assert(source.includes('verifyWholeFileAsync') && source.includes('whole_file_checksum'));
+// Destination preference is browser-persisted, device-scoped, and shared by every transport.
+assert(page.includes('value="desktop">Desktop trên Mac') && page.includes('value="documents">Documents trên Mac'));
+assert(script.includes('ocp.phone.upload.destination.v2') && script.includes('ocp.phone.device.id.v1') && script.includes('localStorage.setItem(destinationSlot'));
+assert(script.includes('"X-OCP-Device-ID":deviceID') && script.includes('request("/upload/preference"'));
+assert(source.includes('destinationPreferences') && source.includes('setDestinationPreference') && source.includes('destinationPreference(headers["x-ocp-device-id"])'));
+assert(source.includes('pending.saveDestination=requestedDestination') && source.includes('FileManager.SearchPathDirectory') && source.includes('publishSavedFileURL(destination)'));
+const destinationCode=script.slice(script.indexOf('const destinationSlot'),script.indexOf('let busy='));
+const destinationModel=vm.runInNewContext(destinationCode+';({validDestination,localDestination})',{localStorage:{getItem:()=>null,setItem:()=>{}}});
+for(const value of ['clipboard','downloads','desktop','documents'])assert(destinationModel.validDestination(value));
+assert(!destinationModel.validDestination('token-or-other-secret'));
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
 function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
@@ -609,7 +619,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
   const data=crypto.randomBytes(17*1048576+123),file=new Blob([data]),chunk=8388608,session='12345678-1234-1234-1234-123456789012';
   let received=0,frames=0,finished=false;const receivedChunks=[];
   class Socket {
-   constructor(url,protocols){assert.equal(url.pathname,'/upload-ws/'+session);assert.equal(protocols.join(','),'ocp-file-v3,test-token');this.protocol='ocp-file-v3';this.bufferedAmount=0;this.chain=Promise.resolve();queueMicrotask(()=>this.onopen())}
+   constructor(url,protocols){assert.equal(url.pathname,'/upload-ws/'+session);assert.equal(protocols.join(','),'ocp-file-v3,test-token');this.protocol='ocp-file-v3';this.bufferedAmount=0;this.chain=Promise.resolve();setTimeout(()=>this.onopen?.(),0)}
    send(frame){this.chain=this.chain.then(async()=>{
     if(typeof frame==='string'){assert.equal(frame,'finish:'+crypto.createHash('sha256').update(data).digest('hex'));assert.equal(received,data.length);assert(Buffer.concat(receivedChunks).equals(data));finished=true;this.onmessage({data:'complete:'+session+':'+received});return}
     const raw=Buffer.from(await frame.arrayBuffer()),offset=Number(raw.readBigUInt64BE(0)),length=raw.readUInt32BE(8),payload=raw.subarray(44);
