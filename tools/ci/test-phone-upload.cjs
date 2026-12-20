@@ -3,6 +3,8 @@ const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
 const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
+assert(source.includes('keepAlive:Bool=false') && source.includes('self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,Data())'));
+assert(source.includes('self.effectiveMode != .internet') && source.includes('headers["connection"]?.lowercased() != "close"'));
 const desktop=fs.readFileSync('clipboard-lab/main.swift','utf8');
 assert(!/\.magenta\b/.test(desktop), 'SwiftUI Color has no magenta member');
 assert(desktop.includes('Color(red:1,green:0,blue:1)'), 'Explicit RGB magenta in color wheel');
