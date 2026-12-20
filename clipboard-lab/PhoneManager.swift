@@ -2433,8 +2433,17 @@ async function uploadFiles(prepare){
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(binaryExperimental){
-   transferMode="Binary WebSocket";liveTransfer.lanes=1;const wholeHash=await binaryUpload(f,upload,progress,liveTransfer);
-   const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
+   transferMode="Binary WebSocket";liveTransfer.lanes=1;
+   try{
+    const wholeHash=await binaryUpload(f,upload,progress,liveTransfer);
+    const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
+   }catch(error){
+    checkUploadCancelled();fallbackReason="Binary WebSocket fallback: "+String(error.message||error);liveTransfer.fallbackReason=fallbackReason;
+    try{await request(path+"/cancel",{method:"POST",timeoutMs:8000})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
+    upload=await (await request("/upload/start",options)).text();
+    if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid fallback upload ID");
+    path="/upload/"+upload;transferMode=ios?"Safari / iOS fallback":"HTTP fallback";started=Date.now();progress(0);
+   }
   }
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
