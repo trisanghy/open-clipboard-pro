@@ -6,8 +6,12 @@
 #include <mutex>
 #include <atomic>
 namespace ocpphone {
-constexpr size_t maxText=65536,maxTotal=1024*1024,maxItems=200;
-struct Item { uint64_t captured=0; std::string original,value; bool added=false,removed=false; };
+constexpr size_t maxText=65536,maxTotal=32*1024*1024,maxItems=500;
+struct Asset { std::string name,mime; Bytes data; std::wstring filePath; };
+struct Item {
+ uint64_t captured=0; std::string original,value,summary,kind,source;
+ bool editable=true,added=false,removed=false; std::vector<Asset> assets;
+};
 struct Session {
  std::mutex mutex; std::vector<Item> items; std::atomic<bool> stop{false},connected{false};
  bool applying=false; std::string token,host,url; ULONGLONG expires=0; SOCKET listener=INVALID_SOCKET;
@@ -32,11 +36,42 @@ static std::wstring fromUtf8(const std::string& s){int n=MultiByteToWideChar(CP_
 static bool changed(const Item& x){return x.added?!x.removed:x.removed||x.original!=x.value;}
 static size_t pending(const Session& s){return count_if(s.items.begin(),s.items.end(),changed);}
 static size_t total(const Session& s){size_t n=0;for(auto& x:s.items)n+=x.original.size()+x.value.size();return n;}
-static std::string itemsJSON(const Session& s){std::string out="[";for(size_t i=0;i<s.items.size();i++){auto& x=s.items[i];if(x.removed)continue;if(out.size()>1)out+=',';out+="{\"id\":"+to_string(i)+",\"text\":"+jsonString(x.value)+"}";}return out+"]";}
+static std::string itemsJSON(const Session& s){
+ std::string out="[";
+ for(size_t i=0;i<s.items.size();i++){const auto& x=s.items[i];if(x.removed)continue;
+  if(out.size()>1)out+=',';
+  out+="{\"id\":"+to_string(i)+",\"text\":"+jsonString(x.value)+",\"summary\":"+jsonString(x.summary.empty()?x.value:x.summary)+",\"kind\":"+jsonString(x.kind.empty()?"Text":x.kind)+",\"source\":"+jsonString(x.source)+",\"editable\":"+(x.editable?"true":"false")+",\"assets\":[";
+  for(size_t j=0;j<x.assets.size();j++){if(j)out+=',';const auto& a=x.assets[j];out+="{\"name\":"+jsonString(a.name)+",\"mime\":"+jsonString(a.mime)+",\"url\":\"/asset/"+to_string(i)+"/"+to_string(j)+"\"}";}
+  out+="]}";
+ }
+ return out+"]";
+}
+static std::string kindName(const Clip& c){
+ for(const auto& p:c.parts)if(p.name==L"PNG"||p.name==L"dib"||p.name==L"dibv5")return "Image";
+ for(const auto& p:c.parts)if(p.name==L"files")return "Files";
+ for(const auto& p:c.parts)if(p.name==L"HTML Format"||p.name==L"Rich Text Format")return "Rich text";
+ for(const auto& p:c.parts)if(p.name==L"text")return "Text";
+ return "Other";
+}
+static std::vector<Asset> assetsFor(const Clip& c){
+ std::vector<Asset> out;
+ for(const auto& p:c.parts)if(p.name==L"PNG"&&p.data.size()<=8*1024*1024){Asset a;a.name="image.png";a.mime="image/png";a.data=p.data;out.push_back(std::move(a));break;}
+ for(const auto& p:c.parts)if(p.name==L"files"&&p.data.size()>=sizeof(DROPFILES)){
+  DROPFILES f{};memcpy(&f,p.data.data(),sizeof(f));if(!f.fWide||f.pFiles>=p.data.size())continue;
+  size_t pos=f.pFiles;while(pos+1<p.data.size()&&out.size()<32){std::wstring file;while(pos+1<p.data.size()){wchar_t ch=(wchar_t)(p.data[pos]|(p.data[pos+1]<<8));pos+=2;if(!ch)break;file+=ch;}if(file.empty())break;size_t slash=file.find_last_of(L"\\/");Asset a;a.filePath=file;a.name=utf8(slash==std::wstring::npos?file:file.substr(slash+1));a.mime="application/octet-stream";out.push_back(std::move(a));}
+ }
+ return out;
+}
 static bool isToken(const std::string& actual,const std::string& expected){if(actual.size()!=expected.size())return false;unsigned diff=0;for(size_t i=0;i<actual.size();i++)diff|=(unsigned char)actual[i]^(unsigned char)expected[i];return diff==0;}
 static const char page[]=R"OCPHTML(<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>OCP · Clipboard</title><style>
-:root{color-scheme:light dark;--bg:#17161d;--panel:#24232d;--text:#f0eef5;--muted:#aaa6b4;--accent:#c0b4ff}*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text);margin:0}main{max-width:720px;margin:auto;padding:24px 16px}h1{font-size:25px;margin:0}p{color:var(--muted)}button,textarea{font:inherit;border:0;border-radius:10px;padding:12px}button{background:var(--panel);color:var(--text);cursor:pointer;min-height:44px}button.primary{background:var(--accent);color:#211b35;font-weight:600}button:disabled{opacity:.5}textarea{display:block;width:100%;resize:vertical;background:var(--panel);color:var(--text);margin-bottom:8px}article{background:var(--panel);border-radius:14px;padding:14px;margin:10px 0;animation:appear .12s ease-out}article textarea{background:var(--bg)}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row button{flex:1}#status{min-height:24px}@keyframes appear{from{opacity:.6;transform:translateY(3px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){article{animation:none}}@media(prefers-color-scheme:light){:root{--bg:#f6f4fa;--panel:#fff;--text:#272434;--muted:#625d70;--accent:#c9bfff}}</style></head><body><main><h1>Open Clipboard Pro</h1><p>Local · QR session · Text</p><p>Thay đổi sẽ được lưu khi bạn xác nhận trên máy Windows. / Changes need confirmation on Windows.</p><textarea id="new" rows="3" placeholder="Nội dung mới / New text" maxlength="65536"></textarea><div class="row"><button class="primary" id="add">Add / Thêm</button><button id="refresh">Refresh / Làm mới</button></div><p id="status" role="status"></p><section id="list"></section></main><script>
-'use strict';const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);const $=id=>document.getElementById(id);let busy=false;const say=s=>{$('status').textContent=s};async function api(path,body){const options={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'};if(body!==undefined){options.method='POST';options.headers['Content-Type']='text/plain;charset=UTF-8';options.body=body}const r=await fetch(path,options);if(!r.ok)throw Error(r.status===401?'Session expired or invalid QR / Phiên hết hạn':r.status===409?'Confirm changes on Windows, then refresh':'Request rejected ('+r.status+')');return await r.json()}function btn(t,f){const b=document.createElement('button');b.textContent=t;b.onclick=f;return b}function render(items){const list=$('list');list.replaceChildren();for(const x of items){const card=document.createElement('article'),field=document.createElement('textarea'),row=document.createElement('div');field.value=x.text;field.rows=3;field.maxLength=65536;row.className='row';row.append(btn('Save / Lưu',()=>run(()=>api('/edit/'+x.id,field.value))),btn('Copy / Sao chép',async()=>{field.focus();field.select();try{if(navigator.clipboard&&window.isSecureContext)await navigator.clipboard.writeText(field.value);else if(!document.execCommand('copy'))throw Error();say('Copied / Đã sao chép')}catch{say('Select and copy manually / Hãy sao chép thủ công')}}),btn('Delete / Xóa',()=>{if(confirm('Delete this shared item? / Xóa mục chia sẻ?'))run(()=>api('/delete/'+x.id,''))}));card.append(field,row);list.append(card)}}async function run(action){if(busy)return;busy=true;try{render(await action());say('Ready / Sẵn sàng');}catch(e){say(e.message)}finally{busy=false}}$('add').onclick=()=>run(async()=>{const r=await api('/add',$('new').value);$('new').value='';return r});$('refresh').onclick=()=>run(()=>api('/items'));if(!/^[a-f0-9]{64}$/.test(token))say('Scan the private QR again / Quét lại QR');else run(()=>api('/items'));
+:root{color-scheme:light dark;--bg:#17161d;--panel:#24232d;--text:#f0eef5;--muted:#aaa6b4;--accent:#c0b4ff}*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text);margin:0}main{max-width:760px;margin:auto;padding:24px 16px}h1{font-size:25px;margin:0}p,.meta,.hint{color:var(--muted)}button,textarea{font:inherit;border:0;border-radius:10px;padding:12px}button{background:var(--panel);color:var(--text);cursor:pointer;min-height:44px}button.primary{background:var(--accent);color:#211b35;font-weight:600}button:disabled{opacity:.5}textarea{display:block;width:100%;resize:vertical;background:var(--panel);color:var(--text);margin-bottom:8px}article{background:var(--panel);border-radius:14px;padding:14px;margin:10px 0;animation:appear .12s ease-out}article textarea{background:var(--bg)}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row button{flex:1}.asset{display:block;max-width:100%;max-height:280px;border-radius:10px;margin:8px 0;background:var(--bg)}.assetLink{display:inline-flex;align-items:center;gap:6px;margin:4px 0;color:var(--text)}#status{min-height:24px}@keyframes appear{from{opacity:.6;transform:translateY(3px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){article{animation:none}}@media(prefers-color-scheme:light){:root{--bg:#f6f4fa;--panel:#fff;--text:#272434;--muted:#625d70;--accent:#c9bfff}}</style></head><body><main><h1>Open Clipboard Pro</h1><p>Local · QR session · Clipboard</p><p>Thay đổi sẽ được lưu khi bạn xác nhận trên máy Windows. / Changes need confirmation on Windows.</p><textarea id="new" rows="3" placeholder="Nội dung văn bản mới / New text" maxlength="65536"></textarea><div class="row"><button class="primary" id="add">Add text / Thêm văn bản</button><button id="refresh">Refresh / Làm mới</button></div><p id="status" role="status"></p><section id="list"></section></main><script>
+'use strict';const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);const $=id=>document.getElementById(id);let busy=false;const say=s=>{$('status').textContent=s};
+async function api(path,body){const options={headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'};if(body!==undefined){options.method='POST';options.headers['Content-Type']='text/plain;charset=UTF-8';options.body=body}const r=await fetch(path,options);if(!r.ok)throw Error(r.status===401?'Session expired or invalid QR / Phiên hết hạn':r.status===409?'Confirm changes on Windows, then refresh':'Request rejected ('+r.status+')');return await r.json()}
+function btn(t,f){const b=document.createElement('button');b.textContent=t;b.onclick=f;return b}
+async function loadAsset(asset,target){try{const r=await fetch(asset.url,{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!r.ok)throw Error();const blob=await r.blob(),url=URL.createObjectURL(blob);if(asset.mime&&asset.mime.startsWith('image/')){const img=document.createElement('img');img.className='asset';img.alt=asset.name;img.src=url;target.append(img)}else{const a=document.createElement('a');a.className='assetLink';a.href=url;a.download=asset.name;a.textContent='Download / Tải '+asset.name;target.append(a)}}catch{const p=document.createElement('div');p.className='hint';p.textContent='Asset unavailable / Không tải được tệp';target.append(p)}}
+function render(items){const list=$('list');list.replaceChildren();for(const x of items){const card=document.createElement('article'),head=document.createElement('div'),meta=document.createElement('div'),body=document.createElement('div'),row=document.createElement('div');head.textContent=x.summary||x.text||'Clipboard item';meta.className='meta';meta.textContent=(x.kind||'Other')+(x.source?' · '+x.source:'');body.className='body';row.className='row';card.append(head,meta);if(x.editable!==false){const field=document.createElement('textarea');field.value=x.text||'';field.rows=3;field.maxLength=65536;body.append(field);row.append(btn('Save / Lưu',()=>run(()=>api('/edit/'+x.id,field.value))),btn('Copy / Sao chép',async()=>{field.focus();field.select();try{if(navigator.clipboard&&window.isSecureContext)await navigator.clipboard.writeText(field.value);else if(!document.execCommand('copy'))throw Error();say('Copied / Đã sao chép')}catch{say('Select and copy manually / Hãy sao chép thủ công')}}))}else{const p=document.createElement('p');p.className='hint';p.textContent='Read-only format / Định dạng chỉ xem';body.append(p)}for(const asset of x.assets||[])loadAsset(asset,body);row.append(btn('Delete / Xóa',()=>{if(confirm('Delete this shared item? / Xóa mục chia sẻ?'))run(()=>api('/delete/'+x.id,''))}));card.append(body,row);list.append(card)}}
+async function run(action){if(busy)return;busy=true;try{render(await action());say('Ready / Sẵn sàng');}catch(e){say(e.message)}finally{busy=false}}
+$('add').onclick=()=>run(async()=>{const r=await api('/add',$('new').value);$('new').value='';return r});$('refresh').onclick=()=>run(()=>api('/items'));if(!/^[a-f0-9]{64}$/.test(token))say('Scan the private QR again / Quét lại QR');else run(()=>api('/items'));
 </script></body></html>)OCPHTML";
 struct Request {std::string method,path,host,auth,body;};
 static bool parseHead(const std::string& head,Request& r,size_t& length){
@@ -60,16 +95,32 @@ static int route(Session& s,const Request& r,std::string& result){
  std::lock_guard<std::mutex> lock(s.mutex);if(!s.active())return 401;s.connected=true;
  if(r.method=="GET"&&r.path=="/items"){result=itemsJSON(s);return 200;}
  if(r.method!="POST")return 404;if(s.applying)return 409;
- size_t id=0;if(r.path=="/add"){if(!validText(r.body)||s.items.size()>=maxItems||total(s)+r.body.size()>maxTotal)return 413;s.items.push_back({0,"",r.body,true,false});}
- else if(parseID(r.path,"/edit/",id)){if(id>=s.items.size()||s.items[id].removed)return 404;auto& x=s.items[id];if(!validText(r.body)||total(s)-x.value.size()+r.body.size()>maxTotal)return 413;x.value=r.body;}
+ size_t id=0;if(r.path=="/add"){if(!validText(r.body)||s.items.size()>=maxItems||total(s)+r.body.size()>maxTotal)return 413;Item item;item.value=r.body;item.summary=r.body;item.kind="Text";item.editable=true;item.added=true;s.items.push_back(std::move(item));}
+ else if(parseID(r.path,"/edit/",id)){if(id>=s.items.size()||s.items[id].removed||!s.items[id].editable)return 404;auto& x=s.items[id];if(!validText(r.body)||total(s)-x.value.size()+r.body.size()>maxTotal)return 413;x.value=r.body;x.summary=r.body;}
  else if(parseID(r.path,"/delete/",id)){if(id>=s.items.size()||s.items[id].removed||!r.body.empty())return 404;s.items[id].removed=true;}
  else return 404;result=itemsJSON(s);return 200;
 }
 struct ClientWork {std::shared_ptr<Session> session; SOCKET socket;};
 static std::atomic<unsigned> activeClients{0};
+static bool loadAsset(const Asset& asset,std::string& body){
+ if(!asset.data.empty()){body.assign(reinterpret_cast<const char*>(asset.data.data()),asset.data.size());return true;}
+ if(asset.filePath.empty())return false;
+ HANDLE file=CreateFileW(asset.filePath.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+ if(file==INVALID_HANDLE_VALUE)return false;LARGE_INTEGER size{};bool ok=GetFileSizeEx(file,&size)&&size.QuadPart>=0&&size.QuadPart<=64*1024*1024;
+ if(ok){body.resize((size_t)size.QuadPart);DWORD read=0;ok=body.empty()||ReadFile(file,body.data(),(DWORD)body.size(),&read,nullptr)&&read==body.size();}
+ CloseHandle(file);if(!ok)body.clear();return ok;
+}
+static int serveAsset(Session& s,const Request& r,std::string& body,std::string& type){
+ if(r.host!=s.host||!isToken(r.auth,"Bearer "+s.token))return 401;
+ std::lock_guard<std::mutex> lock(s.mutex);if(!s.active())return 401;s.connected=true;
+ const std::string prefix="/asset/";if(r.path.compare(0,prefix.size(),prefix)!=0)return 404;size_t slash=r.path.find('/',prefix.size());if(slash==std::string::npos)return 404;
+ auto a=r.path.substr(prefix.size(),slash-prefix.size()),b=r.path.substr(slash+1);if(a.empty()||b.empty()||any_of(a.begin(),a.end(),[](char c){return c<'0'||c>'9';})||any_of(b.begin(),b.end(),[](char c){return c<'0'||c>'9';}))return 404;
+ size_t item=stoull(a),asset=stoull(b);if(item>=s.items.size()||asset>=s.items[item].assets.size()||s.items[item].removed)return 404;
+ const auto& source=s.items[item].assets[asset];type=source.mime.empty()?"application/octet-stream":source.mime;return loadAsset(source,body)?200:404;
+}
 static DWORD WINAPI serveClient(void* context){
  std::unique_ptr<ClientWork> work(static_cast<ClientWork*>(context));auto s=work->session;SOCKET client=work->socket;
- Request req;try{if(readRequest(client,*s,req)){if(req.method=="GET"&&req.path=="/"&&req.host==s->host)response(client,*s,200,page,"text/html; charset=utf-8");else{std::string body;int code=route(*s,req,body);response(client,*s,code,code==200?body:"{}");}}}catch(...){}
+ Request req;try{if(readRequest(client,*s,req)){if(req.method=="GET"&&req.path=="/"&&req.host==s->host)response(client,*s,200,page,"text/html; charset=utf-8");else if(req.method=="GET"&&req.path.compare(0,7,"/asset/")==0){std::string body,type;int code=serveAsset(*s,req,body,type);response(client,*s,code,code==200?body:"",type.c_str());}else{std::string body;int code=route(*s,req,body);response(client,*s,code,code==200?body:"{}");}}}catch(...){}
  closesocket(client);WSACleanup();activeClients.fetch_sub(1);return 0;
 }
 static DWORD WINAPI serve(void* context){std::unique_ptr<std::shared_ptr<Session>> owner((std::shared_ptr<Session>*)context);auto s=*owner;while(s->active()){
@@ -90,7 +141,7 @@ static void stop(){if(session)session->stop=true;session.reset();matrix={};}
 static bool applyChanges(const std::shared_ptr<Session>& s){
  std::vector<Item> changes;{std::lock_guard<std::mutex> lock(s->mutex);if(!s->active()||s->applying)return false;s->applying=true;changes=s->items;}
  bool ok=historyReadable;auto merged=history;for(auto& x:changes){if(!ok||!changed(x))continue;if(x.added){Clip c;c.source=L"OCP QR";c.captured=nowStamp();c.parts={textPart(fromUtf8(x.value))};if(any_of(merged.begin(),merged.end(),[&](const Clip& y){return equal(y,c);})) {ok=false;break;}merged.insert(merged.begin(),std::move(c));}else{
- auto it=find_if(merged.begin(),merged.end(),[&](const Clip& c){return c.captured==x.captured&&c.parts.size()==1&&c.parts[0].name==L"text"&&utf8(asText(c.parts[0].data))==x.original;});if(it==merged.end()){ok=false;break;}if(x.removed)merged.erase(it);else{Clip replacement=*it;replacement.parts={textPart(fromUtf8(x.value))};if(any_of(merged.begin(),merged.end(),[&](const Clip& c){return &c!=&*it&&equal(c,replacement);})){ok=false;break;}*it=std::move(replacement);}}
+ auto it=find_if(merged.begin(),merged.end(),[&](const Clip& c){return c.captured==x.captured&&((x.kind=="Text"&&!c.parts.empty()&&c.parts[0].name==L"text"&&utf8(asText(c.parts[0].data))==x.original)||(x.kind!="Text"&&utf8(displayLabel(c))==x.original));});if(it==merged.end()){ok=false;break;}if(x.removed)merged.erase(it);else if(x.kind=="Text"){Clip replacement=*it;replacement.parts={textPart(fromUtf8(x.value))};if(any_of(merged.begin(),merged.end(),[&](const Clip& c){return &c!=&*it&&equal(c,replacement);})){ok=false;break;}*it=std::move(replacement);}}
  }
  if(ok){if(merged.size()>10000)ok=false;else{auto data=encode(merged);ok=data.size()<=cap&&writeEncrypted(path,data);}}
  if(ok){history.swap(merged);refresh();stop();}else{std::lock_guard<std::mutex> lock(s->mutex);s->applying=false;}return ok;
@@ -100,12 +151,12 @@ static void tick(HWND h){bool active=session&&session->active();if(session&&!act
  setLabel(h,STATUS,info);EnableWindow(GetDlgItem(h,START),!active&&!addresses.empty()&&IsDlgButtonChecked(h,CONSENT)==BST_CHECKED);EnableWindow(GetDlgItem(h,STOP),active);EnableWindow(GetDlgItem(h,APPLY),active&&n);for(int id:{LIST,IP,MINUTES,CONSENT,ALL,NONE})EnableWindow(GetDlgItem(h,id),!active);}
 static void paintQR(HDC dc,const RECT& r){if(!session||!session->active())return;int unit=min((r.right-r.left)/45,(r.bottom-r.top)/45);if(unit<1)return;int x=r.left+((r.right-r.left)-45*unit)/2,y=r.top+((r.bottom-r.top)-45*unit)/2;solid(dc,{x,y,x+45*unit,y+45*unit},RGB(255,255,255));for(int j=0;j<ocpqr::size;j++)for(int i=0;i<ocpqr::size;i++)if(matrix[j][i]==1)solid(dc,{x+(i+4)*unit,y+(j+4)*unit,x+(i+5)*unit,y+(j+5)*unit},RGB(0,0,0));}
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){
- case WM_CREATE:{applyBorderless(h);applyWindowChrome(h);sb(h,CLOSE,tr(L"Close"),640,9,75,30);sl(h,local(L"Chọn văn bản để chia sẻ (tối đa 500 mục gần đây)",L"Select text to share (latest 500 eligible items)"),16,58,400,38);auto list=themedChild(h,L"LISTBOX",L"",LBS_EXTENDEDSEL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,LIST,16,96,346,208);candidates.clear();for(const auto& c:history){if(candidates.size()>=500)break;if(c.parts.size()!=1||c.parts[0].name!=L"text"||c.parts[0].data.size()>2*maxText+2)continue;auto v=utf8(asText(c.parts[0].data));if(!validText(v))continue;candidates.push_back({c.captured,v,v,false,false});auto line=displayLabel(c);for(auto& ch:line)if(ch==L'\r'||ch==L'\n'||ch==L'\t')ch=L' ';if(line.size()>125)line.resize(125);SendMessageW(list,LB_ADDSTRING,0,(LPARAM)line.c_str());}
+ case WM_CREATE:{applyBorderless(h);applyWindowChrome(h);sb(h,CLOSE,tr(L"Close"),640,9,75,30);sl(h,local(L"Chọn nội dung để chia sẻ (tối đa 500 mục gần đây)",L"Select clipboard content (latest 500 items)"),16,58,400,38);auto list=themedChild(h,L"LISTBOX",L"",LBS_EXTENDEDSEL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,LIST,16,96,346,208);candidates.clear();for(const auto& c:history){if(candidates.size()>=500)break;Item item;item.captured=c.captured;item.kind=kindName(c);item.source=utf8(c.source);item.summary=utf8(displayLabel(c));item.assets=assetsFor(c);if(item.kind=="Text"){item.original=utf8(asText(c.parts.front().data));item.value=item.original;item.editable=validText(item.value);}else{item.original=item.summary;item.value="";item.editable=false;}if(item.summary.empty())item.summary=item.kind;candidates.push_back(std::move(item));auto line=displayLabel(c);for(auto& ch:line)if(ch==L'\r'||ch==L'\n'||ch==L'\t')ch=L' ';if(line.size()>125)line.resize(125);SendMessageW(list,LB_ADDSTRING,0,(LPARAM)line.c_str());}
  sb(h,ALL,local(L"Chọn tất cả",L"Select all"),16,310,167);sb(h,NONE,local(L"Bỏ chọn",L"Clear selection"),191,310,171);sl(h,local(L"Mạng nội bộ tin cậy · HTTP không mã hóa",L"Trusted local network · HTTP is not encrypted"),16,353,346,27);
  auto ip=themedChild(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,IP,16,386,218,140);addresses=localAddresses();for(auto& a:addresses){auto v=fromUtf8(a);SendMessageW(ip,CB_ADDSTRING,0,(LPARAM)v.c_str());}if(!addresses.empty())SendMessageW(ip,CB_SETCURSEL,0,0);
  auto duration=themedChild(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,MINUTES,244,386,118,120);for(auto v:{L"5 min",L"15 min",L"30 min"})SendMessageW(duration,CB_ADDSTRING,0,(LPARAM)v);SendMessageW(duration,CB_SETCURSEL,0,0);
  themedChild(h,L"BUTTON",local(L"Tôi tin cậy mạng này",L"I trust this network"),BS_AUTOCHECKBOX|WS_TABSTOP,CONSENT,16,423,346,30);sb(h,START,local(L"Tạo mã QR",L"Create QR"),16,460,346);sb(h,PAIR,local(L"Ghép đôi máy / đồng bộ LAN",L"Pair computers / LAN sync"),16,501,346);
- sl(h,local(L"Quét QR bằng camera điện thoại",L"Scan QR with phone camera"),385,58,322,26);sl(h,local(L"Thao tác trên điện thoại chỉ được lưu sau xác nhận trên Windows.",L"Phone changes are saved only after Windows confirmation."),385,397,322,52);
+ sl(h,local(L"Quét QR bằng camera điện thoại",L"Scan QR with phone camera"),385,58,322,26);sl(h,local(L"Văn bản, ảnh PNG và tệp có thể xem/tải; thay đổi chỉ lưu sau xác nhận trên Windows.",L"Text, PNG images and files can be viewed/downloaded; changes are saved only after Windows confirmation."),385,397,322,52);
  themedChild(h,L"STATIC",L"",SS_LEFT,STATUS,385,450,322,26);sb(h,STOP,local(L"Dừng phiên",L"End session"),385,485,156);sb(h,APPLY,local(L"Áp dụng & lưu",L"Apply & save"),549,485,158);SetTimer(h,1,500,nullptr);tick(h);return 0;}
  case WM_NCCALCSIZE:case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;case WM_NCHITTEST:return borderHit(h,l,47);
  case WM_ERASEBKGND:return 1;
