@@ -367,6 +367,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(upload.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="ack")
  precondition(upload.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="ack")
  precondition(upload.received==8)
+ precondition(upload.binaryContiguous==8)
  let changed=Data(repeating:9,count:8)
  precondition(upload.acceptBinary(owner,offset:0,payload:changed,sha256:Data(SHA256.hash(data:changed)))=="invalid_overlap")
  precondition(upload.acceptBinary(owner,offset:1,payload:Data([9]),sha256:Data(SHA256.hash(data:Data([9]))))=="invalid_offset")
@@ -400,6 +401,15 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
      precondition(!abandoned.cancelBinary(owner))
      precondition(!FileManager.default.fileExists(atPath:abandoned.folder.path))
  }
+ let gap=try OCPPhoneUpload(name:"gap",size:4194305)
+ try gap.beginBinary(owner)
+ let tail=Data([9]),head=Data(repeating:3,count:4194304)
+ precondition(gap.acceptBinary(owner,offset:4194304,payload:tail,sha256:Data(SHA256.hash(data:tail)))=="ack")
+ precondition(gap.binaryContiguous==0)
+ precondition(!gap.endBinary(owner))
+ precondition(gap.acceptBinary(owner,offset:0,payload:head,sha256:Data(SHA256.hash(data:head)))=="ack")
+ precondition(gap.binaryContiguous==4194305)
+ precondition(gap.endBinary(owner))
  print("PASS: receiver cancellation, stale ACK suppression and temporary cleanup")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
@@ -439,4 +449,18 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
   assert.equal(w.bytes,4194304);
  }
  console.log('PASS: sliding window limits, out-of-order ACK and duplicate accounting');
+ }
+
+ // Production cumulative ACK accounting: gaps, stale ACKs, atomic rejection and full window release.
+ {
+ const start=script.indexOf('class BinaryWindow {'),end=script.indexOf('async function binaryUpload(',start);
+ const W=vm.runInNewContext(script.slice(start,end)+';BinaryWindow');
+ const m=4194304,w=new W(4*m+7,2*m);
+ const a=w.reserve(),b=w.reserve();a.sent=true;
+ assert.throws(()=>w.cumulative(2*m));assert.equal(w.bytes,2*m);assert.equal(w.acked,0);
+ b.sent=true;assert.equal(w.cumulative(2*m).length,2);assert.equal(w.bytes,0);
+ assert.equal(w.cumulative(m).length,0);assert.equal(w.cumulative(2*m).length,0);
+ assert.throws(()=>w.cumulative(2*m+1));assert.throws(()=>w.cumulative(4*m));
+ w.reserve().sent=true;w.reserve().sent=true;assert.equal(w.cumulative(4*m).length,2);
+ w.reserve().sent=true;assert.equal(w.cumulative(4*m+7).length,1);assert.equal(w.bytes,0);assert.equal(w.acked,w.size);
  }
