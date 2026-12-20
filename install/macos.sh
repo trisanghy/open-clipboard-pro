@@ -35,10 +35,12 @@ if [[ "$mode" == --ci ]]; then
   # Validate both immutable manifests independently; a broken ARM channel
   # must not prevent a compatible Universal install.
   candidate() {
-    local channel="$1" pointer_branch folder revision raw result
+    local channel="$1" pointer_branch pointer_ref folder revision raw result
     if [[ "$channel" == arm64 ]]; then pointer_branch=updates/ocp-lab-arm64; folder=macos-arm64
     else pointer_branch=updates/ocp-lab-universal; folder=macos; fi
-    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/$pointer_branch/verified-update.json?refresh=$(date +%s)-$-$RANDOM" -o "$work/$channel-pointer.json" || { echo "LAB $channel pointer unavailable; cannot verify latest build." >&2; return 1; }
+    pointer_ref=$(curl -fsSL --connect-timeout 5 --max-time 10 --proto '=https' --proto-redir '=https' "https://github.com/$repo.git/info/refs?service=git-upload-pack" 2>/dev/null | LC_ALL=C awk -v ref="refs/heads/$pointer_branch" '$2 == ref { print substr($1, length($1)-39); exit }' || true)
+    if [[ ! "$pointer_ref" =~ ^[a-f0-9]{40}$ ]]; then pointer_ref="$pointer_branch"; fi
+    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/$pointer_ref/verified-update.json?refresh=$(date +%s)-$-$RANDOM" -o "$work/$channel-pointer.json" || { echo "LAB $channel pointer unavailable; cannot verify latest build." >&2; return 1; }
     revision=$(osascript -l JavaScript - "$work/$channel-pointer.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(p.schema!==1||!/^[a-f0-9]{40}$/.test(p.revision)||!p.preview)throw Error('Invalid verified pointer');return p.revision;}

@@ -3675,9 +3675,39 @@ enum OCPUpdater {
         url.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
         return url.url!
     }
+    static func parseGitRefSHA(_ data:Data,ref targetRef:String)->String? {
+        guard let text=String(data:data,encoding:.isoLatin1) else { return nil }
+        for line in text.split(separator:"\n") {
+            let clean=line.split(separator:"\0",maxSplits:1).first ?? line
+            let parts=clean.split(separator:" ",maxSplits:1)
+            guard parts.count==2,String(parts[1])==targetRef,parts[0].count>=40 else { continue }
+            let sha=String(parts[0].suffix(40))
+            if validHash(sha,40) { return sha }
+        }
+        return nil
+    }
+    static func freshGitRefSHA(_ branch:String) async -> String? {
+        guard let url=URL(string:"https://github.com/\(repo).git/info/refs?service=git-upload-pack") else { return nil }
+        let config=URLSessionConfiguration.ephemeral
+        config.urlCache=nil;config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest=10;config.timeoutIntervalForResource=15
+        let session=URLSession(configuration:config)
+        defer { session.invalidateAndCancel() }
+        var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:10)
+        req.setValue("no-cache, no-store, max-age=0",forHTTPHeaderField:"Cache-Control")
+        req.setValue("no-cache",forHTTPHeaderField:"Pragma")
+        guard let (data,response)=try? await session.data(for:req),
+              (response as? HTTPURLResponse)?.statusCode==200 else { return nil }
+        return parseGitRefSHA(data,ref:"refs/heads/\(branch)")
+    }
     static func freshLabPointer(_ channel:String) async throws -> VerifiedPointer {
-        // Resolve the moving branch through GitHub REST, then read the immutable commit.
-        // Raw branch URLs may remain stale at the CDN even with a random query.
+        // Resolve the moving branch through Git smart-HTTP info/refs first
+        // (zero CDN cache and exempt from the 60/hr unauthenticated REST limit),
+        // then fall back to GitHub REST and raw branch URL.
+        if let liveSHA=await freshGitRefSHA("updates/\(channel)"),validHash(liveSHA,40),
+           let pointer=try? await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(liveSHA)/verified-update.json")!,as:VerifiedPointer.self) {
+            return pointer
+        }
         var endpoint=URLComponents(string:"https://api.github.com/repos/\(repo)/git/ref/heads/updates/\(channel)")!
         endpoint.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
         struct RefObject:Decodable { let object:Revision }
