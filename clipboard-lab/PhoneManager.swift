@@ -1696,10 +1696,10 @@ private final class OCPPhoneSession:ObservableObject {
         if path.hasPrefix("/upload-ws/connect/"){
             guard let ticket=UUID(uuidString:String(path.dropFirst("/upload-ws/connect/".count))),
                   let expires=webSocketTickets.removeValue(forKey:ticket),Date()<expires,
-                  preparedWebSockets.count<4,remainder.isEmpty else{problem(c,id,403,"invalid_session");return}
+                  preparedWebSockets.count<8,remainder.isEmpty else{problem(c,id,403,"invalid_session");return}
             preparedWebSockets[ticket]=PreparedWebSocket(id:id,activate:{[weak self] pending in
                 guard let self,self.active,self.isUnexpired,self.connections[id] != nil else{throw CocoaError(.fileWriteUnknown)}
-                try pending.beginBinary(id)
+                try pending.joinBinary(id)
                 self.lastActivity[id]=Date()
                 self.serveBinary(c,id,pending,Data(),upgrade:nil)
             })
@@ -2045,7 +2045,7 @@ private final class OCPPhoneSession:ObservableObject {
             }
             if parts.count==2 && parts[1]=="ws-ticket" {
                 webSocketTickets=webSocketTickets.filter{$0.value>Date()}
-                guard body.isEmpty,webSocketTickets.count<8,preparedWebSockets.count<4 else{problem(c,id,409,"ws_busy");return}
+                guard body.isEmpty,webSocketTickets.count+preparedWebSockets.count<8 else{problem(c,id,409,"ws_busy");return}
                 let ticket=UUID()
                 webSocketTickets[ticket]=Date().addingTimeInterval(70)
                 reply(c,id,200,"text/plain",Data(ticket.uuidString.utf8));return
