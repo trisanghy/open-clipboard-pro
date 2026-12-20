@@ -590,11 +590,12 @@ final class OCPPhoneUpload {
     private var binaryCompletions:[Int64:(String)->Void]=[:]
     private var binaryBufferedBytes:Int64=0
     private var binaryActive=0
-    private let binaryBufferLimit:Int64 = {
+    static let binaryReceiverBufferLimit:Int64 = {
         let physical=ProcessInfo.processInfo.physicalMemory
         let memory=physical > UInt64(Int64.max) ? Int64.max : Int64(physical)
         return max(Int64(12*1024*1024),min(Int64(64*1024*1024),memory/64))
     }()
+    private var binaryBufferLimit:Int64 {Self.binaryReceiverBufferLimit}
     private let binaryMaxActive:Int = ProcessInfo.processInfo.physicalMemory >= 8*1024*1024*1024 ? 4 : 2
     private let binaryHashQueue=DispatchQueue(label:"ocp.phone.binary.hash",qos:.userInitiated,attributes:.concurrent)
     private let binaryIO=DispatchQueue(label:"ocp.phone.binary.io",qos:.userInitiated)
@@ -1523,7 +1524,7 @@ private final class OCPPhoneSession:ObservableObject {
             if error==nil{consume(remainder)}else{self.close(id)}
         })
     }
-    // Explicit experimental LAN transport; not advertised to existing clients.
+    // LAB-only binary LAN transport; capability negotiation preserves legacy HTTP clients.
     private func binarySocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ path:String,_ remainder:Data){
         guard active,isUnexpired,effectiveMode != .internet,!token.isEmpty,
               headers["upgrade"]?.lowercased()=="websocket",
@@ -1632,13 +1633,9 @@ private final class OCPPhoneSession:ObservableObject {
                 guard n<=32*1024*1024+44 else{self.close(id);return}
                 guard buffered.count>=headerBytes+4+n else{readMore();return}
                 if first==0x88 {self.close(id);return}
-                if n==0 {
-                    guard first==0x82 else{self.close(id);return}
-                    buffered.removeFirst(headerBytes+4)
-                    finishRequested=true;finishTimeout();finalizeIfReady();return
-                }
                 if first==0x82 {
-                    guard n>=44,pending.binaryCanAccept(id,bytes:n-44) else{return}
+                    guard n>44,n-44<=Int(pending.segmentBytes) else{self.close(id);return}
+                    guard pending.binaryCanAccept(id,bytes:n-44) else{return}
                 }
                 let mask=Array(buffered.dropFirst(headerBytes).prefix(4))
                 var framePayload=Data(buffered.dropFirst(headerBytes+4).prefix(n))
@@ -1820,7 +1817,13 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="capabilities" {
-                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":32,\"chunkBytes\":4194304,\"binaryWebSocket\":true,\"binaryWebSocketDefault\":false,\"binaryChunkBytes\":[262144,524288,1048576,2097152,4194304,8388608,16777216,33554432],\"binaryChunkDefault\":4194304,\"binaryFrameMaxBytes\":33554432,\"receiverBufferBytes\":16777216}".utf8));return
+                let lan=effectiveMode != .internet
+                let capacity=OCPPhoneUpload.binaryReceiverBufferLimit
+                let chunks=[1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":32,"chunkBytes":4194304,
+                    "binaryWebSocket":lan,"binaryWebSocketDefault":lan,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
+                    "binaryFrameMaxBytes":chunks.last ?? 4194304,"receiverBufferBytes":capacity]
+                reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -1831,6 +1834,7 @@ private final class OCPPhoneSession:ObservableObject {
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
                     let requestedSegment=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 4*1024*1024
+                    guard requestedSegment<=OCPPhoneUpload.binaryReceiverBufferLimit else{problem(c,id,400,"invalid_segment");return}
                     let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveToDownloads=headers["x-ocp-destination"]=="downloads";upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
@@ -2332,7 +2336,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
- const limit=Math.max(chunkBytes,([8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit));
+ const limit=Math.max(chunkBytes,Math.min(adaptiveLimit,[8,16,32,64,128].includes(requested)?requested*1048576:adaptiveLimit));
  const window=new BinaryWindow(file.size,limit,chunkBytes),session=id.toLowerCase();
  const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
@@ -2379,20 +2383,21 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
 }
 function adaptiveBinaryWindowBytes(fileSize,internet=false){
  const memory=Number(navigator.deviceMemory)||4;
- const targetMiB=internet?16:memory>=16?256:memory>=8?128:memory>=4?64:32;
+ const targetMiB=internet?16:memory>=8?128:memory>=4?64:32;
  return Math.max(8*1048576,Math.min(targetMiB*1048576,Math.max(8*1048576,fileSize)));
 }
 function chooseBinaryChunkBytes(capability,fileSize){
  const supported=Array.isArray(capability?.binaryChunkBytes)?capability.binaryChunkBytes.filter(Number.isInteger):[4194304];
  const memory=Number(navigator.deviceMemory)||4;
  const preferred=memory>=8?8*1048576:4*1048576;
- const safe=supported.filter(value=>value>=262144&&value<=32*1048576&&value<=Math.max(4*1048576,fileSize));
- return safe.includes(preferred)?preferred:(safe.includes(4*1048576)?4*1048576:(safe[0]||4*1048576));
+ const cap=Math.min(Number(capability?.binaryFrameMaxBytes)||32*1048576,Number(capability?.receiverBufferBytes)||32*1048576,adaptiveBinaryWindowBytes(fileSize));
+ const safe=supported.filter(value=>value>=1048576&&value<=32*1048576&&value<=cap&&value<=Math.max(4*1048576,fileSize));
+ return safe.includes(preferred)?preferred:(safe.includes(4*1048576)?4*1048576:(safe[0]||0));
 }
 function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,webSocketAvailable=false,override=false}){
  const wsEligible=!internet&&webSocketAvailable&&(isIOS||isSafari)&&fileSize>=16*1048576;
- if(wsEligible&&capability?.binaryWebSocket===true&&(capability.binaryWebSocketDefault===true||override)){
-  return {transport:"binary-websocket",reason:capability.binaryWebSocketDefault===true?"capability-default":"explicit-override"};
+ if(wsEligible&&capability?.binaryWebSocket===true&&((isIOS&&capability.binaryWebSocketDefault===true)||override)){
+  return {transport:"binary-websocket",reason:isIOS&&capability.binaryWebSocketDefault===true?"capability-default":"explicit-override"};
  }
  if(capability?.parallelSegments===true&&capability?.version===2&&Number(capability.chunkBytes)===4194304){
   return {transport:"http-parallel",reason:"bounded-parallel-capability"};
@@ -2419,8 +2424,8 @@ async function uploadFiles(prepare){
    try{transportCapability=await uploadCapabilities();parallel=transportCapability.version===2&&transportCapability.parallelSegments===true&&transportCapability.chunkBytes===4194304&&Number.isInteger(transportCapability.maxConnections)&&transportCapability.maxConnections>0;if(parallel)serverMax=Math.min(32,transportCapability.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
   const transportDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:!transportDisabled&&typeof WebSocket==="function"&&experimentalWebKit,override:transportOverride});
-  const binaryExperimental=transportDecision.transport==="binary-websocket";
-   const parallelFallback=parallel;
+  const binaryExperimental=transportDecision.transport==="binary-websocket"&&parallel&&chooseBinaryChunkBytes(transportCapability,f.size)>0;
+  const parallelFallback=parallel;
   const binaryChunkBytes=chooseBinaryChunkBytes(transportCapability,f.size);
   if(binaryExperimental){parallel=false;fallbackReason=transportDecision.reason}
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Browser capability unavailable";
@@ -2433,10 +2438,10 @@ async function uploadFiles(prepare){
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
   let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
-  let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
+  let transferMode=binaryExperimental?"Binary WebSocket":parallel?"HTTP Parallel":ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
   let liveTransfer={},receiverMetrics={},metricsPending=false,lastMetricsPoll=0;
   const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;const sessionPath=path;if(!metricsPending&&now-lastMetricsPoll>=1000){metricsPending=true;lastMetricsPoll=now;request(sessionPath+"/metrics",{timeoutMs:3000}).then(r=>r.json()).then(r=>{if(path===sessionPath)receiverMetrics=r}).catch(()=>{}).finally(()=>{metricsPending=false})}showTransferMetrics({protocol:transferMode,bytes:n,acknowledgedBytes:n,elapsedMs:now-started,chunkBytes:parallel?4194304:chunk,active:true,...liveTransfer,...receiverMetrics});msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
-  if(!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
+  if(!binaryExperimental&&!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
   progress(0);
   msg(tr("Đang chuẩn bị phân đoạn đầu tiên: ","Preparing first segment: ")+f.name);
   // Capability discovery is optional: older servers retain the existing transfer path.
@@ -2458,7 +2463,7 @@ async function uploadFiles(prepare){
     if(parallel)options.headers["X-OCP-Parallel"]="2";
     upload=await (await request("/upload/start",options)).text();
     if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid fallback upload ID");
-    path="/upload/"+upload;transferMode=parallel?"Parallel":ios?"Safari / iOS fallback":"HTTP fallback";
+    path="/upload/"+upload;transferMode=parallel?"HTTP Parallel":ios?"Safari / iOS fallback":"HTTP fallback";
     liveTransfer={fallbackReason};receiverMetrics={};started=Date.now();progress(0);
    }
    if(wholeHash){
@@ -2473,7 +2478,7 @@ async function uploadFiles(prepare){
    }
   }
   if(parallel){
-   transferMode="Parallel";let cursor=0,committed=0;
+   transferMode="HTTP Parallel";let cursor=0,committed=0;
    const memoryGiB=Number(navigator.deviceMemory)||0, budgetBytes=internet?33554432:memoryGiB>=8?134217728:memoryGiB>=4?67108864:33554432;
    const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304,internet,budgetBytes,benchmarkLaneHint||2),count=controller.max,workers=[];
    let stopped=false;
@@ -2520,9 +2525,9 @@ async function uploadFiles(prepare){
      }
      metrics.peakBufferedSegments=Math.max(metrics.peakBufferedSegments||0,reserved);
     };
-    const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if((experimentalWebKit||adaptive)&&windowSegments>=(internet?2:4)&&now-windowStart>=(internet?2000:1000)){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="Parallel "+target()},250);
+    const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if((experimentalWebKit||adaptive)&&windowSegments>=(internet?2:4)&&now-windowStart>=(internet?2000:1000)){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="HTTP Parallel "+target()},250);
     try{
-     transferMode="Parallel "+target();
+     transferMode="HTTP Parallel "+target();
      while(!stopped&&(cursor<f.size||reserved)){
       pump();if(running.size)await Promise.race(running);else if(reserved||cursor<f.size)throw Error("Pipeline stalled");
      }

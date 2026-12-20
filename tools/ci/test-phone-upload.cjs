@@ -22,10 +22,15 @@ const transport=vm.runInNewContext(transportCode+';({adaptiveBinaryWindowBytes,c
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024*1024,false),8*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,false),128*1024*1024);
 assert.equal(transport.adaptiveBinaryWindowBytes(5*1024**3,true),16*1024*1024);
+assert.equal(vm.runInNewContext(transportCode+";adaptiveBinaryWindowBytes(5*1024**3)",{navigator:{deviceMemory:32}}),128*1024*1024);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'binary-websocket');
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:{parallelSegments:true,version:2,chunkBytes:4194304},webSocketAvailable:true}).transport,'http-parallel');
 assert.equal(transport.selectTransferTransport({internet:true,isIOS:true,isSafari:true,fileSize:32*1024*1024,capability:null,webSocketAvailable:true}).transport,'http-stream');
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608]},64*1024*1024),8388608);assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304]},64*1024*1024),4194304);
+assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608,33554432],receiverBufferBytes:4194304},64*1024*1024),4194304);
+assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[33554432],receiverBufferBytes:4194304},64*1024*1024),0);
+assert.equal(transport.selectTransferTransport({internet:false,isIOS:false,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'http-stream');
+assert(source.includes('"binaryWebSocketDefault":lan')); 
 console.log('PASS: adaptive binary window and safe smart transport selection');
 
 
@@ -222,7 +227,9 @@ const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
  binaryFinish.ctx.binaryUpload=async()=>{binaryFinish.commitBinary(parallelData);return crypto.createHash('sha256').update(parallelData).digest('hex')};
  binaryFinish.nodes.files.files=[file('binary-finish.mov',parallelData)];await binaryFinish.nodes.files.onchange();
  assert.equal(binaryFinish.starts.length,1);assert.equal(binaryFinish.stats().finishAttempts,2);assert.equal(binaryFinish.stats().cancels,0);assert.equal(binaryFinish.completed.length,1);assert(binaryFinish.completed[0].data.equals(parallelData));assert(!binaryFinish.messages.some(x=>x.error));
- console.log('PASS: binary disconnect falls back to HTTP Parallel; lost binary finish response does not duplicate file');
+ const forceHttp=harness({ua:iphone,expectedChunk:4194304,parallel:true,binary:true});forceHttp.ctx.crypto=crypto.webcrypto;forceHttp.ctx.WebSocket=function(){};forceHttp.ctx.URLSearchParams=URLSearchParams;forceHttp.ctx.location={protocol:'http:',hostname:'192.168.1.10',search:'?binaryws=0'};
+ forceHttp.ctx.binaryUpload=async()=>{assert.fail('binaryws=0 must not use binary')};forceHttp.nodes.files.files=[file('forced-http.mov',parallelData)];await forceHttp.nodes.files.onchange();assert.equal(forceHttp.starts.length,1);assert.equal(forceHttp.starts[0]['X-OCP-Parallel'],'2');assert(forceHttp.completed[0].data.equals(parallelData));
+ console.log('PASS: binary disconnect falls back to HTTP Parallel; lost binary finish response does not duplicate file; forced HTTP override');
  const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:4*1024*1024});
  pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,4*1024*1024);
  const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:4*1024*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
