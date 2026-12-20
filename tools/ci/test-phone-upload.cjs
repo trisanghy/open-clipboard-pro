@@ -284,3 +284,42 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  cp.execFileSync('swift',[file],{stdio:'inherit'});
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
  }
+
+
+ // Run the actual positional writer against a private temporary payload.
+ {
+ const os=require('os'),path=require('path'),cp=require('child_process');
+ const start=source.indexOf('final class OCPBinarySegmentWriter {');
+ const end=source.indexOf('// One upload at a time',start);
+ assert(start>=0 && end>start);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-writer-'));
+ try {
+ const swift='import Foundation\n'+source.slice(start,end)+`
+ let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+ try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+ defer{try? FileManager.default.removeItem(at:root)}
+ let file=root.appendingPathComponent("payload")
+ precondition(FileManager.default.createFile(atPath:file.path,contents:nil,attributes:[.posixPermissions:0o600]))
+ let writer=try OCPBinarySegmentWriter(file:file,size:8)
+ try writer.write(Data([5,6,7,8]),offset:4)
+ try writer.write(Data([1,2,3,4]),offset:0)
+ let expected=Data([1,2,3,4,5,6,7,8])
+ let actual=try Data(contentsOf:file)
+ precondition(actual==expected)
+ for offset:Int64 in [-1,8,Int64.max,7] {
+     do{try writer.write(Data([9,9]),offset:offset);fatalError("invalid offset accepted")}catch{}
+ }
+ do{try writer.write(Data(),offset:0);fatalError("empty segment accepted")}catch{}
+ let unchanged=try Data(contentsOf:file)
+ precondition(unchanged==expected)
+ DispatchQueue.concurrentPerform(iterations:8){i in
+     try! writer.write(Data([UInt8(i+10)]),offset:Int64(i))
+ }
+ let concurrent=try Data(contentsOf:file)
+ precondition(concurrent==Data((10..<18).map{UInt8($0)}))
+ print("PASS: positional writer reverse order, invalid bounds and concurrent writes")
+ `;
+ const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
+ cp.execFileSync('swift',[file],{stdio:'inherit'});
+ } finally {fs.rmSync(dir,{recursive:true,force:true});}
+ }
