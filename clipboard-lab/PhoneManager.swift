@@ -499,7 +499,7 @@ enum OCPPhoneTransfer {
 }
 
 enum OCPHTTPBody {
-    enum Result {case incomplete,invalid,tooLarge,complete(Data)}
+    enum Result {case incomplete,invalid,tooLarge,complete(Data,Int)}
     static func chunked(_ bytes:Data,limit:Int)->Result {
         let crlf=Data([13,10])
         var cursor=bytes.startIndex
@@ -516,8 +516,8 @@ enum OCPHTTPBody {
             if n==0{
                 if bytes.endIndex-cursor<2{return .incomplete}
                 // Requests use no trailers; reject them rather than accepting ambiguous framing.
-                guard bytes[cursor]==13,bytes[cursor+1]==10,cursor+2==bytes.endIndex else{return .invalid}
-                return .complete(decoded)
+                guard bytes[cursor]==13,bytes[cursor+1]==10 else{return .invalid}
+                return .complete(decoded,cursor+2-bytes.startIndex)
             }
             guard n<=limit-decoded.count else{return .tooLarge}
             guard bytes.endIndex-cursor>=n+2 else{return .incomplete}
@@ -1158,7 +1158,9 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 let transfer=headers["transfer-encoding"]?.lowercased()
                 guard transfer==nil || (transfer=="chunked" && headers["content-length"]==nil) else{self.problem(c,id,400,"invalid_framing");return}
-                let length=Int(headers["content-length"] ?? "0") ?? -1
+                let lengthText=headers["content-length"] ?? "0"
+                guard !lengthText.isEmpty,lengthText.utf8.allSatisfy({(48...57).contains($0)}) else{self.problem(c,id,400,"invalid_framing");return}
+                let length=Int(lengthText) ?? -1
                 let streamPath=String(request[1]),streamID=streamPath.hasPrefix("/upload-stream/") ? UUID(uuidString:String(streamPath.dropFirst("/upload-stream/".count))) : nil
                 let streaming=String(request[0])=="POST" && streamID != nil
                 guard !streaming || streamPath.hasPrefix("/upload-stream/") else{self.problem(c,id,400,"invalid_framing");return}
@@ -1178,7 +1180,10 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 if transfer=="chunked"{
                     switch OCPHTTPBody.chunked(Data(all[boundary.upperBound...]),limit:self.maxBody){
-                    case .complete(let body):self.route(c,id,String(request[0]),String(request[1]),headers,body);return
+                    case .complete(let body,let consumed):
+                        let end=boundary.upperBound+consumed
+                        if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
+                        self.route(c,id,String(request[0]),String(request[1]),headers,body);return
                     case .invalid:self.problem(c,id,400,"invalid_framing");return
                     case .tooLarge:self.problem(c,id,413,"invalid_framing");return
                     case .incomplete:break
