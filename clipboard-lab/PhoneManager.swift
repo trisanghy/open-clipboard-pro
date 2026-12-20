@@ -1348,7 +1348,7 @@ private final class OCPPhoneSession:ObservableObject {
                     b.removeFirst(h+4+n)
                     if n==0 {
                         guard pending.endBinary(id) else{send("error:incomplete_file"){self.close(id)};return}
-                        send("complete"){self.close(id)};return
+                        send("complete:"+pending.id.uuidString.lowercased()+":"+String(pending.size)){self.close(id)};return
                     }
                     guard let segment=Self.parseBinaryFileSegment(payload,fileSize:pending.size) else{
                         pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
@@ -1356,7 +1356,7 @@ private final class OCPPhoneSession:ObservableObject {
                     }
                     pending.acceptBinaryAsync(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256){result in
                         guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
-                        if result=="ack"{send("ack:"+String(segment.offset)){consume(b)}}
+                        if result=="ack"{send("ack:"+pending.id.uuidString.lowercased()+":"+String(segment.offset)+":"+String(segment.payload.count)){consume(b)}}
                         else{pending.cancelBinary(id);if self.upload === pending{self.upload=nil};send("error:"+result){self.close(id)}}
                     }
                     return
@@ -1947,6 +1947,47 @@ function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,interne
   baseline=rate;baselineRTT=rtt;target=Math.min(max,target+(internet?1:2));return target
  }};
 }
+async function binarySegmentFrame(file,offset,end){
+ const data=await file.slice(offset,end).arrayBuffer();
+ if(!Number.isSafeInteger(offset)||offset<0||data.byteLength!==end-offset||!data.byteLength||data.byteLength>4194304)throw Error("Invalid binary segment");
+ const hash=await segmentSHA256(data);
+ if(!/^[0-9a-f]{64}$/i.test(hash))throw Error("Invalid SHA-256");
+ const header=new Uint8Array(44),view=new DataView(header.buffer);
+ view.setUint32(0,Math.floor(offset/4294967296));view.setUint32(4,offset%4294967296);view.setUint32(8,data.byteLength);
+ for(let i=0;i<32;i++)header[12+i]=parseInt(hash.slice(i*2,i*2+2),16);
+ return new Blob([header,data]);
+}
+async function binaryUpload(file,id,progress,metrics){
+ const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
+ const ws=new WebSocket(url,["ocp-file-v3",key]);let waiter=null,failure=null;
+ const fail=e=>{failure=e;if(waiter)waiter.reject(e)};
+ ws.onerror=()=>fail(Error("Binary WebSocket error"));ws.onclose=()=>fail(Error("Binary WebSocket disconnected"));
+ ws.onmessage=e=>{if(waiter)waiter.resolve(e.data);else fail(Error("Unexpected binary ACK"))};
+ const wait=(action)=>new Promise((resolve,reject)=>{
+  if(failure){reject(failure);return}
+  const timer=setTimeout(()=>finish(Error("Binary WebSocket timeout")),60000);
+  const poll=setInterval(()=>{try{checkUploadCancelled()}catch(e){finish(e)}},100);
+  const finish=(error,value)=>{clearTimeout(timer);clearInterval(poll);waiter=null;error?reject(error):resolve(value)};
+  waiter={resolve:v=>finish(null,v),reject:e=>finish(e)};
+  try{action()}catch(e){finish(e)}
+ });
+ try{
+  await wait(()=>{ws.onopen=()=>waiter?.resolve("open");if(ws.readyState===1)waiter.resolve("open")});
+  if(ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
+  const session=id.toLowerCase();
+  for(let offset=0;offset<file.size;){
+   checkUploadCancelled();const end=Math.min(file.size,offset+4194304);
+   const frame=await binarySegmentFrame(file,offset,end);checkUploadCancelled();
+   const deadline=Date.now()+60000;
+   while(ws.bufferedAmount>0){checkUploadCancelled();if(failure)throw failure;if(Date.now()>deadline)throw Error("Binary backpressure timeout");await new Promise(r=>setTimeout(r,20))}
+   const start=performance.now();const ack=await wait(()=>{ws.send(frame);metrics.submittedBytes=(metrics.submittedBytes||0)+end-offset});
+   if(ack!=="ack:"+session+":"+offset+":"+(end-offset))throw Error(String(ack||"Invalid binary ACK"));
+   checkUploadCancelled();metrics.ackMs=(metrics.ackMs||0)+performance.now()-start;metrics.segments=(metrics.segments||0)+1;offset=end;progress(offset);
+  }
+  const complete=await wait(()=>ws.send(new ArrayBuffer(0)));
+  if(complete!=="complete:"+session+":"+file.size)throw Error(String(complete||"Binary completion missing"));
+ }finally{ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close()}
+}
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
@@ -1958,9 +1999,10 @@ async function uploadFiles(prepare){
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false, fallbackReason="",serverMax=8;
   const internet=internetUploadProfile(),adaptive=internet;
+  const binaryExperimental=!internet&&typeof WebSocket==="function"&&new URLSearchParams(location.search).get("binaryws")==="1";
   const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof Blob!=="undefined"&&typeof Blob.prototype.arrayBuffer==="function"&&(typeof Worker==="function"||!!globalThis.crypto?.subtle);
-  if((!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
+  if(!binaryExperimental&&(!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
    msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
    try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(32,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
@@ -1984,6 +2026,10 @@ async function uploadFiles(prepare){
   // Parallel transfer remains disabled until both endpoints implement segment integrity.
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
+  if(binaryExperimental){
+   transferMode="Binary WebSocket";liveTransfer.lanes=1;await binaryUpload(f,upload,progress,liveTransfer);
+   const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
+  }
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
    const memoryGiB=Number(navigator.deviceMemory)||0, budgetBytes=internet?33554432:memoryGiB>=8?134217728:memoryGiB>=4?67108864:33554432;
