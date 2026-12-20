@@ -35,7 +35,7 @@ assert(appearance.includes('store.applyCustomAccent(rgb)') && appearance.include
 assert(desktop.includes('Button(action:save)') && desktop.includes('Button(action:onCancel)') && desktop.includes('customThemeRGB'));
 assert(!appearance.includes('frame(width:26,height:26)') && !appearance.includes('SmoothAccentPicker('));
 assert((appearance.match(/OCPThemeGrid\(/g)||[]).length===1 && !appearance.includes('Picker(store.tr("Custom accent")'));
-assert(desktop.includes('pointerURL("ocp-arm64")') && desktop.includes('pointerURL("ocp-verified")'));
+assert(desktop.includes('pointerURL("ocp-lab-arm64")') && desktop.includes('pointerURL("ocp-lab-universal")'));assert(!desktop.includes('pointerURL("ocp-arm64")') && !desktop.includes('pointerURL("ocp-verified")'));
 assert(desktop.includes('guard supportsARM64,p.architecture'));
 const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
 assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:320,height:320).padding(12)'));
