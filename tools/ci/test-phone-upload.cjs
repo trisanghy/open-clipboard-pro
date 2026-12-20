@@ -434,8 +434,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  try {
  const swift='import Foundation\nimport CryptoKit\n'+source.slice(start,end)+`
  enum OCPPhoneTransfer {static let chunkSize=4194304;static func safeName(_ name:String)->String{name}}
- extension OCPBinarySegmentWriter {func failForTest()throws{try handle.close()}}
- extension OCPPhoneUpload {func failForTest()throws{try binaryWriter!.failForTest()}}
+ extension OCPPhoneUpload {func failForTest()throws{binaryWriter?.close()}}
  let owner=UUID(),other=UUID()
  let upload=try OCPPhoneUpload(name:"test",size:8)
  try upload.beginBinary(owner)
