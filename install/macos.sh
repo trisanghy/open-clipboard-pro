@@ -252,13 +252,25 @@ ocp_preserve_signing() {
 stage=$(mktemp -d "$folder/.ocp-install.XXXXXX")
 ditto "$app" "$stage/new.app"
 codesign --verify --deep --strict "$stage/new.app"
+# The downloaded DMG and app have already been verified.
+# Remove only the quarantine attribute on this staged application.
+/usr/bin/xattr -dr com.apple.quarantine "$stage/new.app" 2>/dev/null || true
 migrated=0
 old_info=""
 if [[ -d "$dest" ]]; then old_info=$(/usr/bin/codesign -dv --verbose=4 "$dest" 2>&1); fi
-ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
+# Stable artifacts are ad-hoc signed. Keep an existing certificate identity
+# through the shared signing policy, and allow verified ad-hoc installs only
+# when there is no certificate identity to preserve.
+incoming_info=$(/usr/bin/codesign -dv --verbose=4 "$stage/new.app" 2>&1)
+if [[ -z "${OCP_SIGN_IDENTITY:-}" ]] && printf '%s\n' "$incoming_info" | grep -q '^Signature=adhoc$' &&
+   { [[ ! -e "$dest" ]] || printf '%s\n' "$old_info" | grep -q '^Signature=adhoc$'; }; then
+  echo 'Using verified ad-hoc signature. macOS may request privacy consent.'
+else
+  ocp_preserve_signing "$dest" "$stage/new.app" "$stage"
+fi
 new_info=$(/usr/bin/codesign -dv --verbose=4 "$stage/new.app" 2>&1)
-if printf '%s\n' "$new_info" | grep -q '^Signature=adhoc$' || ! printf '%s\n' "$new_info" | grep -q '^Authority='; then
-  echo 'Refusing ad-hoc replacement; previous application retained.' >&2; exit 1
+if ! printf '%s\n' "$new_info" | grep -q '^Signature=adhoc$' && ! printf '%s\n' "$new_info" | grep -q '^Authority='; then
+  echo 'Unrecognized application signature; previous application retained.' >&2; exit 1
 fi
 if printf '%s\n' "$old_info" | grep -q '^Signature=adhoc$' && ! printf '%s\n' "$new_info" | grep -q '^Signature=adhoc$'; then
   migrated=1
@@ -364,5 +376,20 @@ shortcut="$HOME/Desktop/$name"
 if [[ -d "$HOME/Desktop" && ! -e "$shortcut" && ! -L "$shortcut" ]]; then
   ln -s "$dest" "$shortcut" || echo "Desktop shortcut not created."
 fi
-echo "Existing privacy consent is not reset. Grant Accessibility/Input Monitoring only if macOS or the app reports missing permission."
+# Allow incoming LAN connections for this application when the macOS firewall is on.
+fw=/usr/libexec/ApplicationFirewall/socketfilterfw
+if [[ -x "$fw" ]] && "$fw" --getglobalstate 2>/dev/null | /usr/bin/grep -qi 'enabled'; then
+  if ! "$fw" --getappblocked "$dest" 2>/dev/null | /usr/bin/grep -qi 'allowed'; then
+    if [[ -t 0 || -r /dev/tty ]]; then
+      if /usr/bin/sudo "$fw" --add "$dest" && /usr/bin/sudo "$fw" --unblockapp "$dest"; then
+        echo 'Firewall access enabled for Open Clipboard Pro.'
+      else
+        echo 'Firewall permission was not granted. Check Firewall settings if LAN sharing is blocked.' >&2
+      fi
+    else
+      echo 'Firewall permission requires an interactive terminal.' >&2
+    fi
+  fi
+fi
+echo 'Existing privacy consent is preserved. macOS requires your approval for Accessibility and Input Monitoring.'
 

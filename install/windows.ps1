@@ -37,6 +37,7 @@ $dest=Join-Path $dir 'OpenClipboardPro.exe'
 try {
  Invoke-WebRequest -UseBasicParsing -Uri $a[0].browser_download_url -OutFile $tmp
  if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne $a[0].digest.Substring(7)){throw 'Checksum mismatch'}
+ Unblock-File -LiteralPath $tmp -ErrorAction SilentlyContinue
  if(Test-Path $dest){[System.IO.File]::Replace($tmp,$dest,$null)}else{[System.IO.File]::Move($tmp,$dest)}
  $ws=New-Object -ComObject WScript.Shell
  $menu=[Environment]::GetFolderPath('Programs')
@@ -49,6 +50,26 @@ try {
   if((Test-Path -LiteralPath $linkPath) -and $desktopLink.TargetPath -ne $dest){Write-Warning 'Existing desktop shortcut preserved.'}
   else{$desktopLink.TargetPath=$dest;$desktopLink.WorkingDirectory=$dir;$desktopLink.IconLocation="$dest,0";$desktopLink.Save()}
  }
+ # Permit only this executable on the Private network profile. Windows may show UAC.
+ try {
+  $ruleName='OpenClipboardPro-Private-In-TCP'
+  $rule=Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
+  $filter=if($rule){$rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue}
+  if(-not $rule -or $filter.Program -ne $dest -or $rule.Enabled -ne 'True' -or $rule.Profile -ne 'Private'){
+   $quotedDest="'"+$dest.Replace("'","''")+"'"
+   $firewallScript=@"
+`$ErrorActionPreference='Stop'
+`$name='OpenClipboardPro-Private-In-TCP'
+`$program=$quotedDest
+`$existing=Get-NetFirewallRule -Name `$name -ErrorAction SilentlyContinue
+if(`$existing){Remove-NetFirewallRule -Name `$name}
+New-NetFirewallRule -Name `$name -DisplayName 'Open Clipboard Pro (Private LAN)' -Direction Inbound -Action Allow -Profile Private -Protocol TCP -Program `$program | Out-Null
+"@
+   $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($firewallScript))
+   $permission=Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Wait -PassThru
+   if($permission.ExitCode -ne 0){Write-Warning 'Private LAN firewall permission was not granted.'}
+  }
+ } catch { Write-Warning 'Private LAN firewall permission was not granted. LAN sharing may require firewall approval.' }
  Start-Process $dest
  Write-Host "Installed: $dest"
 } finally { if(Test-Path $tmp){Remove-Item -LiteralPath $tmp -Force} }

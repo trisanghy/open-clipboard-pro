@@ -10,26 +10,25 @@ Quản lý clipboard trên điện thoại qua mã QR (nội bộ Wi-Fi/LAN và 
 
 [**🇻🇳 Tiếng Việt**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.md) · [**🇬🇧 English**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.en.md) · [**🇨🇳 简体中文**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.zh-CN.md) · [**🇯🇵 日本語**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ja.md) · [**🇰🇷 한국어**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ko.md) · [**🇷🇺 Русский**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.ru.md) · [**🇪🇸 Español**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.es.md) · [**🇫🇷 Français**](https://github.com/trisanghy/open-clipboard-pro/blob/main/README.fr.md)
 
-## Cài/cập nhật bằng một lệnh
+## Cài hoặc cập nhật Stable bằng một lệnh
 
-Một lệnh ưu tiên Stable mới nhất tương thích. Chỉ khi không có Stable hoặc thiếu DMG phù hợp mới chọn bản CI đã xác minh theo kiến trúc. Xác minh checksum, kiến trúc và chữ ký trước khi cài; giữ dữ liệu và vị trí cài đặt cũ.
+Mở Terminal trên Mac hoặc PowerShell/CMD trên Windows và dán lệnh tương ứng. Trình cài tải bản Stable mới nhất, xác minh SHA-256, đóng bản cũ và mở bản mới. Dữ liệu được giữ nguyên.
 
-**macOS — Terminal**
+**macOS**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p" --auto'
+curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh | /bin/bash -s -- --stable
 ```
 
-**Windows — CMD / PowerShell**
+**Windows**
 
-```bat
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
 ```
 
-**macOS tùy chọn:** `--auto` ưu tiên Stable; `--stable` chỉ dùng Stable, `--ci` hoặc `--universal` là lựa chọn thử nghiệm chủ động.
+Trình cài tự thiết lập quyền tường lửa cho ứng dụng khi cần. macOS có thể hỏi mật khẩu quản trị, Windows có thể hiện UAC. Quyền Trợ năng và Giám sát đầu vào trên macOS cần bạn chấp thuận trong Cài đặt hệ thống.
 
-[Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
-
+[Bản Stable mới nhất](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
 
 **Sao chép trên Mac. Dán ngay trên Windows. Và ngược lại.**
 
@@ -181,21 +180,7 @@ Phím tắt mở clipboard sử dụng Desktop đang hoạt động thay vì chu
 
 ## Cài đặt Stable mới nhất — macOS / Windows
 
-Chỉ cài bản phát hành Stable công khai; không chọn Lab, Preview hoặc artifact CI. Các trình cài kiểm tra SHA-256 trước khi thay thế ứng dụng. Trình cài tự đóng ứng dụng cũ trước khi cập nhật, giữ dữ liệu rồi mở bản mới.
-
-**macOS · Apple Silicon / Intel**
-
-```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh -o "$p"; /bin/bash "$p" --stable'
-```
-
-**Windows · x64 / x86 (CMD / PowerShell)**
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
-```
-
-[GitHub Releases](https://github.com/trisanghy/open-clipboard-pro/releases)
+Chỉ cài bản phát hành Stable công khai. Làm theo phần [Cài hoặc cập nhật Stable bằng một lệnh](#cài-hoặc-cập-nhật-stable-bằng-một-lệnh) ở đầu trang.
 
 ## Hệ sinh thái Trisanghy
 
