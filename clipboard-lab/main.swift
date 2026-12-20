@@ -4918,7 +4918,7 @@ func runStorageSelfTest() throws {
     let receivedPreview=OCPFilePreviewCache.raster(fileThumbnailFixture)
     try verify(receivedPreview != nil && (receivedPreview?.size.width ?? 0)<=128 && (receivedPreview?.size.height ?? 0)<=128,"received file bounded raster thumbnail")
     let receivedClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(fileThumbnailFixture.absoluteString.utf8)])],app:"Open Clipboard Phone",bundle:"")
-    try verify(receivedClip.kind=="File" && receivedClip.files.first==fileThumbnailFixture,"thumbnail preserves file payload")
+    try verify(receivedClip.kind=="Files" && receivedClip.files.first==fileThumbnailFixture,"thumbnail preserves file payload")
     try FileManager.default.removeItem(at:fileThumbnailFixture)
     try verify(OCPFilePreviewCache.raster(fileThumbnailFixture)==nil,"missing received file thumbnail fallback")
     let videoFixture=root.appendingPathComponent("video.mp4")
