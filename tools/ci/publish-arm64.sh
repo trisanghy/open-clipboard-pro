@@ -2,7 +2,7 @@
 # Runs only after verified ARM64 DMG and native launch/clipboard smoke.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-test "$GITHUB_REF" = refs/heads/main
+test "$GITHUB_REF" = refs/heads/experiment/ocp-double-buffering
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test "$(uname -m)" = arm64
 app='dist/stage/Open Clipboard Pro.app'
@@ -63,11 +63,11 @@ PY
     test "$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')" = "$commit" || return 1
     printf '%s\n' "$commit"; return 0
 }
-revision="$(publish preview-arm64 "$tmp/latest.json" macos-arm64/latest.json "$dmg" macos-arm64/OpenClipboardPro-arm64.dmg "$dmg.sha256" macos-arm64/OpenClipboardPro-arm64.dmg.sha256)"
+revision="$(publish lab-preview-arm64 "$tmp/latest.json" macos-arm64/latest.json "$dmg" macos-arm64/OpenClipboardPro-arm64.dmg "$dmg.sha256" macos-arm64/OpenClipboardPro-arm64.dmg.sha256)"
 python3 - "$tmp/latest.json" "$tmp/pointer.json" "$revision" <<'PY'
 import json,sys
 with open(sys.argv[2],'w') as f: json.dump(dict(schema=1,revision=sys.argv[3],preview=json.load(open(sys.argv[1]))),f)
 PY
-pointer="$(publish updates/ocp-arm64 "$tmp/pointer.json" verified-update.json)"
+pointer="$(publish updates/ocp-lab-arm64 "$tmp/pointer.json" verified-update.json)"
 git show "$pointer:verified-update.json" | cmp - "$tmp/pointer.json"
 echo "ARM64 UPDATE LIVE: $version build $GITHUB_RUN_NUMBER revision $revision"
