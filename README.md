@@ -2,9 +2,9 @@
 
 # Open Clipboard Pro
 
-### 0.2.8 — Tối ưu bộ nhớ macOS
+### 0.3.0 — Quản lý trên điện thoại, truyền tệp nhanh HTTP Parallel 8 và đồng bộ giao diện Windows
 
-Thumbnail tối đa 96 px, cache giới hạn 4 MiB, kích thước ảnh đọc từ metadata. Khởi động ẩn không dựng danh sách; giải phóng giao diện sau 10 giây ẩn. Ghi JSON theo từng mục và thay thế nguyên tử, trì hoãn ghi 0,8 giây; không đổi định dạng lịch sử, không giảm chất lượng dữ liệu gốc. Chưa chuyển sang SQLite; cần đo lại RAM trên thiết bị thật. [Bản phát hành mới nhất](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
+Quản lý clipboard trên điện thoại qua mã QR (nội bộ Wi-Fi/LAN và HTTPS Quick Tunnel với kiểm tra DNS-over-HTTPS khi hệ thống trả lỗi `-1003`). Tải tệp và thư mục đóng gói ZIP tốc độ cao qua HTTP Parallel 8 (4 MiB/phân đoạn, đọc buffer trực tiếp trên iOS/WebKit, bật `TCP_NODELAY`), hỗ trợ lưu vào Clipboard, Downloads, Desktop, Documents, Movies, Music và Pictures trên Mac. Giao diện web gọn hơn (đã bỏ hiển thị giao thức và chẩn đoán nâng cao); trên ứng dụng Mac tự động hủy lượt tải tệp đang chạy khi chuyển chế độ chia sẻ. Bổ sung ảnh xem trước cho tệp nhận được trên macOS và đồng bộ trình quản lý QR + giao diện native trên Windows. [Bản phát hành mới nhất](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
 
 ## 🌐 Languages / Ngôn ngữ
 
@@ -45,7 +45,7 @@ Bạn đang làm việc trên Mac nhưng cần chuyển một đoạn văn bản
 
 <p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> **[v0.2.7 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/tag/v0.2.8)** — Giao diện chính hỗ trợ 8 ngôn ngữ, dù một số hộp thoại và thông báo vẫn hiển thị bằng tiếng Anh. Các bài kiểm thử CI trên hai nền tảng đã đạt. Việc dán nội dung vào Word/Craft và đồng bộ qua LAN vẫn cần được kiểm tra thêm trên thiết bị thật.
+> **[v0.3.0 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/latest)** — Quản lý trên điện thoại qua QR (LAN/HTTPS), tải tệp nhanh HTTP Parallel 8 (4 MiB), giao diện web tinh gọn không hiển thị giao thức hay chẩn đoán nâng cao, tự động hủy lượt tải khi chuyển chế độ trên Mac, xem trước tệp nhận được và đồng bộ tính năng Windows.
 
 ## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
@@ -102,7 +102,9 @@ Khuyến nghị lệnh tự chọn Stable trước. Các liên kết macOS dư�
 |---|---|
 | macOS Apple Silicon (ARM64) | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-arm64/macos-arm64/OpenClipboardPro-arm64.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-arm64/verified-update.json) |
 | macOS Intel / Universal | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-builds/macos/OpenClipboardPro-universal.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-verified/verified-update.json) |
-| Windows | [Cài bằng một lệnh ở trên](#càicập-nhật-bằng-một-lệnh) · [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest) |\n\nStable v0.2.8 có DMG Universal, EXE Windows x64/x86 và ZIP portable tương ứng.
+| Windows | [Cài bằng một lệnh ở trên](#càicập-nhật-bằng-một-lệnh) · [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest) |
+
+Stable v0.3.0 có DMG Universal, EXE Windows x64/x86 và ZIP portable tương ứng.
 
 ## Cài đặt và cập nhật
 

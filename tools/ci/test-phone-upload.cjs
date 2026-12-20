@@ -3,6 +3,43 @@ const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
 const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
+
+assert(!/binaryWebSocket|upload-ws|ws-ticket|verifyWholeFileAsync|verifiedFileSHA256|X-OCP-Verify-Whole/.test(source));
+assert(!/workerSHA256|segmentSHA256|hashWaiters|WebAssembly|acquireWorker|X-OCP-SHA256/.test(script));
+const profileCode=script.slice(script.indexOf('const laneSteps='),script.indexOf('function recoverableTransportError('));
+const {laneSteps,fastPathProfile,adaptiveUploadController}=vm.runInNewContext(profileCode+';({laneSteps,fastPathProfile,adaptiveUploadController})');
+const mib=1048576;
+assert.deepEqual(laneSteps,[8]);
+assert.equal(fastPathProfile(true,false,32,100,0).initial,8);
+assert.equal(fastPathProfile(true,false,32,100,8).lanes,8);
+assert.equal(fastPathProfile(true,false,32,100,0).lanes,8);
+assert.equal(fastPathProfile(true,false,32,100,0,64*mib).lanes,8);
+assert.equal(fastPathProfile(true,false,32,3,0,64*mib).lanes,3);
+let ctl=adaptiveUploadController(32,100,4*mib,false,128*mib,32);
+assert.equal(ctl.target,8);
+assert.equal(ctl.max,8);
+for(const rate of [30,30,34,34,39,44,49]) {
+ assert.equal(ctl.observe(rate,50,0),8);
+}
+assert.equal(ctl.optimal,8);
+assert.equal(ctl.observe(20,150,1),8);
+ctl=adaptiveUploadController(32,100,4*mib,false,16*mib,8);
+assert.equal(ctl.max,4);assert.equal(ctl.target,4);
+assert.equal(adaptiveUploadController(32,1,4*mib).target,1);
+console.log('PASS: HTTP Parallel capped at 8 lanes with bounded memory and zero SHA-256/WASM code');
+const uploadPath=script.slice(script.indexOf('async function uploadFiles('),script.indexOf('async function benchmarkNetwork('));
+assert(!/workerSHA256|segmentSHA256|hashWaiters|acquireWorker|X-OCP-SHA256/.test(uploadPath));
+assert(uploadPath.includes('serverMax=Math.min(8,'));
+assert.equal(adaptiveUploadController(8,100,4*mib,false,128*mib,8).max,8);
+// Verify parser remainder ownership and cleanup on every connection lifecycle.
+assert(source.includes('let end=boundary.upperBound+length'));
+assert(source.includes('if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}'));
+assert(source.includes('if !data.isEmpty {parseHTTP(c,id,data);return}'));
+assert(source.includes('if ended {self.close(id)} else {self.receiveHTTP(c,id,all)}'));
+assert(source.includes('pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id)'));
+assert(source.includes('pendingHTTPBytes.removeAll()'));
+assert(source.includes('Date().timeIntervalSince(last)>=60'));
+assert(source.includes('transfer=="chunked" && headers["content-length"]==nil'));
 const desktop=fs.readFileSync('clipboard-lab/main.swift','utf8');
 assert(!/\.magenta\b/.test(desktop), 'SwiftUI Color has no magenta member');
 assert(desktop.includes('Color(red:1,green:0,blue:1)'), 'Explicit RGB magenta in color wheel');
@@ -14,8 +51,8 @@ assert(desktop.includes('guard !store.floating,!rowMenuTracking else{return}'));
 assert(desktop.includes('controller.trackRowMenu {NSMenu.popUpContextMenu'));
 assert(desktop.includes('!auxiliaryWindows.values.contains(where:{$0.isVisible})'));
 assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(geo.size)'));
-assert(desktop.includes('Timer.scheduledTimer(withTimeInterval: 900, repeats: true)'));
-assert(desktop.includes('Date().timeIntervalSince(lastAutomaticCheck) >= 900'));
+assert(desktop.includes('Timer.scheduledTimer(withTimeInterval: 60, repeats: true)'));
+assert(desktop.includes('Date().timeIntervalSince(lastAutomaticCheck) >= 60'));
 // Both update channels are scanned independently; errors must remain visible.
 assert(desktop.includes('async let arm = scanNative()') && desktop.includes('async let universal = scanChannel("Universal")') && desktop.includes('UUID().uuidString'));
 assert(desktop.includes('for attempt in 0..<3') && desktop.includes('no-cache, no-store, max-age=0'));
@@ -35,7 +72,13 @@ assert(appearance.includes('store.applyCustomAccent(rgb)') && appearance.include
 assert(desktop.includes('Button(action:save)') && desktop.includes('Button(action:onCancel)') && desktop.includes('customThemeRGB'));
 assert(!appearance.includes('frame(width:26,height:26)') && !appearance.includes('SmoothAccentPicker('));
 assert((appearance.match(/OCPThemeGrid\(/g)||[]).length===1 && !appearance.includes('Picker(store.tr("Custom accent")'));
-assert(desktop.includes('pointerURL("ocp-arm64")') && desktop.includes('pointerURL("ocp-verified")'));
+assert(desktop.includes('freshPointer("ocp-arm64")') && desktop.includes('freshPointer("ocp-verified")'));assert(desktop.includes('git/ref/heads/updates/'));
+const pointerLoader=desktop.split('static func freshPointer(')[1].split('static func staticVerifiedPreview')[0];assert(pointerLoader.includes('api.github.com') && pointerLoader.includes('ref.object.sha') && pointerLoader.includes('/verified-update.json'));
+assert(pointerLoader.includes('validHash(ref.object.sha,40)') && pointerLoader.includes('UUID().uuidString'));
+assert(pointerLoader.includes('catch { return try await json(pointerURL(channel)'));
+assert(desktop.includes('URLSessionConfiguration.ephemeral') && desktop.includes('config.urlCache=nil') && desktop.includes('.reloadIgnoringLocalCacheData'));
+assert(desktop.includes('nativeA != nativeB { return nativeA }'));
+assert(desktop.includes('p.sha256==pointer.preview.sha256') && desktop.includes('codesign'));assert(desktop.includes('guard warnings.isEmpty else { throw fail'));assert(!desktop.includes('freshLabPointer("ocp-lab-arm64")') && !desktop.includes('freshLabPointer("ocp-lab-universal")'));
 assert(desktop.includes('guard supportsARM64,p.architecture'));
 const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
 assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:320,height:320).padding(12)'));
@@ -75,92 +118,103 @@ assert(!source.includes('awaitingApproval') && !source.includes('approvePhone()'
 const phoneButton=source.split('private struct OCPPhoneButton:ButtonStyle')[1].split('func ocpPhoneTunnelSelfTest')[0];
 assert(!phoneButton.includes('strokeBorder') && !phoneButton.includes('.overlay('));
 assert(page.includes('maximum-scale=1') && page.includes('touch-action:manipulation') && page.includes('font-size:16px'));
-assert(source.includes('chunk=ios?4*1024*1024:8*1024*1024') && source.includes('attempts=5') && source.includes('attempt===attempts-1'));
 assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await readUploadSlice(f,offset,end,ios)'));
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
-assert(script.includes('xhr.open("POST","/upload-stream/"+upload,true)') && script.includes('if(!ios&&!safari&&f.size>0)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
+assert(script.includes('experimentalWebKit?await readUploadSlice(f,offset,end,isIOS):f.slice(offset,end)'));
+assert(script.includes('hashQueueDepth') && script.includes('readyQueueDepth'));
+assert(source.includes('guard sameSelection || newerSelection') && source.includes('seenUploadRequests.contains(requestKey)'));
+assert(!source.includes('Self.segmentHashQueue.async'));
+assert(source.includes('Darwin.pwrite(handle.fileDescriptor') && source.includes('parallelWriter?.close()'));
+
+assert(source.includes('activeTCPConnections') && source.includes('totalTCPConnections'));
+assert(source.includes('headers["x-ocp-restart-session"]') && source.includes('pending.belongsToDevice(requestDeviceID)'));
+assert(source.includes('pending.requestID==requestID') && source.includes('payloadRecorded:measuring != nil'));
+assert(source.includes('try handle.close()') && source.includes('actual.int64Value==size'));
+assert(source.includes('keepAlive:headers["connection"]?.lowercased() != "close"'));
+assert(page.includes('value="desktop">Desktop trên Mac') && page.includes('value="documents">Documents trên Mac') && page.includes('value="movies">Movies trên Mac') && page.includes('value="music">Music trên Mac') && page.includes('value="pictures">Pictures trên Mac'));
+assert(script.includes('ocp.phone.upload.destination.v2') && script.includes('ocp.phone.device.id.v1') && script.includes('localStorage.setItem(destinationSlot'));
+assert(script.includes('"X-OCP-Device-ID":deviceID') && script.includes('request("/upload/preference"'));
+
+assert(source.includes('destinationPreferences') && source.includes('setDestinationPreference') && source.includes('destinationPreference(requestDeviceID)'));
+assert(source.includes('pending.saveDestination=requestedDestination') && source.includes('FileManager.SearchPathDirectory') && source.includes('publishSavedFileURL(destination)'));
+const destinationCode=script.slice(script.indexOf('const destinationSlot'),script.indexOf('let busy='));
+const destinationModel=vm.runInNewContext(destinationCode+';({validDestination,localDestination})',{localStorage:{getItem:()=>null,setItem:()=>{}}});
+for(const value of ['clipboard','downloads','desktop','documents','movies','music','pictures'])assert(destinationModel.validDestination(value));
+assert(!destinationModel.validDestination('token-or-other-secret'));
 const uploadScript=script.slice(script.indexOf('function uploadAck('),script.indexOf('setInterval(()=>{if(ended'));
 const id='12345678-1234-1234-1234-123456789012';
 function file(name,bytes){const blob=new Blob([bytes]);Object.defineProperty(blob,'name',{value:name});return blob}
-function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommit=false,dropFinish=false,failRead=false,cancel=false,streamFail=false}){
- let ctx,active=null,completed=[],attempts=0,maxChunk=0,reads=0,requests=0,finishAttempts=0,cancels=0,streams=0;
- let readFailed=false,ackDropped=false,finishDropped=false,failed=0;
- const messages=[],nodes={files:{files:[],value:''},cancelupload:{},folders:{files:[],value:''}};
- let sequence=0;const uuid=()=>id.slice(0,-4)+String(++sequence).padStart(4,'0');
- class FakeReader {
-  readAsArrayBuffer(blob){reads++;
-   if(failRead&&!readFailed){readFailed=true;this.error=Error('provider failed');return queueMicrotask(()=>this.onerror())}
-   blob.arrayBuffer().then(result=>{this.result=result;this.onload()},err=>{this.error=err;this.onerror()});
-  }
-  abort(){this.onabort()}
- }
- function handle(path,buffer){
-  attempts++;assert(active,'active upload required');assert(buffer instanceof ArrayBuffer,'network receives fully materialized ArrayBuffer, never lazy Blob');
-  const offset=Number(path.split('/').pop()),data=Buffer.from(buffer);maxChunk=Math.max(maxChunk,data.length);
-  assert(data.length<=expectedChunk,'bounded payload');
-  if(cancel){ctx.uploadCancelled=true;return {abort:true}}
-  if(failed<failures){failed++;return {error:true}}
-  if(offset===active.received){active.chunks.push(data);active.last={offset,data};active.received+=data.length;}
-  else assert(active.last && offset===active.last.offset && active.last.data.equals(data),'retry is byte-identical');
-  if(dropAfterCommit&&!ackDropped){ackDropped=true;return {error:true}}
-  return {status:200,text:String(active.received)}
- }
- class FakeXHR {
-  constructor(){this.status=0;this.upload={}}
-  open(method,path){this.path=path}
-  setRequestHeader(){}
-  send(buffer){if(this.path.startsWith('/upload-stream/')){streams++;assert(buffer instanceof Blob);buffer.arrayBuffer().then(raw=>{if(streamFail){active.received=1024;active.chunks=[Buffer.from(raw).subarray(0,1024)];this.onerror();return}assert.equal(raw.byteLength,active.size);completed.push({name:active.name,data:Buffer.from(raw)});active=null;this.status=200;this.responseText=JSON.stringify({items:[]});this.onload()});return}const res=handle(this.path,buffer);queueMicrotask(()=>{if(res.abort)this.onabort();else if(res.error)this.onerror();else{this.status=res.status;this.responseText=res.text;this.onload()}})}
-  abort(){this.onabort()}
- }
- const fetch=async(path,opts)=>{const res=handle(path,opts.body);if(res.error||res.abort)throw Error('connection lost');return {status:res.status,ok:true,text:async()=>res.text}};
+
+function harness({ua,parallel=true,streaming=false,failStreaming=false,dropStart=false,dropAck=false,dropFinish=false,failParallel=false,cancel=false,badChecksum=false}){
+ let active=null,sequence=0,concurrent=0,peak=0,retries=0,cancels=0,starts=0,finishes=0,ctx;
+ const completed=[],reports=[],messages=[],nodes={files:{files:[],value:''},folders:{files:[],value:''},cancelupload:{}},final=new Map();
  const response=(text,json)=>({text:async()=>text,json:async()=>json});
+ const error=(http,code)=>Object.assign(Error(code),{http,code,retryable:http===429||http>=500});
+ const digest=data=>crypto.createHash('sha256').update(data).digest('hex');
+ class Reader{readAsArrayBuffer(blob){blob.arrayBuffer().then(v=>{this.result=v;this.onload()},e=>{this.error=e;this.onerror()})}abort(){this.onabort()}}
  const request=async(path,opts={})=>{
-  requests++;
+  if(path==='/upload/capabilities')return response('',{version:2,parallelSegments:parallel,streamingSegments:streaming,streamChunkBytes:32*mib,iosStreamChunkBytes:16*mib,segmentIntegrity:false,maxConnections:8,chunkBytes:4*mib,receiverBufferBytes:128*mib});
   if(path==='/upload/start'){
-   assert(!active);active={id:uuid(),name:decodeURIComponent(opts.headers['X-OCP-Filename']),size:Number(opts.headers['X-OCP-Size']),received:0,chunks:[]};
+   const h=opts.headers;assert(h['X-OCP-Request-ID']);assert(!h['X-OCP-Verify-Whole']);
+   if(active?.requestID===h['X-OCP-Request-ID'])return response(active.id);
+   if(active){assert.equal(h['X-OCP-Restart-Session'],active.id);assert.equal(h['X-OCP-Restart'],'1')}
+   const isStream=h['X-OCP-Parallel']==='3';
+   const segSize=isStream?Number(h['X-OCP-Segment-Bytes']):4*mib;
+   starts++;active={id:id.slice(0,-4)+String(++sequence).padStart(4,'0'),requestID:h['X-OCP-Request-ID'],size:Number(h['X-OCP-Size']),parallel:h['X-OCP-Parallel']==='2'||isStream,streaming:isStream,segSize,segments:new Map(),received:0};
+   if(dropStart){dropStart=false;throw Error('network lost start acknowledgement')}
    return response(active.id);
   }
-  if(path.endsWith('/status')){assert(active);return response(String(active.received))}
-  if(path.endsWith('/cancel')){cancels++;active=null;return response('')}
-  if(path.endsWith('/finish')){
-   finishAttempts++;
-   if(active){if(active.received!==active.size){const e=Error('incomplete');e.code='incomplete_file';e.http=409;throw e}completed.push({name:active.name,data:Buffer.concat(active.chunks)});active=null;}
-   if(dropFinish&&!finishDropped){finishDropped=true;throw Error('lost finish response')}
+  const [,_,sid,operation]=path.split('/');
+  if(operation==='metrics'){if(final.has(sid))return response('',final.get(sid));if(active?.id===sid)return response('',{active:true,receivedBytes:active.received,writtenBytes:active.received,acknowledgedBytes:active.received});throw error(404,'not_found')}
+  if(operation==='cancel'){assert.equal(active?.id,sid);active=null;cancels++;return response('')}
+  if(operation==='finish'){
+   finishes++;assert(!opts.headers?.['X-OCP-SHA256']);
+   if(active?.id===sid){assert.equal(active.received,active.size);const data=Buffer.concat([...active.segments].sort((a,b)=>a[0]-b[0]).map(x=>x[1]));completed.push(data);final.set(sid,{active:false,receivedBytes:data.length,writtenBytes:data.length,acknowledgedBytes:data.length,diskWriteBytes:data.length,checksumBytes:0});active=null}
+   else assert(final.has(sid),'finish retry uses the same ID');
+   if(dropFinish){dropFinish=false;throw Error('network lost finish response')}
    return response('',{items:[]});
   }
-  throw Error('unexpected request: '+path)
+  assert.equal(sid,active?.id);
+  if(operation==='status')return response(String(active.received));
+  const session=active,offset=Number(operation);
+  if(/iPhone|iPad|iPod/i.test(ua))assert(opts.body instanceof ArrayBuffer,'iOS must send materialized ArrayBuffer, not lazy Blob');
+  const data=Buffer.from(opts.body instanceof Blob?await opts.body.arrayBuffer():opts.body);
+  assert(!opts.headers['X-OCP-SHA256']);assert.equal(offset%session.segSize,0);assert.equal(data.length,Math.min(session.segSize,session.size-offset));
+  if(cancel){ctx.uploadCancelled=true;throw Error('network cancelled')}
+  if(badChecksum)throw error(400,'invalid_segment');
+  if(session.streaming&&failStreaming)throw error(503,'stream_network');
+  if(!session.streaming&&session.parallel&&failParallel)throw error(503,'network');
+  if(!session.parallel)assert(offset<=session.received);
+  concurrent++;peak=Math.max(peak,concurrent);await new Promise(r=>setTimeout(r,offset%(8*mib)===0?12:1));concurrent--;
+  if(session.segments.has(offset)){assert(session.segments.get(offset).equals(data));retries++}else{session.segments.set(offset,data);session.received+=data.length;if(dropAck){dropAck=false;throw Error('lost segment acknowledgement')}}
+  return response(String(offset+data.length));
  };
- ctx={console,Blob,ArrayBuffer,TextEncoder,FileReader:FakeReader,AbortController,navigator:{userAgent:ua,platform,maxTouchPoints:touch},XMLHttpRequest:FakeXHR,fetch,$:name=>nodes[name]||(nodes[name]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,key:'key',tr:(a,b)=>a,msg:(value,error=false)=>messages.push({value,error}),setBusy:()=>{},bytes:n=>String(n),setTimeout:(fn,ms)=>setTimeout(fn,ms<3000?0:ms),clearTimeout,confirm:()=>true,endSession:()=>{ctx.ended=true},update:()=>{},request,pumpPreviews:()=>{}};
- vm.createContext(ctx);vm.runInContext(uploadScript,ctx);
- return {ctx,nodes,messages,completed,stats:()=>({attempts,maxChunk,reads,requests,finishAttempts,cancels,streams,failed,ackDropped,finishDropped,readFailed})}
+ ctx={console:{info(){}},Blob,ArrayBuffer,Uint8Array,Uint32Array,TextEncoder,AbortController,performance,crypto:crypto.webcrypto,FileReader:Reader,navigator:{userAgent:ua,deviceMemory:8},setInterval,clearInterval,setTimeout:(fn,ms)=>setTimeout(fn,ms<3000?0:ms),clearTimeout,$:name=>nodes[name]||(nodes[name]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,currentUploadAbort:null,deviceID:'test-device',key:'test',tr:(a,b)=>a,msg:(value,error=false)=>messages.push({value,error}),setBusy(){},bytes:String,update(){},request,pumpPreviews(){}};
+ vm.createContext(ctx);vm.runInContext(uploadScript,ctx);ctx.showTransferMetrics=r=>reports.push(r);
+ return {ctx,nodes,reports,messages,completed,stats:()=>({starts,finishes,cancels,peak,retries})}
 }
-const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1';
 const android='Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36';
-const {ctx}=harness({ua:iphone,expectedChunk:4*1024*1024});
+const {ctx}=harness({ua:iphone});
 (async()=>{
- const data=crypto.randomBytes(5*1024*1024+123),short=crypto.randomBytes(512*1024+17);
- const h=harness({ua:iphone,expectedChunk:4*1024*1024,failures:4,dropAfterCommit:true,dropFinish:true,failRead:true});
- h.nodes.files.files=[file('video lớn.mov',data),file('ảnh.jpg',short),file('rỗng.txt',Buffer.alloc(0))];
- await h.nodes.files.onchange();
- assert.equal(h.completed.length,3);assert(h.completed[0].data.equals(data));assert(h.completed[1].data.equals(short));assert.equal(h.completed[2].data.length,0);
- const stats=h.stats();assert.equal(stats.maxChunk,4*1024*1024);assert.equal(stats.reads,3);assert(stats.failed===4&&stats.ackDropped&&stats.finishDropped&&stats.readFailed);
- assert.equal(stats.finishAttempts,4);assert.equal(stats.cancels,0);assert(!h.ctx.uploading);assert(!h.messages.some(x=>x.error));
- assert(h.messages.some(x=>x.value.includes('Đang thử lại')));assert(h.messages.some(x=>x.value.includes('Đã nhận: video lớn.mov')&&x.value.includes('100%')));
- console.log('PASS: iPhone Safari real Blob, FileReader fallback, 4 failed attempts, lost chunk acknowledgement, lost finish response, multiple files, empty file and exact bytes');
- const large=crypto.randomBytes(17*1024*1024+123);
- const a=harness({ua:android,expectedChunk:8*1024*1024,dropAfterCommit:true,streamFail:true});
- a.nodes.files.files=[file('android.mp4',large)];await a.nodes.files.onchange();
- assert.equal(a.completed.length,1);assert(a.completed[0].data.equals(large));assert.equal(a.stats().maxChunk,8*1024*1024);assert.equal(a.stats().reads,0);assert.equal(a.stats().streams,1);assert.equal(a.stats().cancels,1);
- for(const ua of [android,'Mozilla/5.0 Chrome/142.0']){const direct=harness({ua,expectedChunk:8*1024*1024});direct.nodes.files.files=[file('direct.mp4',large)];await direct.nodes.files.onchange();assert.equal(direct.completed.length,1);assert(direct.completed[0].data.equals(large));assert.equal(direct.stats().streams,1);assert.equal(direct.stats().attempts,0);assert.equal(direct.stats().cancels,0)}
- console.log('PASS: Android 17 MiB transfer with 8 MiB frames and exact bytes');
- const pad=harness({ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15',platform:'MacIntel',touch:5,expectedChunk:4*1024*1024});
- pad.nodes.files.files=[file('ipad.mov',data)];await pad.nodes.files.onchange();assert(pad.completed[0].data.equals(data));assert.equal(pad.stats().maxChunk,4*1024*1024);
- const chrom=harness({ua:iphone.replace('Version/18.0','CriOS/142.0'),expectedChunk:4*1024*1024});chrom.nodes.files.files=[file('ios-chrome.mov',short)];await chrom.nodes.files.onchange();assert(chrom.completed[0].data.equals(short));
- const stopped=harness({ua:iphone,expectedChunk:4*1024*1024,cancel:true});stopped.nodes.files.files=[file('cancel.mov',data)];await stopped.nodes.files.onchange();assert.equal(stopped.completed.length,0);assert.equal(stopped.stats().cancels,1);assert(!stopped.ctx.uploading);
- const failed=harness({ua:iphone,expectedChunk:4*1024*1024,failures:5});failed.nodes.files.files=[file('fail.mov',data)];await failed.nodes.files.onchange();assert.equal(failed.stats().attempts,5);assert.equal(failed.stats().cancels,1);assert(failed.messages.some(x=>x.error));assert(!failed.ctx.uploading);
- console.log('PASS: iPad desktop UA, Chrome iOS, cancellation, exhausted retry cleanup');
+ const data=crypto.randomBytes(33*mib+17);
+ for(const ua of [iphone,android]){
+  const h=harness({ua,dropStart:true,dropAck:true,dropFinish:true});h.nodes.files.files=[file('file.bin',data)];await h.nodes.files.onchange();
+  assert.equal(h.completed.length,1);assert(h.completed[0].equals(data));assert.equal(h.stats().starts,1);assert.equal(h.stats().finishes,2);assert.equal(h.stats().retries,1);assert(h.stats().peak>=2&&h.stats().peak<=8);
+  assert.equal(h.reports.at(-1).active,false);assert.equal(h.reports.at(-1).writtenBytes,data.length);assert(!h.messages.some(m=>m.error));
+  assert.equal(h.reports.at(-1).hashComputedBytes,0);assert.equal(h.reports.at(-1).checksumBytes,0);assert.equal(h.reports.at(-1).hashWallMs,0);assert.equal(h.reports.at(-1).hashWorkerWaitAccumulatedMs,0);
+  const s=harness({ua,streaming:true,dropAck:true});s.nodes.files.files=[file('stream.bin',data)];await s.nodes.files.onchange();
+  assert.equal(s.completed.length,1);assert(s.completed[0].equals(data));assert.equal(s.reports.at(-1).activeTransport,'http-streaming');assert.equal(s.reports.at(-1).hashComputedBytes,0);
+ }
+ const streamFallback=harness({ua:android,streaming:true,failStreaming:true});streamFallback.nodes.files.files=[file('stream.bin',data)];await streamFallback.nodes.files.onchange();
+ assert.equal(streamFallback.stats().starts,2);assert(streamFallback.completed[0].equals(data));assert.equal(streamFallback.reports.at(-1).activeTransport,'http-parallel');
+ const legacy=harness({ua:iphone,parallel:false,dropAck:true});legacy.nodes.files.files=[file('file.bin',data),file('empty',Buffer.alloc(0))];await legacy.nodes.files.onchange();assert.equal(legacy.completed.length,2);assert(legacy.completed[0].equals(data));assert.equal(legacy.stats().peak,1);
+ const fallback=harness({ua:android,failParallel:true});fallback.nodes.files.files=[file('file.bin',data)];await fallback.nodes.files.onchange();assert.equal(fallback.stats().starts,2);assert(fallback.completed[0].equals(data));assert.equal(fallback.reports.at(-1).activeTransport,'legacy-compatibility');
+ const cancelled=harness({ua:iphone,cancel:true});cancelled.nodes.files.files=[file('file.bin',data)];await cancelled.nodes.files.onchange();assert.equal(cancelled.completed.length,0);assert.equal(cancelled.stats().cancels,1);
+ const corrupt=harness({ua:android,badChecksum:true});corrupt.nodes.files.files=[file('file.bin',data)];await corrupt.nodes.files.onchange();assert.equal(corrupt.completed.length,0);assert.equal(corrupt.stats().starts,1);assert.equal(corrupt.stats().cancels,1);
+ console.log('PASS: real browser pipeline with HTTP Streaming + Parallel 8 fallback, iOS/Android UA, exact bytes, lost ACK, cancellation and invalid segment rejection');
 })().catch(e=>{console.error(e);process.exitCode=1});
 const copyScript=script.slice(script.indexOf('let toastTimer;'),script.indexOf('function editCard('));
 let selectionCount=0, clipboardText='', notices=[], commandWorks=true;
@@ -180,3 +234,92 @@ assert(page.includes('id="dropzone"') && page.includes('webkitdirectory') && scr
  await assert.rejects(()=>ctx.zipFolder('root',[{path:'root/../escape',file:blob}]));
  console.log('PASS: folder ZIP UTF-8 names, empty directory, CRC, data and unsafe path rejection');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+
+(async()=>{
+ const code=script.slice(script.indexOf('async function benchmarkNetwork('),script.indexOf('if($("networkbenchmark"))'));
+ const benchmark=vm.runInNewContext(code+';benchmarkNetwork');
+ let active=0,peak=0,seq=0,tick=0;
+ const request=async(path,options)=>{assert.equal(path,'/benchmark/network');assert.equal(options.body.byteLength,4194304);active++;peak=Math.max(peak,active);const id=String(++seq);await new Promise(r=>setImmediate(r));active--;return {json:async()=>({bytes:4194304,connectionID:id,tcpConnections:peak})}};
+ const results=await benchmark(request,()=>++tick);
+ assert.equal(Array.from(results,r=>r.lanes).join(','),'1,2,4,6,8,12,16,24,32');
+ assert.equal(peak,32);assert.equal(active,0);
+ for(const r of results){assert.equal(r.bytes,4194304*r.lanes*Math.max(2,8/r.lanes));assert.equal(r.observedConnections,r.bytes/4194304);assert(r.mbps>0)}
+ await assert.rejects(()=>benchmark(async()=>({json:async()=>({bytes:1,connectionID:'x'})}),()=>++tick),/Benchmark byte mismatch/);
+ console.log('PASS: network benchmark concurrency sweep, byte accounting and invalid ACK rejection');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+const mainInstaller=fs.readFileSync("install/macos.sh","utf8");assert(mainInstaller.includes("updates/ocp-arm64") && mainInstaller.includes("updates/ocp-verified"));assert(desktop.includes("Cannot establish latest verified build; refusing older fallback"));
+
+// Compile and exercise the real Swift writer/receiver on macOS CI.
+// Linux can run the browser harness but Apple Darwin APIs are unavailable.
+if(process.platform==='darwin'){
+ const os=require('os'),path=require('path'),cp=require('child_process');
+ const a=source.indexOf('final class OCPHTTPPositionalWriter'),b=source.indexOf('private final class OCPPhoneSession',a);
+ assert(a>=0&&b>a);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-http-v26-'));
+ try{
+ const swift='import Foundation\nimport Darwin\nenum OCPPhoneTransfer {static let chunkSize=8*1024*1024;static func safeName(_ name:String)->String{name}}\n'+source.slice(a,b)+`
+ let bytes=Data(repeating:0x55,count:4194304),other=Data(repeating:0x44,count:4194304),corrupt=Data(repeating:0x99,count:4194304)
+ func wait(_ done:()->Bool){let limit=Date().addingTimeInterval(20);while !done() && Date()<limit{RunLoop.current.run(until:Date().addingTimeInterval(0.01))};precondition(done())}
+ let upload=try OCPPhoneUpload(name:"parallel",size:8388608,ownerDeviceID:"device-a")
+ upload.parallel=true
+ precondition(upload.belongsToDevice("device-a") && !upload.belongsToDevice("device-b"))
+ var high:Int?,low:Int?,dup:Int?,inFlightBad:Int?,committedBad:Int?,committedDup:Int?,bad:Int?
+ upload.appendSegment(other,offset:4194304){high=$0}
+ upload.appendSegment(bytes,offset:0){low=$0}
+ upload.appendSegment(bytes,offset:0){dup=$0}
+ upload.appendSegment(corrupt,offset:0){inFlightBad=$0}
+ upload.appendSegment(other,offset:1){bad=$0}
+ wait{high != nil && low != nil && dup != nil && inFlightBad != nil && bad != nil}
+ precondition(high==200 && low==200 && dup==200 && inFlightBad==409 && bad==400 && upload.received==8388608)
+ upload.appendSegment(bytes,offset:0){committedDup=$0}
+ upload.appendSegment(corrupt,offset:0){committedBad=$0}
+ wait{committedDup != nil && committedBad != nil}
+ precondition(committedDup==200 && committedBad==409 && upload.received==8388608)
+ try upload.finish()
+ let actual=try Data(contentsOf:upload.file);precondition(actual==bytes+other)
+ let report=upload.transferReport(activeConnectionCount:0)
+ precondition((report["diskWriteBytes"] as? Int64)==8388608)
+ precondition((report["checksumBytes"] as? Int64)==0)
+ precondition((report["activeTCPConnections"] as? Int)==0)
+ let legacy=try OCPPhoneUpload(name:"legacy",size:8388608)
+ var reject:Int?,first:Int?,repeatAck:Int?,repeatBad:Int?,second:Int?
+ legacy.appendSegment(other,offset:4194304){reject=$0}
+ precondition(reject==409)
+ legacy.appendSegment(bytes,offset:0){first=$0};wait{first != nil}
+ legacy.appendSegment(bytes,offset:0){repeatAck=$0};wait{repeatAck != nil}
+ legacy.appendSegment(corrupt,offset:0){repeatBad=$0};wait{repeatBad != nil}
+ legacy.appendSegment(other,offset:4194304){second=$0};wait{second != nil}
+ precondition(first==200 && repeatAck==200 && repeatBad==409 && second==200)
+ try legacy.finish()
+ let cancelled=try OCPPhoneUpload(name:"cancel",size:4194304)
+ cancelled.parallel=true;var status:Int?
+ cancelled.appendSegment(bytes,offset:0){status=$0}
+ cancelled.abandonForReplacement();wait{status != nil && !FileManager.default.fileExists(atPath:cancelled.folder.path)};precondition(status != 200 && cancelled.received==0 && !FileManager.default.fileExists(atPath:cancelled.folder.path))
+ let streamed=try OCPPhoneUpload(name:"streamed",size:8388608,segmentBytes:4194304)
+ streamed.parallel=true;streamed.streaming=true
+ guard case .stream(let sw)=streamed.beginStreamSegment(offset:0,length:4194304) else{fatalError("stream start failed")}
+ var streamErr=false,streamDone:Int?,streamDup:Int?,streamBad:Int?
+ streamed.writeStreamSlice(sw,data:bytes.subdata(in:0..<2097152),offset:0){streamErr=true}
+ streamed.writeStreamSlice(sw,data:bytes.subdata(in:2097152..<4194304),offset:2097152){streamErr=true}
+ streamed.finishStreamSegment(offset:0,length:4194304,failed:streamErr){streamDone=$0}
+ wait{streamDone != nil};precondition(streamDone==200 && !streamErr && streamed.received==4194304)
+ guard case .duplicate=streamed.beginStreamSegment(offset:0,length:4194304) else{fatalError("expected duplicate")}
+ streamed.verifyDuplicateSegment(bytes,offset:0){streamDup=$0}
+ streamed.verifyDuplicateSegment(corrupt,offset:0){streamBad=$0}
+ wait{streamDup != nil && streamBad != nil};precondition(streamDup==200 && streamBad==409)
+ streamed.abandonForReplacement()
+ let big=try OCPPhoneUpload(name:"sparse",size:4294967297)
+ big.parallel=true;var tail:Int?
+ let last=Data([0x7f])
+ big.appendSegment(last,offset:4294967296){tail=$0};wait{tail != nil};precondition(tail==200)
+ do{try big.finish();fatalError("gap accepted")}catch{}
+ let handle=try FileHandle(forReadingFrom:big.file);try handle.seek(toOffset:4294967296);let end=try handle.read(upToCount:1);try handle.close();precondition(end==last)
+ big.abandonForReplacement()
+ print("PASS: actual Swift HTTP positional writes, exact-byte duplicate/corrupt retry checking, legacy order, cancellation, size verification and >4 GiB offsets")
+ `;
+ const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+}
+

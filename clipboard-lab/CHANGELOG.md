@@ -1,3 +1,46 @@
+# v0.3.0 Stable — Phone Manager, HTTP Parallel 8, and Windows parity
+
+- Phone Manager (macOS): private QR sharing over local LAN or HTTPS Quick Tunnel (with DoH-resolved IPv4 TLS probe fallback when system DNS returns `-1003`).
+- Fast uploads: HTTP Parallel 8 (4 MiB segments) as primary transport with exact-byte retry checks, `TCP_NODELAY`, materialized ArrayBuffer reads on iOS/WebKit, folder auto-ZIP, and persistent save destinations (Clipboard, Downloads, Desktop, Documents, Movies, Music, Pictures).
+- Cleaner UI: removed protocol display and advanced diagnostics from the phone web UI; removed the manual cancel-upload button on Mac and automatically cancel in-flight uploads when switching sharing mode or selecting a new file.
+- macOS desktop: bounded preview thumbnails for received files, ephemeral no-cache updater requests with GitHub ref resolution.
+- Windows: aligned version 0.3.0 with native QR phone manager, Cloudflared verification, persistent sequential queue sets, and UI parity updates.
+
+## LAB V26 — HTTP engine candidate (device benchmark pending)
+
+- Restore a fixed 4 MiB HTTP segment pipeline, starting at 8 logical lanes; cautiously probe 12/16/24/32 within memory and receiver limits.
+- Remove QR file WebSocket transport, preconnect/tickets and whole-file hashing. Verify every HTTP segment including retransmissions, close and size-check the staging file, then move within its destination volume.
+- Use scoped, device-bound restart and idempotent request IDs/finish acknowledgements; Legacy HTTP sends verified segments sequentially.
+- Keep destination preferences, progress, ETA, and final receiver snapshot. Actual mobile throughput and macOS artifact verification remain release gates.
+
+# macOS LAB 0.2.97 — multi-WebSocket extreme transfer
+
+- Added real 1/2/4/6/8-lane Binary WebSocket uploads sharing one session, offset writer, bounded hash/disk pipeline and cumulative ACKs.
+- Added adaptive worker/pipeline/window diagnostics and canonical submitted/received/written/acknowledged byte snapshots.
+- Kept HTTP Parallel 8 and Legacy Compatibility independent fallbacks; fixed stale Browser capability diagnostics.
+- Preserved direct-to-disk ordered SHA-256 verification, instant atomic finalization and persistent Clipboard/Downloads/Desktop/Documents destinations.
+
+# macOS LAB 0.2.96 — instant finalization and persistent destinations
+- Finalize all three upload transports directly to disk after the ordered in-pipeline SHA-256 check, using atomic rename and no whole-file reread; thumbnails and metadata remain asynchronous.
+- Persist the upload destination in browser localStorage and Mac UserDefaults per stable paired-device ID. Restore Clipboard, Downloads, Desktop, or Documents across QR scans, network/transport changes, and restarts without storing the bearer token.
+- Folder destinations publish a native file URL to the Mac clipboard for immediate paste while retaining direct-to-disk delivery.
+- Keep the maximum-compatible RFC 6455 handshake, authenticated preconnect, Origin/session ownership checks, bounded memory, and duplicate-upload protection.
+
+# macOS LAB 0.2.95 — maximum handshake compatibility
+- Accept RFC 6455 header ordering/casing/list whitespace, fragmented HTTP upgrade reads, optional extensions/subprotocols for ticket-authenticated preconnects, and IPv6 ULA QR addresses.
+- Add QR-session-bound WebSocket preconnect tickets with adaptive timeout/retry, ping/pong handling, and immediate HTTP Parallel fallback when the socket is not ready.
+- Keep token/session ownership, Origin checks, Sec-WebSocket-Key/Accept, per-segment SHA-256, bounded receiver memory, and duplicate-upload protection unchanged.
+
+# macOS LAB 0.2.94 — extreme transfer engine
+- Add bounded Binary WebSocket continuous pipeline, cumulative ACK, whole-file SHA-256 verification and resumable reconnect.
+- Add adaptive chunk/window tiers, sticky safe transport fallback, receiver diagnostics and 1–16 lane benchmark coverage.
+- Publish verified ARM64 and Universal DMGs through the LAB OTA manifests.
+
+# macOS LAB 0.2.91 — bounded continuous transfer engine
+- Add a bounded Swift receiver pipeline with independent network parsing, SHA-256 verification and positional disk writing.
+- Add cumulative ACK-safe finalization, whole-file SHA-256 verification and receiver diagnostics.
+- Keep Binary WebSocket Fast Path capability-gated until device compatibility benchmarks prove it safe.
+
 # macOS/Windows 0.2.83 — fix iOS upload CI expectations
 - Update all iPhone/iPad upload assertions to the restored 4 MiB frame size.
 

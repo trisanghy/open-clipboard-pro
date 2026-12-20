@@ -7,6 +7,7 @@ import CryptoKit
 import Security
 import Combine
 import ImageIO
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 import Darwin
 
@@ -142,8 +143,13 @@ extension View {
 }
 
 enum BuildInfo {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.83"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.94"
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
+    static var labVersionLabel: String {
+        let architecture = OCPUpdater.supportsARM64 ? "Apple Silicon" : "Intel"
+        return "LAB · v\(version) · build \(build) · \(commit) · \(architecture)"
+    }
+    static let channel = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardChannel") as? String ?? "lab"
     static let commit = Bundle.main.object(forInfoDictionaryKey: "OpenClipboardCommit") as? String ?? "local"
     static var label: String { "v\(version) · build \(build) · \(commit)" }
 }
@@ -273,6 +279,47 @@ final class ClipboardThumbnailCache {
         return image
     }
     func clear() { thumbnails.removeAllObjects(); dimensions.removeAllObjects() }
+}
+
+// File previews are independent of clipboard payload type and are loaded only for visible rows.
+private final class OCPFilePreviewCache {
+    static let shared=OCPFilePreviewCache()
+    private let cache=NSCache<NSString,NSImage>()
+    private let queue=OperationQueue()
+    private init(){cache.countLimit=256;cache.totalCostLimit=24*1024*1024;queue.maxConcurrentOperationCount=2;queue.qualityOfService = .utility}
+    static func raster(_ url:URL)->NSImage? {
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary),
+              let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:128,kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else{return nil}
+        return NSImage(cgImage:cg,size:NSSize(width:CGFloat(cg.width),height:CGFloat(cg.height)))
+    }
+    func load(_ url:URL,completion:@escaping (NSImage?)->Void){
+        queue.addOperation { [self] in
+            guard let attrs=try? FileManager.default.attributesOfItem(atPath:url.path),attrs[.type] as? FileAttributeType == .typeRegular else{DispatchQueue.main.async{completion(nil)};return}
+            let key=(url.path+":"+String(describing:attrs[.modificationDate])+":"+String(describing:attrs[.size])) as NSString
+            if let image=cache.object(forKey:key){DispatchQueue.main.async{completion(image)};return}
+            if let image=Self.raster(url){cache.setObject(image,forKey:key,cost:128*128*4);DispatchQueue.main.async{completion(image)};return}
+            let request=QLThumbnailGenerator.Request(fileAt:url,size:CGSize(width:128,height:128),scale:1,representationTypes:.thumbnail)
+            let done=DispatchSemaphore(value:0)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for:request){ representation,_ in
+                let image=representation?.nsImage
+                if let image{self.cache.setObject(image,forKey:key,cost:128*128*4)}
+                DispatchQueue.main.async{completion(image)}
+                done.signal()
+            }
+            if done.wait(timeout:.now()+15) == .timedOut {QLThumbnailGenerator.shared.cancel(request)}
+        }
+    }
+}
+private struct OCPFilePreviewIcon:View {
+    let url:URL
+    @ClipboardViewState private var image:NSImage?=nil
+    @ClipboardViewState private var generation=UUID()
+    var body:some View {
+        ZStack(alignment:.bottomTrailing){
+            Image(nsImage:image ?? NSWorkspace.shared.icon(forFile:url.path)).resizable().aspectRatio(contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:5))
+            if image != nil,let type=UTType(filenameExtension:url.pathExtension),type.conforms(to:.movie){Image(systemName:"play.circle.fill").font(.system(size:13)).foregroundStyle(.white).shadow(radius:2)}
+        }.onAppear{let token=UUID();generation=token;image=nil;OCPFilePreviewCache.shared.load(url){result in if generation==token{image=result}}}.onDisappear{generation=UUID()}
+    }
 }
 
 struct Clip: Codable, Identifiable, Hashable {
@@ -2039,12 +2086,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.automaticUpdates && !store.phoneSharingActive && !window.isVisible && !auxiliaryWindows.values.contains(where:{$0.isVisible}) && !noteWindows.values.contains(where: { $0.isVisible }) && !store.queuePasteMode && !store.queuePastePending && !NSApp.isActive
     }
     private func checkAutomaticUpdate() {
-        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 900 else { return }
+        guard canAutoUpdate, !store.updateInProgress, Date().timeIntervalSince(lastAutomaticCheck) >= 60 else { return }
         lastAutomaticCheck = Date(); store.updateInProgress = true
         Task { @MainActor in
             defer { self.store.updateInProgress = false }
             do {
-                guard let choice = try await OCPUpdater.latestCI(), let destination = OCPUpdater.installDestination() else { return }
+                guard let choice = try await OCPUpdater.latestCI() else { return }
+                guard let destination = OCPUpdater.installDestination() else { throw OCPUpdater.fail("Update requires a single writable Applications installation") }
                 guard self.canAutoUpdate else { self.lastAutomaticCheck = .distantPast; return }
                 self.store.autoUpdateStatus = self.store.local("Đang chuẩn bị bản cập nhật…","Preparing update…")
                 let stage = try await Task.detached(priority: .utility) { try await OCPUpdater.prepare(choice, local: nil, destination: destination, requirePersistentIdentity: true) }.value
@@ -2441,8 +2489,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateMenuBarVisibility()
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)); InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler); registerKeys(); configurePasteMonitor(); configureOutsideClickMonitor(); store.startLive(); store.startStorageUsage()
         if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true" && !ProcessInfo.processInfo.arguments.contains("--temporary") {
-            updateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkAutomaticUpdate() }
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.checkAutomaticUpdate() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkAutomaticUpdate() }
         }
         if !hidden {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in guard let self = self else { return }; self.show(); for note in self.store.notes where note.visible { self.showNote(note.id, activate:false) } }
@@ -3309,7 +3357,7 @@ struct ClipRow: View {
     var sourceIcon: NSImage? { guard !clip.bundle.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: clip.bundle) else { return nil }; return NSWorkspace.shared.icon(forFile: url.path) }
     var body: some View {
         HStack(spacing: 11) {
-            Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
+            Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { OCPFilePreviewIcon(url:file).id(file) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(clip.summary).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.text.count) chars" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.padding(.vertical, 4).frame(minHeight: size).accessibilityElement(children: .combine)
     }
@@ -3562,7 +3610,12 @@ enum OCPUpdater {
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         request.setValue("no-cache, no-store, max-age=0",forHTTPHeaderField:"Cache-Control")
         request.setValue("no-cache",forHTTPHeaderField:"Pragma")
-        let (data,response)=try await URLSession.shared.data(for:request)
+        let config=URLSessionConfiguration.ephemeral
+        config.urlCache=nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session=URLSession(configuration:config)
+        defer {session.finishTasksAndInvalidate()}
+        let (data,response)=try await session.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200 else{throw fail("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0): \(url.host ?? "")")}
         return try JSONDecoder().decode(type,from:data)
     }
@@ -3609,8 +3662,8 @@ enum OCPUpdater {
         guard let choice = previewChoice(p,revision:revision), let id = p.run_id, id > 0,
               let attempt = p.run_attempt, attempt > 0 else { throw fail("Invalid CI metadata") }
         let run = try await json(URL(string:"https://api.github.com/repos/\(repo)/actions/runs/\(id)")!,as:CIRun.self)
-        guard run.path == ".github/workflows/clipboard-lab.yml",run.head_sha == p.source_sha,
-              run.head_branch == "main",run.status == "completed",run.conclusion == "success",
+        guard run.path == ".github/workflows/ocp-experimental-transfer.yml",run.head_sha == p.source_sha,
+              run.head_branch == "experiment/ocp-double-buffering",run.status == "completed",run.conclusion == "success",
               run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
         return choice
     }
@@ -3621,6 +3674,18 @@ enum OCPUpdater {
         var url=URLComponents(string:"https://raw.githubusercontent.com/\(repo)/updates/\(channel)/verified-update.json")!
         url.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
         return url.url!
+    }
+    static func freshPointer(_ channel:String) async throws -> VerifiedPointer {
+        // Resolve the moving branch through GitHub REST, then read the immutable commit.
+        // Raw branch URLs may remain stale at the CDN even with a random query.
+        var endpoint=URLComponents(string:"https://api.github.com/repos/\(repo)/git/ref/heads/updates/\(channel)")!
+        endpoint.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
+        struct RefObject:Decodable { let object:Revision }
+        let ref:RefObject
+        do { ref=try await json(endpoint.url!,as:RefObject.self) }
+        catch { return try await json(pointerURL(channel),as:VerifiedPointer.self) }
+        guard validHash(ref.object.sha,40) else {throw fail("Invalid verified pointer revision")}
+        return try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(ref.object.sha)/verified-update.json")!,as:VerifiedPointer.self)
     }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
         try await retryVerified { try await loadVerifiedPreview() }
@@ -3637,7 +3702,7 @@ enum OCPUpdater {
         throw fail("Update verification failed")
     }
     static func loadVerifiedPreview() async throws -> OCPUpdateChoice {
-        let pointer = try await json(pointerURL("ocp-verified"),as:VerifiedPointer.self)
+        let pointer = try await freshPointer("ocp-verified")
         guard pointer.schema==1, validHash(pointer.revision,40),
               let choice=previewChoice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else {throw fail("Invalid verified update pointer")}
@@ -3667,7 +3732,7 @@ enum OCPUpdater {
         try await retryVerified { try await loadVerifiedARM64() }
     }
     static func loadVerifiedARM64() async throws -> OCPUpdateChoice {
-        let pointer=try await json(pointerURL("ocp-arm64"),as:VerifiedPointer.self)
+        let pointer=try await freshPointer("ocp-arm64")
         guard pointer.schema==1,let choice=arm64Choice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else{throw fail("Invalid ARM64 update pointer")}
         let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(pointer.revision)/macos-arm64/latest.json")!,as:Preview.self)
@@ -3714,20 +3779,10 @@ enum OCPUpdater {
         async let universal = scanChannel("Universal") { try await staticVerifiedPreview() }
         let (nativeScan,universalScan) = await (arm,universal)
         let scans = [nativeScan,universalScan]
-        var candidates=scans.compactMap { $0.choice }
-        var warnings=scans.compactMap { $0.warning }
-        if let first=normalizedCatalog(candidates).first { return UpdateScan(choice:first,warnings:warnings) }
-        // Fallback is still verified, but it cannot prove that a failed channel is current.
-        do {
-            let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
-            candidates.append(try await verifiedPreview(branch.commit.sha))
-        } catch {
-            warnings.append(error.localizedDescription)
-            let (items,errors)=await catalog(limit:5)
-            candidates.append(contentsOf:items)
-            warnings.append(contentsOf:errors)
-        }
-        guard let first=normalizedCatalog(candidates).first else { throw fail((warnings+["No verified DMG available"]).joined(separator:"; ")) }
+        let candidates=scans.compactMap { $0.choice }
+        let warnings=scans.compactMap { $0.warning }
+        guard warnings.isEmpty else { throw fail(("Cannot establish latest verified build; refusing older fallback. "+warnings.joined(separator:"; "))) }
+        guard let first=normalizedCatalog(candidates).first else { throw fail("No verified DMG available") }
         return UpdateScan(choice:first,warnings:warnings)
     }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
@@ -4104,7 +4159,7 @@ struct OCPUpdateView: View {
                 lastScan=Date()
                 mergeChoices([scan.choice],preserveExisting:!refreshHistory)
                 if refreshHistory || selected.isEmpty { selected=choices.first?.id ?? "" }
-                notice=""
+                notice=scanWarning.isEmpty ? "" : scanWarning
                 loadingList=false
                 // History is supplemental: do not block the newest verified update.
                 if refreshHistory {
@@ -4114,7 +4169,7 @@ struct OCPUpdateView: View {
             } catch {
                 scanWarning=error.localizedDescription
                 lastScan=Date()
-                notice=""
+                notice=scanWarning
                 loadingList=false
             }
         }
@@ -4840,7 +4895,7 @@ func runStorageSelfTest() throws {
     let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
     try verify(ocpPhoneSelectionSelfTest(),"phone selection of 5000 items, filtered scope and retained selections")
     let wire=Data("3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n".utf8)
-    if case .complete(let decoded)=OCPHTTPBody.chunked(wire,limit:5){try verify(decoded==Data("abcde".utf8),"phone HTTP chunked data")}else{throw CocoaError(.fileReadCorruptFile)}
+    if case .complete(let decoded,let consumed)=OCPHTTPBody.chunked(wire,limit:5){try verify(decoded==Data("abcde".utf8) && consumed==wire.count,"phone HTTP chunked data")}else{throw CocoaError(.fileReadCorruptFile)}
     if case .incomplete=OCPHTTPBody.chunked(Data(wire.dropLast()),limit:5){}else{throw CocoaError(.fileReadCorruptFile)}
     if case .tooLarge=OCPHTTPBody.chunked(wire,limit:4){}else{throw CocoaError(.fileReadCorruptFile)}
     if case .invalid=OCPHTTPBody.chunked(Data("2\r\nabXX0\r\n\r\n".utf8),limit:5){}else{throw CocoaError(.fileReadCorruptFile)}
@@ -4852,6 +4907,14 @@ func runStorageSelfTest() throws {
     let previewAsset=OCPPhoneTransfer.snapshot(previewClip).assets.first!
     let previewPNG=OCPPhoneTransfer.thumbnail(previewAsset)
     try verify(previewAsset.mediaKind=="image" && previewPNG?.prefix(8)==Data([137,80,78,71,13,10,26,10]),"phone automatic image thumbnail raster")
+    let fileThumbnailFixture=root.appendingPathComponent("received-thumbnail.png")
+    try previewPNG!.write(to:fileThumbnailFixture)
+    let receivedPreview=OCPFilePreviewCache.raster(fileThumbnailFixture)
+    try verify(receivedPreview != nil && (receivedPreview?.size.width ?? 0)<=128 && (receivedPreview?.size.height ?? 0)<=128,"received file bounded raster thumbnail")
+    let receivedClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(fileThumbnailFixture.absoluteString.utf8)])],app:"Open Clipboard Phone",bundle:"")
+    try verify(receivedClip.kind=="Files" && receivedClip.files.first==fileThumbnailFixture,"thumbnail preserves file payload")
+    try FileManager.default.removeItem(at:fileThumbnailFixture)
+    try verify(OCPFilePreviewCache.raster(fileThumbnailFixture)==nil,"missing received file thumbnail fallback")
     let videoFixture=root.appendingPathComponent("video.mp4")
     try Data([0]).write(to:videoFixture)
     let videoClip=Clip(items:[Payload(formats:[NSPasteboard.PasteboardType.fileURL.rawValue:Data(videoFixture.absoluteString.utf8)])],app:"Test",bundle:"")
