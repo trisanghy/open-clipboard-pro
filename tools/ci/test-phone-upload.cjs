@@ -237,3 +237,16 @@ assert(page.includes('id="dropzone"') && page.includes('webkitdirectory') && scr
 })().catch(e=>{console.error(e);process.exitCode=1});
 
 const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstaller.includes("refusing older fallback") && labInstaller.includes("verified-update.json?refresh="));assert(desktop.includes("Cannot establish latest verified LAB build; refusing older fallback"));
+
+(async()=>{
+ const code=script.slice(script.indexOf('async function benchmarkWebSocket('),script.indexOf('if($("networkbenchmark"))'));
+ let sockets=0;
+ class MockSocket {
+ constructor(url,protocols){assert.equal(url.pathname,'/benchmark/ws');assert.equal(protocols.join(','),'ocp-benchmark,test-token');this.bufferedAmount=0;this.total=0;sockets++;queueMicrotask(()=>this.onopen())}
+ send(data){assert(data instanceof Uint8Array);this.total+=data.byteLength;if(!data.byteLength)queueMicrotask(()=>this.onmessage({data:String(this.total)}))}
+ close(){}
+ }
+ const benchmark=vm.runInNewContext(code+';benchmarkWebSocket',{WebSocket:MockSocket,URL,location:{href:'http://localhost/',protocol:'http:'},key:'test-token',Uint8Array,performance,setTimeout,clearTimeout});
+ const results=await benchmark();assert.equal(sockets,15);assert.equal(Array.from(results,r=>r.lanes).join(','),'1,2,4,8');for(const r of results)assert.equal(r.bytes,r.lanes*16777216);
+ console.log('PASS: WebSocket benchmark sender, handshake protocols and byte accounting');
+})().catch(e=>{console.error(e);process.exitCode=1});
