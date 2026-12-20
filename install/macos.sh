@@ -4,7 +4,7 @@ repo=trisanghy/open-clipboard-pro
 # Auto selects a verified native DMG for the actual hardware (including Rosetta).
 mode="${1:---auto}"
 fallback=0
-case "$mode" in --auto) mode=--ci; fallback=0 ;; --ci) ;; --universal|--stable) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal|--stable]' >&2; exit 2 ;; esac
+case "$mode" in --auto) mode=--ci; fallback=0 ;; --ci) ;; --universal) ;; *) echo 'Usage: macos.sh [--auto|--ci|--universal]' >&2; exit 2 ;; esac
 if [[ "$mode" == --universal ]]; then force_universal=1; mode=--ci; else force_universal=0; fi
 work=$(mktemp -d)
 mounted=0
@@ -267,10 +267,19 @@ if [[ "$mode" == --ci && -d "$dest" ]]; then
   oldVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$dest/Contents/Info.plist")
   oldBuild=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$dest/Contents/Info.plist")
   oldSource=$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardCommit' "$dest/Contents/Info.plist")
+  oldChannel=$(/usr/libexec/PlistBuddy -c 'Print :OpenClipboardChannel' "$dest/Contents/Info.plist" 2>/dev/null || true)
+  oldDisplay=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$dest/Contents/Info.plist" 2>/dev/null || true)
+  if [[ "$oldChannel" != lab && "$oldDisplay" != "Open Clipboard Pro LAB" && "$oldDisplay" != "Open Clipboard Pro Experimental" ]]; then
+    echo 'Switch existing installation to LAB? Clipboard and settings will be retained. [y/N]'
+    read -r consent </dev/tty
+    [[ "$consent" == y || "$consent" == Y ]] || exit 1
+    verdict=newer
+  else
   verdict=$(osascript -l JavaScript - "$oldVersion" "${tag#v}" "$oldBuild" "$build" "$oldSource" "${source:0:7}" <<'JXA'
 function run(a){let x=a[0].split('.').map(Number),y=a[1].split('.').map(Number);for(let i=0;i<3;i++){if(x[i]>y[i])return 'older';if(x[i]<y[i])return 'newer';}if(a[4]===a[5]|| (a[4]!=='local'&&Number(a[2])>=Number(a[3])))return 'same';return 'newer';}
 JXA
 )
+  fi
   # Permit reinstallation of the exact same verified build once to migrate
   # its signing identity. Never use migration as a reason to downgrade.
   if [[ "$verdict" != newer ]]; then
