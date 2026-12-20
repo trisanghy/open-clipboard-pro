@@ -1666,6 +1666,16 @@ function showTransferMetrics(report){
  $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
  $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
 }
+function adaptiveUploadController(maxConnections,segmentCount,chunkBytes){
+ const max=Math.max(1,Math.min(maxConnections,segmentCount,Math.floor(32*1024*1024/chunkBytes)));
+ let target=Math.min(2,max),baseline=0,baselineRTT=0,cooldown=0;
+ return {get target(){return target},max,observe(rate,rtt,retries){
+  if(retries||baselineRTT&&rtt>baselineRTT*2.5){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
+  if(cooldown){cooldown--;return target}
+  if(baseline&&rate<baseline*.85){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
+  baseline=rate;baselineRTT=rtt;target=Math.min(max,target+2);return target
+ }};
+}
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
@@ -1675,11 +1685,11 @@ async function uploadFiles(prepare){
   if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
-  let parallel=false, fallbackReason="";
+  let parallel=false, fallbackReason="",serverMax=8;
   const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof document!=="undefined"&&document.getElementById("webkitparallel")?.checked===true&&typeof Worker==="function"&&typeof Blob.prototype.arrayBuffer==="function";
   if((!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
-   try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.maxConnections===8;if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
+   try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(8,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Experimental mode disabled or browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
@@ -1700,13 +1710,13 @@ async function uploadFiles(prepare){
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
-   const count=Math.min(experimentalWebKit?2:8,Math.ceil(f.size/4194304)),workers=[];
+   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304),count=controller.max,workers=[];
    let stopped=false;
    const metrics={readMs:0,waitMs:0,hashMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
    try{
     if(!globalThis.crypto?.subtle&&typeof Worker!=="undefined"){
      const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(e.data),data:e.data},[e.data])}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
-     try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(4,Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
+     try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(experimentalWebKit?6:4,experimentalWebKit?Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)):Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
     }
     const idleWorkers=workers.slice(),hashWaiters=[];let liveWorkers=workers.length;
     const acquireWorker=()=>idleWorkers.length?Promise.resolve(idleWorkers.pop()):liveWorkers?new Promise(resolve=>hashWaiters.push(resolve)):Promise.resolve(null);
@@ -1715,17 +1725,28 @@ async function uploadFiles(prepare){
      if(!worker)return {hash:await segmentSHA256(data),data};
      return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{worker.terminate();reject(Error("SHA worker timeout"))},30000);const finish=(error,result)=>{clearTimeout(timer);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data,[data])}catch(e){finish(e)}});
     };
+    let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     const lane=async()=>{
      while(!stopped&&cursor<f.size){
+      if(experimentalWebKit&&activeLanes>controller.target)return;
       checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
       const readStart=performance.now();let data=await f.slice(offset,end).arrayBuffer();metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null)firstSendMs=Date.now()-availableAt;try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null)firstSendMs=Date.now()-availableAt;try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
      }
     };
-    metrics.workers=workers.length;transferMode="Parallel "+count;
-    const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
-    const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
-   }finally{workers.forEach(w=>w.terminate());const report={...metrics,protocol:transferMode,lanes:count,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
+    metrics.workers=workers.length;
+    if(!experimentalWebKit){
+     transferMode="Parallel "+count;
+     const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
+     const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
+    }else{
+     // Each task owns one segment buffer; no batch barrier.
+     const running=new Set();let failure;
+     const run=()=>{activeLanes++;const task=lane().catch(e=>{stopped=true;failure=e}).finally(()=>{activeLanes--;running.delete(task)});running.add(task)};
+     const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if(windowSegments>=4&&now-windowStart>=1000){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="Parallel "+controller.target;while(cursor<f.size&&activeLanes<controller.target)run()},250);
+     try{transferMode="Parallel "+controller.target;while(activeLanes<controller.target&&cursor<f.size)run();while(running.size)await Promise.race(running);if(failure)throw failure}finally{clearInterval(timer)}
+    }
+   }finally{workers.forEach(w=>w.terminate());const report={...metrics,protocol:transferMode,lanes:experimentalWebKit?controller.target:count,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
   }
   if(!parallel&&!ios&&!safari&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
