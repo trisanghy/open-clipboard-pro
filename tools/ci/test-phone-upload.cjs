@@ -343,3 +343,42 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  cp.execFileSync('swift',[file],{stdio:'inherit'});
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
  }
+
+
+ // Exercise the actual upload receiver and writer with real temporary files.
+ {
+ const os=require('os'),path=require('path'),cp=require('child_process');
+ const start=source.indexOf('final class OCPBinarySegmentWriter {');
+ const end=source.indexOf('private final class OCPPhoneSession:',start);
+ assert(start>=0 && end>start);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-receiver-'));
+ try {
+ const swift='import Foundation\nimport CryptoKit\n'+source.slice(start,end)+`
+ enum OCPPhoneTransfer {static let chunkSize=4194304;static func safeName(_ name:String)->String{name}}
+ extension OCPBinarySegmentWriter {func failForTest()throws{try handle.close()}}
+ extension OCPPhoneUpload {func failForTest()throws{try binaryWriter!.failForTest()}}
+ let owner=UUID(),other=UUID()
+ let upload=try OCPPhoneUpload(name:"test",size:8)
+ try upload.beginBinary(owner)
+ let bytes=Data([1,2,3,4,5,6,7,8]),hash=Data(SHA256.hash(data:bytes))
+ precondition(upload.acceptBinary(other,offset:0,payload:bytes,sha256:hash)=="invalid_session")
+ precondition(upload.acceptBinary(owner,offset:0,payload:bytes,sha256:Data(repeating:0,count:32))=="invalid_checksum")
+ precondition(upload.received==0)
+ precondition(upload.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="ack")
+ precondition(upload.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="ack")
+ precondition(upload.received==8)
+ let changed=Data(repeating:9,count:8)
+ precondition(upload.acceptBinary(owner,offset:0,payload:changed,sha256:Data(SHA256.hash(data:changed)))=="invalid_overlap")
+ precondition(upload.acceptBinary(owner,offset:1,payload:Data([9]),sha256:Data(SHA256.hash(data:Data([9]))))=="invalid_offset")
+ let actual=try Data(contentsOf:upload.file);precondition(actual==bytes)
+ precondition(upload.endBinary(owner));try upload.finish()
+ let failing=try OCPPhoneUpload(name:"fail",size:8)
+ try failing.beginBinary(owner);try failing.failForTest()
+ precondition(failing.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="upload_storage")
+ precondition(failing.received==0)
+ print("PASS: receiver session, checksum, duplicate, overlap and disk failure")
+ `;
+ const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
+ cp.execFileSync('swift',[file],{stdio:'inherit'});
+ } finally {fs.rmSync(dir,{recursive:true,force:true});}
+ }
