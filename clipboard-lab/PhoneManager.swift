@@ -540,6 +540,7 @@ final class OCPPhoneUpload {
     private(set) var lastActivity=Date()
     private var closed=false
     private var streamWriting=false
+    var streamOwner:UUID?
     private let streamIO=DispatchQueue(label:"ocp.phone.upload.io",qos:.userInitiated)
     private var lastChunkOffset:Int64 = -1
     private var lastChunkHash:SHA256.Digest?
@@ -1050,7 +1051,7 @@ private final class OCPPhoneSession:ObservableObject {
         } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
         tunnel=nil;tunnelDirectory=nil
     }
-    private func close(_ id:UUID) { continuedRequests.remove(id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
+    private func close(_ id:UUID) { if upload?.streamOwner==id {upload=nil};continuedRequests.remove(id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
     private func checkIdle(_ id:UUID){
         DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
             guard let self,let last=self.lastActivity[id],self.connections[id] != nil else{return}
@@ -1059,24 +1060,40 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func streamUpload(_ c:NWConnection,_ id:UUID,_ uploadID:UUID,_ headers:[String:String],_ first:Data,_ remaining:Int){
         guard active,isUnexpired,connections[id] != nil,headers["authorization"]=="Bearer "+token,
-              let pending=upload,pending.id==uploadID,first.count<=remaining else{problem(c,id,400,"invalid_upload_stream");return}
+              let pending=upload,pending.id==uploadID,pending.streamOwner==id,first.count<=remaining else{problem(c,id,400,"invalid_upload_stream");return}
         lastActivity[id]=Date()
         let left=remaining-first.count
-        if !first.isEmpty {
-            pending.appendStream(first){[weak self] error in
-                guard let self=self,self.connections[id] != nil,self.upload === pending else{return}
-                if error != nil {self.upload=nil;self.problem(c,id,507,"upload_storage");return}
-                self.streamUpload(c,id,uploadID,headers,Data(),left)
+        // Both callbacks run on main. At most one disk write and one receive
+        // are outstanding; the next write starts only after both complete.
+        var written=first.isEmpty
+        var readReady=left==0
+        var next=Data()
+        var terminal=false
+        var failed=false
+        func advance(){
+            guard !failed,written,readReady,self.connections[id] != nil,self.upload === pending else{return}
+            guard self.active,self.isUnexpired else{self.close(id);return}
+            if left==0 {
+                self.route(c,id,"POST","/upload/\(uploadID.uuidString)/finish",headers,Data());return
             }
-            return
+            if terminal && next.count != left {self.close(id);return}
+            self.streamUpload(c,id,uploadID,headers,next,left)
         }
-        if left==0 { route(c,id,"POST","/upload/\(uploadID.uuidString)/finish",headers,Data());return }
-        c.receive(minimumIncompleteLength:min(left,256*1024),maximumLength:min(left,4*1024*1024)){[weak self] chunk,_,done,error in
-            guard let self=self,self.connections[id] != nil else{return}
-            if let chunk=chunk,!chunk.isEmpty {self.streamUpload(c,id,uploadID,headers,chunk,left)}
-            else if done||error != nil {self.close(id)}
-            else {self.streamUpload(c,id,uploadID,headers,Data(),left)}
+        if !first.isEmpty {
+            pending.appendStream(first){error in
+                guard self.connections[id] != nil,self.upload === pending else{return}
+                if error != nil {failed=true;self.upload=nil;self.problem(c,id,507,"upload_storage");return}
+                written=true;self.lastActivity[id]=Date();advance()
+            }
         }
+        if left>0 && !failed {
+            c.receive(minimumIncompleteLength:min(left,256*1024),maximumLength:min(left,4*1024*1024)){chunk,_,done,error in
+                guard !failed,self.connections[id] != nil,self.upload === pending else{return}
+                if error != nil {failed=true;self.close(id);return}
+                next=chunk ?? Data();terminal=done;readReady=true
+                self.lastActivity[id]=Date();advance()
+            }
+        }else if first.isEmpty {advance()}
     }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
         guard active,isUnexpired,connections[id] != nil else {close(id);return}
@@ -1112,8 +1129,9 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 if streaming {
                     guard transfer == nil,let streamID=streamID,
-                          let pending=self.upload,pending.id==streamID,pending.received==0,
+                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,
                           Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
+                    pending.streamOwner=id
                     self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
                 }
                 if transfer=="chunked"{
@@ -1231,6 +1249,7 @@ private final class OCPPhoneSession:ObservableObject {
             } else {
             guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
+            if let owner=pending.streamOwner,owner != id {problem(c,id,409,"upload_busy");return}
             if parts[2]=="finish" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard body.isEmpty,pending.received==pending.size else{problem(c,id,409,"incomplete_file");return}
