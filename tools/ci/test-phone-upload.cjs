@@ -72,7 +72,7 @@ assert((appearance.match(/OCPThemeGrid\(/g)||[]).length===1 && !appearance.inclu
 assert(desktop.includes('freshLabPointer("ocp-lab-arm64")') && desktop.includes('freshLabPointer("ocp-lab-universal")'));assert(desktop.includes('git/ref/heads/updates/'));
 const pointerLoader=desktop.split('static func freshLabPointer(')[1].split('static func staticVerifiedPreview')[0];assert(pointerLoader.includes('api.github.com') && pointerLoader.includes('ref.object.sha') && pointerLoader.includes('/verified-update.json'));
 assert(pointerLoader.includes('validHash(ref.object.sha,40)') && pointerLoader.includes('UUID().uuidString'));
-assert(!pointerLoader.includes('json(pointerURL(channel)'));
+assert(pointerLoader.includes('catch { return try await json(pointerURL(channel)'));
 assert(desktop.includes('URLSessionConfiguration.ephemeral') && desktop.includes('config.urlCache=nil') && desktop.includes('.reloadIgnoringLocalCacheData'));
 assert(desktop.includes('nativeA != nativeB { return nativeA }'));
 assert(desktop.includes('p.sha256==pointer.preview.sha256') && desktop.includes('codesign'));assert(desktop.includes('guard warnings.isEmpty else { throw fail'));assert(!desktop.includes('pointerURL("ocp-arm64")') && !desktop.includes('pointerURL("ocp-verified")'));
