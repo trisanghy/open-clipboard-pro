@@ -612,7 +612,11 @@ final class OCPPhoneUpload {
 
 private final class OCPPhoneSession:ObservableObject {
     static let shared=OCPPhoneSession()
-    @Published private(set) var durationMinutes=5
+    @Published private(set) var durationMinutes: Int = {
+        let defaults = UserDefaults.standard
+        guard let value = defaults.object(forKey: "ocp.phone.lastDurationMinutes") as? Int, value >= 0 else { return 5 }
+        return value
+    }()
     @Published private(set) var expires:Date?=Date.distantPast
     private var expiryTimer:Timer?
     private var isUnexpired:Bool {expires.map{Date()<$0} ?? true}
@@ -625,6 +629,7 @@ private final class OCPPhoneSession:ObservableObject {
     @discardableResult func setDuration(_ text:String)->Bool {
         guard let minutes=Int(text.trimmingCharacters(in:.whitespacesAndNewlines)),minutes>=0 else{return false}
         durationMinutes=minutes
+        UserDefaults.standard.set(minutes, forKey: "ocp.phone.lastDurationMinutes")
         if active && !address.isEmpty {scheduleExpiry(generation)}
         return true
     }
