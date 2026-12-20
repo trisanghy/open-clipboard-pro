@@ -221,3 +221,17 @@ assert(page.includes('id="dropzone"') && page.includes('webkitdirectory') && scr
  await assert.rejects(()=>ctx.zipFolder('root',[{path:'root/../escape',file:blob}]));
  console.log('PASS: folder ZIP UTF-8 names, empty directory, CRC, data and unsafe path rejection');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+
+(async()=>{
+ const code=script.slice(script.indexOf('async function benchmarkNetwork('),script.indexOf('if($("networkbenchmark"))'));
+ const benchmark=vm.runInNewContext(code+';benchmarkNetwork');
+ let active=0,peak=0,seq=0,tick=0;
+ const request=async(path,options)=>{assert.equal(path,'/benchmark/network');assert.equal(options.body.byteLength,4194304);active++;peak=Math.max(peak,active);const id=String(++seq);await new Promise(r=>setImmediate(r));active--;return {json:async()=>({bytes:4194304,connectionID:id,tcpConnections:peak})}};
+ const results=await benchmark(request,()=>++tick);
+ assert.equal(Array.from(results,r=>r.lanes).join(','),'1,2,4,8,16,32');
+ assert.equal(peak,32);assert.equal(active,0);
+ for(const r of results){assert.equal(r.bytes,4194304*r.lanes*Math.max(2,8/r.lanes));assert.equal(r.observedConnections,r.bytes/4194304);assert(r.mbps>0)}
+ await assert.rejects(()=>benchmark(async()=>({json:async()=>({bytes:1,connectionID:'x'})}),()=>++tick),/Benchmark byte mismatch/);
+ console.log('PASS: network benchmark concurrency sweep, byte accounting and invalid ACK rejection');
+})().catch(e=>{console.error(e);process.exitCode=1});
