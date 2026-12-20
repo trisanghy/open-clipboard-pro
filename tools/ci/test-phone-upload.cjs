@@ -21,8 +21,17 @@ const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),
 assert(poolCode.includes('hashWaiters'));
 (async()=>{const workers=[{terminate(){}},{terminate(){}}];const pool=vm.runInNewContext('(()=>{'+poolCode+';return {acquireWorker,releaseWorker}})()',{workers,Promise});const a=await pool.acquireWorker(),b=await pool.acquireWorker();let assigned=false;const c=pool.acquireWorker().then(w=>{assigned=true;return w});await Promise.resolve();assert(!assigned);pool.releaseWorker(a,true);assert.strictEqual(await c,a);const d=pool.acquireWorker();pool.releaseWorker(b,false);pool.releaseWorker(a,false);assert.strictEqual(await d,null)})().catch(e=>{console.error(e);process.exitCode=1});
 
-assert(source.includes('keepAlive:Bool=false') && source.includes('self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,Data())'));
+assert(source.includes('keepAlive:Bool=false') && source.includes('self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,self.pendingHTTPBytes.removeValue(forKey:id) ?? Data())'));
 assert(source.includes('self.effectiveMode != .internet') && source.includes('headers["connection"]?.lowercased() != "close"'));
+// Verify parser remainder ownership and cleanup on every connection lifecycle.
+assert(source.includes('let end=boundary.upperBound+length'));
+assert(source.includes('if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}'));
+assert(source.includes('if !data.isEmpty {parseHTTP(c,id,data);return}'));
+assert(source.includes('if ended {self.close(id)} else {self.receiveHTTP(c,id,all)}'));
+assert(source.includes('pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id)'));
+assert(source.includes('pendingHTTPBytes.removeAll()'));
+assert(source.includes('Date().timeIntervalSince(last)>=60'));
+assert(source.includes('transfer=="chunked" && headers["content-length"]==nil'));
 const desktop=fs.readFileSync('clipboard-lab/main.swift','utf8');
 assert(!/\.magenta\b/.test(desktop), 'SwiftUI Color has no magenta member');
 assert(desktop.includes('Color(red:1,green:0,blue:1)'), 'Explicit RGB magenta in color wheel');
