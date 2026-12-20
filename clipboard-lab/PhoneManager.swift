@@ -2776,6 +2776,13 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
   return wholeHash;
  }finally{clearInterval(keepAlive);pool.close();preparing.clear();for(const peer of peers){peer.ws.onopen=peer.ws.onmessage=peer.ws.onerror=peer.ws.onclose=null;try{peer.ws.close()}catch{}}window.pending.clear();window.bytes=0;report()}
 }
+function recoverableTransportError(error){
+ const status=error?.http,code=String(error?.code||""),message=String(error?.message||error);
+ if(status===401||status===403||/auth|checksum|integrity|invalid_(?!session)|overlap|premature cumulative/i.test(code+" "+message))return false;
+ if(status===409)return ["ws_not_ready","ws_busy","upload_busy","invalid_session"].includes(code);
+ if(status!=null)return [408,429,502,503,504].includes(status);
+ return /network|fetch|timeout|timed out|disconnect|websocket error|handshake|stall|backpressure|throughput below|invalid_session|load failed|connection/i.test(message);
+}
 async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResume,preparedSocket=null,wholeHashPromise=null){
  let offset=0,reconnects=0;
  while(true){
@@ -2861,7 +2868,17 @@ async function uploadFiles(prepare){
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Verify-Whole":"1","X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{}),...(binaryExperimental&&preparedBinary?{"X-OCP-WebSocket":preparedBinary.ticket}:{})}};
   const sessionStart=Date.now();
-  try{upload=await (await request("/upload/start",options)).text()}catch(e){if(binaryExperimental&&e.http===409&&e.code==="ws_not_ready"&&parallelFallback){try{preparedBinary?.ws.close()}catch{};delete options.headers["X-OCP-WebSocket"];delete options.headers["X-OCP-Segment-Bytes"];options.headers["X-OCP-Parallel"]="2";binaryExperimental=false;parallel=true;fallbackReason="WebSocket not ready → HTTP Parallel";upload=await (await request("/upload/start",options)).text()}else{if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}}
+  const startTransport=async()=>{
+   for(let attempt=0;attempt<3;attempt++){
+    checkUploadCancelled();
+    try{return await (await request("/upload/start",options)).text()}
+    catch(e){if(attempt===2||!recoverableTransportError(e)||e.code==="upload_busy")throw e;
+     if(binaryExperimental){try{preparedBinary?.ws.close()}catch{};delete options.headers["X-OCP-WebSocket"];delete options.headers["X-OCP-Segment-Bytes"];binaryExperimental=false;parallel=parallelFallback;if(parallel)options.headers["X-OCP-Parallel"]="2";fallbackReason="WebSocket start fallback";transportHealth.binaryFailure=fallbackReason}
+     else if(parallel){parallel=false;delete options.headers["X-OCP-Parallel"];transportHealth.parallelFailure="HTTP Parallel start fallback";fallbackReason=[fallbackReason,transportHealth.parallelFailure].filter(Boolean).join(" → ")}else throw e;
+    }
+   }
+  };
+  upload=await startTransport();
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -2886,7 +2903,7 @@ async function uploadFiles(prepare){
    try{
     wholeHash=await reconnectBinaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes,transportCapability?.binaryResume===true,preparedBinary,wholeHashPromise);
    }catch(error){
-    checkUploadCancelled();if(error.http===403)throw error;
+    checkUploadCancelled();if(!recoverableTransportError(error))throw error;
     fallbackReason="Binary WebSocket fallback: "+String(error.message||error);transportHealth.binaryFailure=fallbackReason;
     try{await request(path+"/cancel",{method:"POST",timeoutMs:8000})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
     // Restart with the original negotiated HTTP protocol and its fixed segment size.
@@ -2894,7 +2911,7 @@ async function uploadFiles(prepare){
     delete options.headers["X-OCP-Segment-Bytes"];
     parallel=parallelFallback;
     if(parallel)options.headers["X-OCP-Parallel"]="2";
-    upload=await (await request("/upload/start",options)).text();
+    binaryExperimental=false;upload=await startTransport();
     if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid fallback upload ID");
     path="/upload/"+upload;transferMode=parallel?"HTTP Parallel":ios?"Safari / iOS fallback":"HTTP fallback";
     activeTransport=parallel?"http-parallel":"legacy-compatibility";fallbackLevel=parallel?2:3;liveTransfer={fallbackReason};receiverMetrics={};started=Date.now();resetRate();progress(0);
@@ -2966,7 +2983,7 @@ async function uploadFiles(prepare){
      }
     }catch(e){stopped=true;failure=failure||e}finally{clearInterval(timer);await Promise.allSettled(Array.from(running));ring.fill(undefined)}
     if(failure)throw failure;
-   }catch(error){checkUploadCancelled();if(error.http===403)throw error;try{await request(path+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];upload=await (await request("/upload/start",options)).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");path="/upload/"+upload;parallel=false;transportHealth.parallelFailure="HTTP Parallel fallback: "+String(error.message||error);fallbackReason=[fallbackReason,transportHealth.parallelFailure].filter(Boolean).join(" → ");activeTransport="legacy-compatibility";fallbackLevel=3;transferMode="Legacy Compatibility";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
+   }catch(error){checkUploadCancelled();if(!recoverableTransportError(error))throw error;try{await request(path+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];upload=await (await request("/upload/start",options)).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");path="/upload/"+upload;parallel=false;transportHealth.parallelFailure="HTTP Parallel fallback: "+String(error.message||error);fallbackReason=[fallbackReason,transportHealth.parallelFailure].filter(Boolean).join(" → ");activeTransport="legacy-compatibility";fallbackLevel=3;transferMode="Legacy Compatibility";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
    }finally{workers.forEach(w=>w.terminate());if(parallel){const report=diagnostics({...receiverMetrics,...liveTransfer,...metrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:internet?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,elapsedMs:Date.now()-started});completedTransferMetrics=report;console.info("OCP transfer metrics",report);showTransferMetrics(report)}}
   }
   if(!parallel&&!transportHealth.parallelFailure&&!transportHealth.binaryFailure&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0){
