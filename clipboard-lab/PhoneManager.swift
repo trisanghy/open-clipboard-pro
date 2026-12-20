@@ -1022,6 +1022,14 @@ private final class OCPPhoneSession:ObservableObject {
         let expires:Date
     }
     private var downloadTickets:[UUID:DownloadTicket]=[:]
+    // One-use, short-lived WebSocket capabilities are issued only by the authenticated QR API.
+    // A prepared socket never owns an upload until the authenticated /upload/start binds it.
+    private var webSocketTickets:[UUID:Date]=[:]
+    private struct PreparedWebSocket {
+        let id:UUID
+        let activate:(OCPPhoneUpload)throws->Void
+    }
+    private var preparedWebSockets:[UUID:PreparedWebSocket]=[:]
     private let thumbnailQueue=DispatchQueue(label:"OCPPhoneThumbnails",qos:.utility)
     private let thumbnailCache=NSCache<NSString,NSData>()
     private var thumbnailGenerationCount=0
@@ -1080,22 +1088,27 @@ private final class OCPPhoneSession:ObservableObject {
         guard getifaddrs(&list)==0 else { return nil }
         defer { freeifaddrs(list) }
         var node=list
-        var choices:[(String,String)]=[]
+        var choices:[(String,String)]=[],ipv6Choices:[(String,String)]=[]
         while let current=node {
             defer { node=current.pointee.ifa_next }
             let entry=current.pointee
-            guard let addr=entry.ifa_addr,addr.pointee.sa_family==UInt8(AF_INET),
+            guard let addr=entry.ifa_addr,[UInt8(AF_INET),UInt8(AF_INET6)].contains(addr.pointee.sa_family),
                   (entry.ifa_flags & UInt32(IFF_UP)) != 0 else { continue }
             let name=String(cString:entry.ifa_name)
             guard name.hasPrefix("en") else { continue }
             var buffer=[CChar](repeating:0,count:Int(NI_MAXHOST))
             guard getnameinfo(addr,socklen_t(addr.pointee.sa_len),&buffer,socklen_t(buffer.count),nil,0,NI_NUMERICHOST)==0 else { continue }
             let ip=String(cString:buffer)
+            if addr.pointee.sa_family==UInt8(AF_INET6) {
+                // Unique-local IPv6 only; preserve the private-LAN consent boundary.
+                if ip.lowercased().hasPrefix("fc") || ip.lowercased().hasPrefix("fd"){ipv6Choices.append((name,ip))}
+                continue
+            }
             let parts=ip.split(separator:".").compactMap{Int($0)}
             guard parts.count==4 else { continue }
             if parts[0]==10 || (parts[0]==192 && parts[1]==168) || (parts[0]==172 && (16...31).contains(parts[1])) { choices.append((name,ip)) }
         }
-        return choices.sorted{$0.0<$1.0}.first?.1
+        return choices.sorted{$0.0<$1.0}.first?.1 ?? ipv6Choices.sorted{$0.0<$1.0}.first?.1
     }
     var suggestedMode:OCPPhoneMode { OCPPhoneMode.resolve(mode,localIP:Self.privateIP()) }
     func observeNetwork() {
@@ -1159,7 +1172,7 @@ private final class OCPPhoneSession:ObservableObject {
                 case .ready:
                     if let port=server?.port {
                         if self.effectiveMode == .internet { self.startTunnel(port:port.rawValue,current:current,allowDownload:allowDownload) }
-                        else {self.address="http://\(ip):\(port.rawValue)/#\(self.token)";self.scheduleExpiry(current)}
+                        else {let host=ip.contains(":") ? "[\(ip)]":ip;self.address="http://\(host):\(port.rawValue)/#\(self.token)";self.scheduleExpiry(current)}
                     }
                 case .failed(let error):
                     if self.effectiveMode == .internet && self.address.isEmpty {self.internetFailed(error.localizedDescription,current:current)}
@@ -1416,7 +1429,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         if let pending=upload,let owner=pending.binaryOwner{pending.cancelBinary(owner)}
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();webSocketTickets.removeAll();preparedWebSockets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1439,6 +1452,7 @@ private final class OCPPhoneSession:ObservableObject {
             }else{pending.cancelBinary(id);upload=nil}
         }
         if upload?.streamOwner==id {upload=nil}
+        preparedWebSockets=preparedWebSockets.filter{$0.value.id != id}
         continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel()
     }
     private func checkIdle(_ id:UUID){
@@ -1521,14 +1535,11 @@ private final class OCPPhoneSession:ObservableObject {
         return (Int64(offset),Data(frame.dropFirst(headerSize)),checksum)
     }
 
-    private func benchmarkSocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ remainder:Data){
+    private func benchmarkSocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ remainder:Data,httpVersion:String){
         guard active,isUnexpired,upload==nil,effectiveMode != .internet,!token.isEmpty,
-              headers["upgrade"]?.lowercased()=="websocket",
-              headers["connection"]?.lowercased().split(separator:",").contains(where:{$0.trimmingCharacters(in:.whitespaces)=="upgrade"})==true,
-              headers["sec-websocket-version"]=="13",
-              let k=headers["sec-websocket-key"],Data(base64Encoded:k)?.count==16,
+              let key=Self.webSocketKey(headers,httpVersion:httpVersion),
+              Self.webSocketOrigin(headers["origin"],sessionAddress:address),
               Self.validWebSocketProtocols(headers["sec-websocket-protocol"],protocolName:"ocp-benchmark",token:token) else{reply(c,id,403,"text/plain",Data());return}
-        let accept=Data(Insecure.SHA1.hash(data:Data((k+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
         let deadline=DispatchTime.now()+30
         DispatchQueue.main.asyncAfter(deadline:deadline){[weak self] in self?.close(id)}
         var total=0
@@ -1558,27 +1569,85 @@ private final class OCPPhoneSession:ObservableObject {
                 b.append(chunk);self.lastActivity[id]=Date();consume(b)
             }
         }
-        let response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: ocp-benchmark\r\n\r\n"
-        c.send(content:Data(response.utf8),completion:.contentProcessed{error in
+        c.send(content:Self.webSocketUpgrade(key,selectedProtocol:"ocp-benchmark"),completion:.contentProcessed{error in
             if error==nil{consume(remainder)}else{self.close(id)}
         })
     }
     // LAB-only binary LAN transport; capability negotiation preserves legacy HTTP clients.
-    static func validWebSocketProtocols(_ header:String?,protocolName:String,token:String)->Bool {
-        guard !token.isEmpty,let header else{return false}
-        let values=header.split(separator:",",omittingEmptySubsequences:false).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}
-        return values==[protocolName,token]
+    static func webSocketHeaderTokens(_ header:String?)->[String] {
+        (header ?? "").split(separator:",",omittingEmptySubsequences:true).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}
     }
-    private func binarySocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ path:String,_ remainder:Data){
-        guard active,isUnexpired,effectiveMode != .internet,!token.isEmpty,
-              headers["upgrade"]?.lowercased()=="websocket",
-              headers["connection"]?.lowercased().split(separator:",").contains(where:{$0.trimmingCharacters(in:.whitespaces)=="upgrade"})==true,
+    static func validWebSocketProtocols(_ header:String?,protocolName:String,token:String)->Bool {
+        let values=webSocketHeaderTokens(header)
+        // Both the expected application protocol and the original session bearer must be present.
+        // Optional extra protocols may be offered, but are never selected or interpreted as auth.
+        return !token.isEmpty && values.contains(protocolName) && values.contains(token)
+    }
+    static func webSocketKey(_ headers:[String:String],httpVersion:String)->String? {
+        guard httpVersion=="HTTP/1.1",let host=headers["host"],!host.isEmpty,
+              webSocketHeaderTokens(headers["upgrade"]).contains(where:{$0.lowercased()=="websocket"}),
+              webSocketHeaderTokens(headers["connection"]).contains(where:{$0.lowercased()=="upgrade"}),
               headers["sec-websocket-version"]=="13",
-              let k=headers["sec-websocket-key"],Data(base64Encoded:k)?.count==16,
-              Self.validWebSocketProtocols(headers["sec-websocket-protocol"],protocolName:"ocp-file-v3",token:token),
+              headers["transfer-encoding"]==nil,headers["content-length"]==nil || headers["content-length"]=="0",
+              let key=headers["sec-websocket-key"],let decoded=Data(base64Encoded:key),
+              decoded.count==16,decoded.base64EncodedString()==key else{return nil}
+        return key
+    }
+    static func webSocketOrigin(_ origin:String?,sessionAddress:String)->Bool {
+        // Native clients may omit Origin; authentication remains mandatory in both cases.
+        guard let origin else{return true}
+        guard let actual=URLComponents(string:origin),let expected=URLComponents(string:sessionAddress),
+              let scheme=actual.scheme?.lowercased(),scheme=="http" || scheme=="https",
+              scheme==expected.scheme?.lowercased(),
+              let host=actual.host?.lowercased(),host==expected.host?.lowercased(),
+              actual.user==nil,actual.password==nil,actual.query==nil,actual.fragment==nil,
+              actual.path.isEmpty || actual.path=="/" else{return false}
+        let defaultPort=scheme=="https" ? 443:80
+        return (actual.port ?? defaultPort)==(expected.port ?? defaultPort)
+    }
+    static func webSocketCSPSource(_ address:String)->String {
+        guard var components=URLComponents(string:address),components.host != nil,let scheme=components.scheme,
+              scheme=="http" || scheme=="https" else{return ""}
+        components.scheme=scheme=="https" ? "wss":"ws"
+        components.path="";components.query=nil;components.fragment=nil;components.user=nil;components.password=nil
+        return components.string.map{" "+$0} ?? ""
+    }
+    private static func webSocketUpgrade(_ key:String,selectedProtocol:String?)->Data {
+        let accept=Data(Insecure.SHA1.hash(data:Data((key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        let selected=selectedProtocol.map{"Sec-WebSocket-Protocol: \($0)\r\n"} ?? ""
+        return Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\(selected)\r\n".utf8)
+    }
+    private func binarySocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ path:String,_ remainder:Data,httpVersion:String){
+        guard active,isUnexpired,!token.isEmpty,
+              let key=Self.webSocketKey(headers,httpVersion:httpVersion),
+              Self.webSocketOrigin(headers["origin"],sessionAddress:address) else{problem(c,id,403,"invalid_handshake");return}
+        if path.hasPrefix("/upload-ws/connect/"){
+            guard let ticket=UUID(uuidString:String(path.dropFirst("/upload-ws/connect/".count))),
+                  let expires=webSocketTickets.removeValue(forKey:ticket),Date()<expires,
+                  preparedWebSockets.count<4,remainder.isEmpty else{problem(c,id,403,"invalid_session");return}
+            preparedWebSockets[ticket]=PreparedWebSocket(id:id,activate:{[weak self] pending in
+                guard let self,self.active,self.isUnexpired,self.connections[id] != nil else{throw CocoaError(.fileWriteUnknown)}
+                try pending.beginBinary(id)
+                self.lastActivity[id]=Date()
+                self.serveBinary(c,id,pending,Data(),upgrade:nil)
+            })
+            c.send(content:Self.webSocketUpgrade(key,selectedProtocol:nil),completion:.contentProcessed{error in
+                if error != nil{self.close(id)}
+            })
+            // Idle preconnections expire independently of the QR session and never reserve a file.
+            DispatchQueue.main.asyncAfter(deadline:.now()+55){[weak self] in
+                guard let self,self.preparedWebSockets[ticket]?.id==id else{return}
+                self.close(id)
+            }
+            return
+        }
+        // Compatibility for existing clients and authenticated resumptions.
+        guard Self.validWebSocketProtocols(headers["sec-websocket-protocol"],protocolName:"ocp-file-v3",token:token),
               let pending=upload,UUID(uuidString:String(path.dropFirst("/upload-ws/".count)))==pending.id else{problem(c,id,403,"invalid_session");return}
         do{try pending.beginBinary(id)}catch{problem(c,id,409,"upload_busy");return}
-        let accept=Data(Insecure.SHA1.hash(data:Data((k+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        serveBinary(c,id,pending,remainder,upgrade:Self.webSocketUpgrade(key,selectedProtocol:"ocp-file-v3"))
+    }
+    private func serveBinary(_ c:NWConnection,_ id:UUID,_ pending:OCPPhoneUpload,_ remainder:Data,upgrade:Data?){
         var buffered=remainder
         var receiving=false
         var finishRequested=false
@@ -1664,7 +1733,7 @@ private final class OCPPhoneSession:ObservableObject {
                 guard buffered.count>=2 else{readMore();return}
                 let first=buffered[buffered.startIndex]
                 let second=buffered[buffered.startIndex+1]
-                guard first==0x82 || first==0x81 || first==0x88,second&0x80 != 0 else{self.close(id);return}
+                guard [0x82,0x81,0x88,0x89,0x8a].contains(first),second&0x80 != 0 else{self.close(id);return}
                 var n=Int(second&127),headerBytes=2
                 if n==126 {
                     guard buffered.count>=4 else{readMore();return}
@@ -1674,9 +1743,9 @@ private final class OCPPhoneSession:ObservableObject {
                     guard buffered.dropFirst(2).prefix(4).allSatisfy({$0==0}) else{self.close(id);return}
                     n=0;for value in buffered.dropFirst(6).prefix(4){n=n*256+Int(value)};headerBytes=10
                 }
-                guard n<=32*1024*1024+44 else{self.close(id);return}
+                guard n<=32*1024*1024+44,first<0x88 || n<=125 else{self.close(id);return}
                 guard buffered.count>=headerBytes+4+n else{readMore();return}
-                if first==0x88 {self.close(id);return}
+                if first==0x88 {self.close(id,preserveBinary:true);return}
                 if first==0x82 {
                     guard n>44,n-44<=Int(pending.segmentBytes) else{self.close(id);return}
                     guard pending.binaryCanAccept(id,bytes:n-44) else{return}
@@ -1687,8 +1756,16 @@ private final class OCPPhoneSession:ObservableObject {
                     for index in 0..<raw.count{raw[index] ^= mask[index%4]}
                 }
                 buffered.removeFirst(headerBytes+4+n)
+                if first==0x89 {
+                    var pong=Data([0x8a,UInt8(n)]);pong.append(framePayload)
+                    c.send(content:pong,completion:.contentProcessed{error in if error != nil{self.close(id,preserveBinary:true)}})
+                    continue
+                }
+                if first==0x8a{continue}
                 if first==0x81 {
-                    guard let command=String(data:framePayload,encoding:.utf8),command.hasPrefix("finish:") else{self.close(id);return}
+                    guard let command=String(data:framePayload,encoding:.utf8) else{self.close(id);return}
+                    if command=="ping"{send("pong"){};continue}
+                    guard command.hasPrefix("finish:") else{self.close(id);return}
                     let hash=String(command.dropFirst(7)).lowercased()
                     guard hash.count==64,hash.allSatisfy({$0.isNumber || ("a"..."f").contains($0)}) else{self.close(id);return}
                     expectedWholeHash=hash;finishRequested=true;finishTimeout();finalizeIfReady();return
@@ -1710,10 +1787,11 @@ private final class OCPPhoneSession:ObservableObject {
                 // the bounded receiver pipeline has capacity.
             }
         }
-        let response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: ocp-file-v3\r\n\r\n"
-        c.send(content:Data(response.utf8),completion:.contentProcessed{error in
-            if error==nil{pump()}else{self.close(id)}
-        })
+        if let upgrade {
+            c.send(content:upgrade,completion:.contentProcessed{error in
+                if error==nil{pump()}else{self.close(id)}
+            })
+        }else{pump()}
     }
     private func parseHTTP(_ c:NWConnection,_ id:UUID,_ all:Data,ended:Bool=false){
             if all.count>self.maxBody+262144 {self.reply(c,id,413,"text/plain",Data());return}
@@ -1726,11 +1804,19 @@ private final class OCPPhoneSession:ObservableObject {
                 for line in lines.dropFirst(){
                     guard let colon=line.firstIndex(of:":") else {self.reply(c,id,400,"text/plain",Data());return}
                     let key=line[..<colon].lowercased()
-                    guard headers[key]==nil else {self.reply(c,id,400,"text/plain",Data());return}
-                    headers[key]=line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
+                    let value=line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
+                    guard !key.isEmpty,key.utf8.allSatisfy({(97...122).contains($0)||(48...57).contains($0)||"!#$%&'*+-.^_`|~".utf8.contains($0)}),
+                          !value.utf8.contains(where:{$0<32 && $0 != 9 || $0==127}) else{self.reply(c,id,400,"text/plain",Data());return}
+                    if let previous=headers[key]{
+                        // RFC list-valued upgrade headers may be split across field lines. Never
+                        // combine singleton security/framing fields (Host, key, Origin, length, auth).
+                        guard request[0]=="GET",(request[1].hasPrefix("/upload-ws/") || request[1]=="/benchmark/ws"),
+                              ["connection","upgrade","sec-websocket-protocol","sec-websocket-extensions"].contains(key) else{self.reply(c,id,400,"text/plain",Data());return}
+                        headers[key]=previous+","+value
+                    }else{headers[key]=value}
                 }
-                if request[0]=="GET",request[1].hasPrefix("/upload-ws/"){self.binarySocket(c,id,headers,String(request[1]),Data(all[boundary.upperBound...]));return}
-                if request[0]=="GET",request[1]=="/benchmark/ws"{self.benchmarkSocket(c,id,headers,Data(all[boundary.upperBound...]));return}
+                if request[0]=="GET",request[1].hasPrefix("/upload-ws/"){self.binarySocket(c,id,headers,String(request[1]),Data(all[boundary.upperBound...]),httpVersion:String(request[2]));return}
+                if request[0]=="GET",request[1]=="/benchmark/ws"{self.benchmarkSocket(c,id,headers,Data(all[boundary.upperBound...]),httpVersion:String(request[2]));return}
                 let transfer=headers["transfer-encoding"]?.lowercased()
                 guard transfer==nil || (transfer=="chunked" && headers["content-length"]==nil) else{self.problem(c,id,400,"invalid_framing");return}
                 let lengthText=headers["content-length"] ?? "0"
@@ -1866,21 +1952,38 @@ private final class OCPPhoneSession:ObservableObject {
                 let capacity=OCPPhoneUpload.binaryReceiverBufferLimit
                 let chunks=[256,512,1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
                 let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":32,"chunkBytes":4194304,
-                    "binaryWebSocket":lan,"binaryWebSocketDefault":lan,"binaryResume":lan,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
+                    "binaryWebSocket":true,"binaryWebSocketDefault":true,"binaryPreconnect":true,"binaryResume":true,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
                     "binaryFrameMaxBytes":chunks.last ?? 4194304,"receiverBufferBytes":capacity]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
+            }
+            if parts.count==2 && parts[1]=="ws-ticket" {
+                webSocketTickets=webSocketTickets.filter{$0.value>Date()}
+                guard body.isEmpty,webSocketTickets.count<8,preparedWebSockets.count<4 else{problem(c,id,409,"ws_busy");return}
+                let ticket=UUID()
+                webSocketTickets[ticket]=Date().addingTimeInterval(70)
+                reply(c,id,200,"text/plain",Data(ticket.uuidString.utf8));return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
                       let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{problem(c,id,400,"invalid_file");return}
                 if upload?.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
+                var prepared:PreparedWebSocket?
+                if let socket=headers["x-ocp-websocket"]{
+                    guard headers["x-ocp-parallel"]==nil,let ticket=UUID(uuidString:socket),
+                          let entry=preparedWebSockets[ticket],connections[entry.id] != nil else{problem(c,id,409,"ws_not_ready");return}
+                    prepared=entry
+                }
                 if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
                     let requestedSegment=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 4*1024*1024
                     guard requestedSegment<=OCPPhoneUpload.binaryReceiverBufferLimit else{problem(c,id,400,"invalid_segment");return}
                     let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment);pending.parallel=headers["x-ocp-parallel"]=="2";pending.requireWholeFileVerification=headers["x-ocp-verify-whole"]=="1";pending.saveToDownloads=headers["x-ocp-destination"]=="downloads";upload=pending
+                    if let prepared,let socket=headers["x-ocp-websocket"],let ticket=UUID(uuidString:socket){
+                        preparedWebSockets.removeValue(forKey:ticket)
+                        do{try prepared.activate(pending)}catch{upload=nil;close(prepared.id);problem(c,id,409,"ws_not_ready");return}
+                    }
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -2036,7 +2139,7 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func reply(_ c:NWConnection,_ id:UUID,_ status:Int,_ type:String,_ body:Data,_ after:(()->Void)?=nil,keepAlive:Bool=false) {
         let reason=status==200 ? "OK" : "Error"
-        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: \(keepAlive ? "keep-alive" : "close")\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
+        var response=Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: \(keepAlive ? "keep-alive" : "close")\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src blob:; connect-src 'self'\(Self.webSocketCSPSource(address)); base-uri 'none'; frame-ancestors 'none'\r\n\r\n".utf8)
         response.append(body)
         c.send(content:response,completion:.contentProcessed{[weak self] error in
             guard let self else{return}
@@ -2075,6 +2178,8 @@ function clearSessionKey(){try{sessionStorage.removeItem(sessionSlot)}catch{}key
 const $=id=>document.getElementById(id),items=$("items"),status=$("status"),input=$("new");
 let busy=false,list=[],vi=true,deadline=null,urls=[],ready=false,ended=false;
 let uploading=false,uploadCancelled=false,currentXHR=null;
+// Best-effort authenticated preconnect. HTTP Parallel remains available immediately.
+let binaryPreconnect=null,binaryPreconnectPending=null,binaryPreconnectBackoff=0,binaryPreconnectAttempts=0;
 let previewEpoch=0,previewQueue=[],previewActive=0,previewObserver=null;
 const tr=(v,e)=>vi?v:e;
 function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n}
@@ -2100,8 +2205,28 @@ $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("
 function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","networkbenchmark","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
 async function request(path,opts={}){const {timeoutMs=45000,...fetchOpts}=opts;const headers={Authorization:"Bearer "+key,...fetchOpts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
+async function beginBinaryPreconnect(){
+ if(ended||!ready||typeof WebSocket!=="function"||binaryPreconnect||binaryPreconnectPending)return binaryPreconnect;
+ binaryPreconnectPending=(async()=>{
+  try{
+   const ticket=String(await (await request("/upload/ws-ticket",{method:"POST",timeoutMs:5000})).text()).trim();
+   if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid WebSocket ticket");
+   const url=new URL("/upload-ws/connect/"+ticket,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
+   const ws=new WebSocket(url);let opened=false,failed=null,wake=null;
+   const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
+   ws.onopen=()=>{opened=true;notify()};ws.onerror=()=>{failed=Error("Binary WebSocket preconnect failed");notify()};ws.onclose=()=>{if(!opened)failed=Error("Binary WebSocket preconnect closed");else if(binaryPreconnect?.ws===ws){binaryPreconnect=null;setTimeout(()=>beginBinaryPreconnect(),binaryPreconnectBackoff||1000)}notify()};
+   const deadline=Date.now()+Math.min(30000,Math.max(5000,Number(queryParam("wstimeout")||10000)));
+   while(!opened&&!failed&&Date.now()<deadline)await new Promise(resolve=>{wake=resolve;setTimeout(resolve,250)});
+   if(!opened){try{ws.close()}catch{};throw failed||Error("Binary WebSocket preconnect timeout")}
+   binaryPreconnect={ticket,ws};binaryPreconnectBackoff=0;binaryPreconnectAttempts=0;return binaryPreconnect;
+  }catch(error){binaryPreconnectAttempts++;binaryPreconnectBackoff=Math.min(30000,Math.max(1000,(binaryPreconnectBackoff||1000)*2));if(binaryPreconnectAttempts<4)setTimeout(()=>beginBinaryPreconnect(),binaryPreconnectBackoff);return null}
+  finally{binaryPreconnectPending=null}
+ })();
+ return binaryPreconnectPending;
+}
+function takeBinaryPreconnect(){const value=binaryPreconnect;binaryPreconnect=null;return value}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
-function update(data){theme(data.theme);ready=true;if(internetUploadProfile()&&!uploadCapabilityCache)uploadCapabilities().catch(()=>{});list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
+function update(data){theme(data.theme);ready=true;if(internetUploadProfile()&&!uploadCapabilityCache)uploadCapabilities().catch(()=>{});beginBinaryPreconnect();list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
 function endSession(){clearSessionKey();ended=true;if(uploading){uploadCancelled=true;if(currentXHR)currentXHR.abort();}ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
 async function run(change){if(ended)return;if(uploading&&change&&["duration","stop"].includes(change.action)){try{const data=await (await request("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)})).json();if(change.action==="stop"){uploadCancelled=true;if(currentXHR)currentXHR.abort();endSession()}else sessionStatus(data)}catch(e){msg(e.message,true)}return}if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const path="/asset/"+item.id+"/"+asset.index;if(preview){const r=await request(path);const u=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:asset.mime}));const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u);msg(tr("Đã tải ảnh","Image loaded"))}else{const ticket=await (await request(path,{method:"POST"})).text();if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid download ticket");const a=node("a");a.href="/download/"+ticket;a.download=asset.name;document.body.append(a);a.click();a.remove();msg(tr("Đã chuyển sang trình tải tệp","Download handed to browser"))}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
@@ -2437,7 +2562,7 @@ class BinaryWindow {
 function queryParam(name){
  try{return typeof URLSearchParams==="function"&&typeof location!=="undefined"?new URLSearchParams(location.search).get(name):null}catch{return null}
 }
-async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resumeOffset=0){
+async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resumeOffset=0,preparedSocket=null){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
@@ -2445,7 +2570,8 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
  const controller=binaryWindowController(limit,chunkBytes,requested>0),window=new BinaryWindow(file.size,controller.target,chunkBytes),session=id.toLowerCase();
  if(!Number.isSafeInteger(resumeOffset)||resumeOffset<0||resumeOffset>file.size||(resumeOffset!==file.size&&resumeOffset%chunkBytes))throw Error("Invalid resume offset");
  window.acked=window.cursor=resumeOffset;
- const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
+ const ws=preparedSocket?.ws||new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=!!preparedSocket?.ws,complete=false,wake=null,finishing=false,wholeHash=null;
+ const keepAlive=setInterval(()=>{try{if(opened&&ws.readyState===1)ws.send("ping")}catch{}},20000);
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
  const fail=e=>{failure=failure||e;notify()};
  const pause=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve()},ms);wake=()=>{clearTimeout(timer);resolve()}});
@@ -2456,6 +2582,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
  ws.onopen=()=>{opened=true;notify()};ws.onerror=()=>fail(Error("Binary WebSocket error"));ws.onclose=()=>{if(!complete)fail(Error("Binary WebSocket disconnected"))};
  ws.onmessage=e=>{try{
   check();const message=String(e.data);
+  if(message==="pong")return;
   if(message==="complete:"+session+":"+file.size&&finishing&&window.acked===file.size){complete=true;notify();return}
   const parts=message.split(":");if(parts.length!==3||parts[0]!=="cack"||parts[1]!==session||!/^[0-9]+$/.test(parts[2]))throw Error(message);
   const items=window.cumulative(Number(parts[2]));if(items.length){const now=performance.now();let bytes=0;for(const item of items){const rtt=now-item.at;metrics.ackMs+=rtt;metrics.segments++;bytes+=item.length;sampleLatency+=rtt;sampleSegments++}sampleBytes+=bytes;healthBytes+=bytes;if(now-healthStart>=2000){if(!internetUploadProfile()&&file.size>=64*1048576&&rateGuard.observe(healthBytes,now-healthStart)){fail(Error("Binary sustained throughput below HTTP Fast Path"));return}healthStart=now;healthBytes=0}if(now-sampleStart>=500&&sampleSegments>=2){window.limit=controller.observe(sampleBytes/(now-sampleStart),sampleLatency/sampleSegments);sampleStart=now;sampleBytes=sampleLatency=sampleSegments=0}metrics.peakMBps=Math.max(metrics.peakMBps,bytes/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
@@ -2474,8 +2601,9 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
   metrics.backpressureMs+=performance.now()-begin;item.sent=true;item.at=performance.now();ws.send(frame);metrics.submittedBytes+=item.length;
  };
  try{
-  const deadline=Date.now()+10000;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
-  if(ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
+  const handshakeTimeout=Math.min(60000,Math.max(5000,internetUploadProfile()?60000:30000));
+  const deadline=Date.now()+handshakeTimeout;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
+  if(!preparedSocket&&ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
   if(resumeOffset)progress(resumeOffset);
   while(window.acked<file.size){
    check();while(preparing.size<depth){const item=window.reserve();if(!item)break;prepare(item);report()}
@@ -2487,15 +2615,16 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
   check();const hashStarted=performance.now();wholeHash=await verifiedFileSHA256(file);metrics.wholeFileSHA256=wholeHash;metrics.hashMs=(metrics.hashMs||0)+performance.now()-hashStarted;finishing=true;ws.send("finish:"+wholeHash);const finishDeadline=Date.now()+60000;
   while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
   return wholeHash;
- }finally{pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
+ }finally{clearInterval(keepAlive);pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
 }
-async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResume){
+async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResume,preparedSocket=null){
  let offset=0,reconnects=0;
  while(true){
-  try{const hash=await binaryUpload(file,id,progress,metrics,chunkBytes,offset);metrics.reconnects=reconnects;metrics.resumedBytes=offset;return hash}
+   try{const hash=await binaryUpload(file,id,progress,metrics,chunkBytes,offset,preparedSocket);metrics.reconnects=reconnects;metrics.resumedBytes=offset;return hash}
   catch(error){
    checkUploadCancelled();
-   if(!canResume||reconnects>=2||!/^Binary WebSocket (error|disconnected)$/.test(error.message))throw error;
+   if(!canResume||reconnects>=2||!/^Binary WebSocket (error|disconnected|handshake timeout)$/.test(error.message))throw error;
+   await new Promise(resolve=>setTimeout(resolve,250*(reconnects+1)));
    let next=null;
    for(let attempt=0;attempt<4;attempt++){
     checkUploadCancelled();
@@ -2503,7 +2632,7 @@ async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResu
     catch(e){if(e.http===403)throw e;if(e.http===404)break;await new Promise(r=>setTimeout(r,250*(attempt+1)))}
    }
    if(!Number.isSafeInteger(next)||next<=0||next<offset||next>file.size||(next!==file.size&&next%chunkBytes))throw error;
-   offset=next;reconnects++;
+    offset=next;reconnects++;preparedSocket=null;
   }
  }
 }
@@ -2521,7 +2650,7 @@ function chooseBinaryChunkBytes(capability,fileSize){
  return safe.filter(value=>value<=preferred).sort((a,b)=>b-a)[0]||safe.sort((a,b)=>a-b)[0]||0;
 }
 function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,webSocketAvailable=false,override=false}){
- const wsEligible=!internet&&webSocketAvailable&&(isIOS||isSafari)&&fileSize>=16*1048576;
+ const wsEligible=webSocketAvailable&&(isIOS||isSafari)&&fileSize>=16*1048576;
  if(wsEligible&&capability?.binaryWebSocket===true&&((isIOS&&capability.binaryWebSocketDefault===true)||override)){
   return {transport:"binary-websocket",reason:isIOS&&capability.binaryWebSocketDefault===true?"capability-default":"explicit-override"};
  }
@@ -2547,20 +2676,28 @@ async function uploadFiles(prepare){
   const experimentalWebKit=(isIOS||isSafari)&&typeof Blob!=="undefined"&&typeof Blob.prototype.arrayBuffer==="function"&&(typeof Worker==="function"||!!globalThis.crypto?.subtle);
   if((!isIOS&&!isSafari||experimentalWebKit||transportOverride)&&f.size>=16*1024*1024){
    msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
-   try{transportCapability=await uploadCapabilities();parallel=transportCapability.version===2&&transportCapability.parallelSegments===true&&transportCapability.chunkBytes===4194304&&Number.isInteger(transportCapability.maxConnections)&&transportCapability.maxConnections>0;if(parallel)serverMax=Math.min(32,transportCapability.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
+   try{transportCapability=await uploadCapabilities();const version=Number(transportCapability?.version||1),parallelFlag=transportCapability?.parallelSegments!==false,maxConnections=Number(transportCapability?.maxConnections)||8;parallel=version>=1&&parallelFlag&&maxConnections>0;if(parallel)serverMax=Math.min(32,maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
-  const requestedDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:!transportDisabled&&typeof WebSocket==="function"&&experimentalWebKit,override:transportOverride});
+  // Consume a socket only if it is already open. Never hold the upload behind a
+  // slow handshake: the HTTP Parallel decision below is the immediate fallback.
+  const preparedBinary=!transportDisabled&&experimentalWebKit&&typeof takeBinaryPreconnect==="function"?takeBinaryPreconnect():null;
+  // In the production page a binary transport is selected only for an already
+  // preconnected socket (or an explicit diagnostic override). This keeps HTTP
+  // Parallel starting immediately instead of waiting for a WebSocket timeout.
+  const socketReady=!!preparedBinary||transportOverride||typeof takeBinaryPreconnect!=="function";
+  const requestedDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:!transportDisabled&&typeof WebSocket==="function"&&experimentalWebKit&&socketReady,override:transportOverride});
   const requestedTransport=requestedDecision.transport;
   if(transportHealth.parallelFailure)parallel=false;
   const transportDecision=transportHealth.binaryFailure||transportHealth.parallelFailure?selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:parallel?transportCapability:null,webSocketAvailable:false}):requestedDecision;
   if(transportHealth.binaryFailure||transportHealth.parallelFailure)fallbackReason=[transportHealth.binaryFailure,transportHealth.parallelFailure].filter(Boolean).join(" → ");
   const binaryExperimental=transportDecision.transport==="binary-websocket"&&parallel&&chooseBinaryChunkBytes(transportCapability,f.size)>0;
+  if(preparedBinary&&!binaryExperimental){try{preparedBinary.ws.close()}catch{}}
   const parallelFallback=parallel;
   const binaryChunkBytes=chooseBinaryChunkBytes(transportCapability,f.size);
   if(binaryExperimental){parallel=false;fallbackReason=""}
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Verify-Whole":"1","X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Verify-Whole":"1","X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{}),...(binaryExperimental&&preparedBinary?{"X-OCP-WebSocket":preparedBinary.ticket}:{})}};
   const sessionStart=Date.now();
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
@@ -2585,7 +2722,7 @@ async function uploadFiles(prepare){
    transferMode="Binary WebSocket";liveTransfer.lanes=1;
    let wholeHash;
    try{
-    wholeHash=await reconnectBinaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes,transportCapability?.binaryResume===true);
+    wholeHash=await reconnectBinaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes,transportCapability?.binaryResume===true,preparedBinary);
    }catch(error){
     checkUploadCancelled();if(error.http===403)throw error;
     fallbackReason="Binary WebSocket fallback: "+String(error.message||error);transportHealth.binaryFailure=fallbackReason;
