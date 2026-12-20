@@ -559,6 +559,22 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  while badResult==nil && Date()<badDeadline {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
  precondition(badResult=="invalid_checksum" && badPipeline.received==0)
  precondition(badPipeline.cancelBinary(owner))
+ let parallelHTTP=try OCPPhoneUpload(name:"parallel-http",size:4194304,ownerDeviceID:"device-a")
+ parallelHTTP.parallel=true
+ let parallelPayload=Data(repeating:0x55,count:4194304),parallelHash=Data(SHA256.hash(data:parallelPayload))
+ var firstHTTP:Int?,secondHTTP:Int?
+ parallelHTTP.appendSegment(parallelPayload,offset:0,hash:parallelHash.map{String(format:"%02x",$0)}.joined()){firstHTTP=$0}
+ parallelHTTP.appendSegment(parallelPayload,offset:0,hash:parallelHash.map{String(format:"%02x",$0)}.joined()){secondHTTP=$0}
+ let parallelDeadline=Date().addingTimeInterval(10)
+ while (firstHTTP==nil || secondHTTP==nil) && Date()<parallelDeadline {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(firstHTTP==200 && secondHTTP==200 && parallelHTTP.received==4194304)
+ precondition(parallelHTTP.cancelBinary())
+ precondition(!FileManager.default.fileExists(atPath:parallelHTTP.folder.path))
+ let identity=try OCPPhoneUpload(name:"identity",size:8,ownerDeviceID:"device-a")
+ precondition(identity.belongsToDevice("device-a") && !identity.belongsToDevice("device-b") && !identity.belongsToDevice(nil))
+ precondition(identity.safeForReplacement)
+ identity.abandonForReplacement()
+ precondition(!FileManager.default.fileExists(atPath:identity.folder.path))
  print("PASS: continuous receiver pipeline, bounded memory, backpressure, out-of-order writes and checksum ACK ordering")
  print("PASS: receiver cancellation, stale ACK suppression and temporary cleanup")
  `;
@@ -709,3 +725,23 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  assert(script.includes('// Restart with the original negotiated HTTP protocol and its fixed segment size.\n    delete options.headers["X-OCP-WebSocket"];'));
  console.log("PASS: expired WebSocket ticket falls back to authenticated HTTP Parallel");
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+// Regression guards for the Build-135 ownership/fallback fixes.  These are
+// source-level assertions in addition to the browser harness so a future edit
+// cannot silently restore an unscoped restart or start Legacy with Parallel
+// headers still attached.
+{
+ assert(source.includes('headers["x-ocp-restart-session"]'));
+ assert(source.includes('pending.belongsToDevice(requestDeviceID)'));
+ assert(source.includes('transportHealth.binaryFailure="";transportHealth.parallelFailure="";'));
+ assert(!source.includes('Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}'));
+ const parallelFallback='delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];parallel=false;upload=await startTransport()';
+ assert(source.includes(parallelFallback));
+ assert(source.includes('if(typeof deviceID==="string")url.searchParams.set("device",deviceID)'));
+ const recover=vm.runInNewContext(script.slice(script.indexOf('function recoverableTransportError('),script.indexOf('async function reconnectBinaryUpload('))+';recoverableTransportError');
+ assert.equal(recover({http:409,code:'ws_not_ready'}),true);
+ assert.equal(recover({http:409,code:'restart_mismatch'}),false);
+ assert.equal(recover({http:422,code:'invalid_checksum'}),false);
+ assert.equal(recover({http:503,code:'network'}),true);
+ console.log('PASS: scoped restart, device-bound WebSocket ownership and HTTP Parallel→Legacy fallback guards');
+}
