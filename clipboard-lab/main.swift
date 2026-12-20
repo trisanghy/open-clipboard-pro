@@ -3766,20 +3766,10 @@ enum OCPUpdater {
         async let universal = scanChannel("Universal") { try await staticVerifiedPreview() }
         let (nativeScan,universalScan) = await (arm,universal)
         let scans = [nativeScan,universalScan]
-        var candidates=scans.compactMap { $0.choice }
-        var warnings=scans.compactMap { $0.warning }
-        if let first=normalizedCatalog(candidates).first, warnings.isEmpty || (!isInstalled(first) && !isDowngrade(first)) { return UpdateScan(choice:first,warnings:warnings) }
-        // Fallback is still verified, but it cannot prove that a failed channel is current.
-        do {
-            let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/lab-preview-builds")!,as:Branch.self)
-            candidates.append(try await verifiedPreview(branch.commit.sha))
-        } catch {
-            warnings.append(error.localizedDescription)
-            let (items,errors)=await catalog(limit:5)
-            candidates.append(contentsOf:items)
-            warnings.append(contentsOf:errors)
-        }
-        guard let first=normalizedCatalog(candidates).first else { throw fail((warnings+["No verified DMG available"]).joined(separator:"; ")) }
+        let candidates=scans.compactMap { $0.choice }
+        let warnings=scans.compactMap { $0.warning }
+        guard warnings.isEmpty else { throw fail(("Cannot establish latest verified LAB build; refusing older fallback. "+warnings.joined(separator:"; "))) }
+        guard let first=normalizedCatalog(candidates).first else { throw fail("No verified LAB DMG available") }
         return UpdateScan(choice:first,warnings:warnings)
     }
     static func latestPublishedCI() async throws -> OCPUpdateChoice {
