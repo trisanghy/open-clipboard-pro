@@ -868,6 +868,7 @@ private final class OCPPhoneSession:ObservableObject {
     private var upload:OCPPhoneUpload?
     private var retiredSelectionFloor:Int64=0
     private var recoverySelectionFloor:[String:Int64]=[:]
+    private var recoverySelectionOwner:[String:String]=[:]
     func confirmCancelCurrentUpload(){
         guard let pending=upload else{return}
         let alert=NSAlert()
@@ -1312,7 +1313,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         upload?.abandonForReplacement()
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;retiredSelectionFloor=0;recoverySelectionFloor.removeAll();seenUploadRequests.removeAll();latestUploadSelection.removeAll();latestUploadSelectionID.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;retiredSelectionFloor=0;recoverySelectionFloor.removeAll();recoverySelectionOwner.removeAll();seenUploadRequests.removeAll();latestUploadSelection.removeAll();latestUploadSelectionID.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1543,7 +1544,12 @@ private final class OCPPhoneSession:ObservableObject {
                 guard let selectionID=Self.validDeviceIdentifier(headers["x-ocp-selection-id"]) else{problem(c,id,400,"invalid_selection");return}
                 let proof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"])
                 guard selection>retiredSelectionFloor else{problem(c,id,409,"stale_request");return}
-                if let proof,selection < (recoverySelectionFloor[proof] ?? 0){problem(c,id,409,"stale_request");return}
+                if let proof,let floor=recoverySelectionFloor[proof] {
+                    guard selection>=floor else{problem(c,id,409,"stale_request");return}
+                    // A recovered identity cannot replay an equal-generation start
+                    // from its former device, even after the active upload finishes.
+                    if selection==floor,let owner=recoverySelectionOwner[proof],owner != requestDeviceID {problem(c,id,409,"stale_request");return}
+                }
                 let latest=latestUploadSelection[requestDeviceID] ?? 0
                 let latestID=latestUploadSelectionID[requestDeviceID] ?? ""
                 let sameSelection=selection==latest && selectionID==latestID
@@ -1575,7 +1581,7 @@ private final class OCPPhoneSession:ObservableObject {
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    if let proof {recoverySelectionFloor[proof]=max(recoverySelectionFloor[proof] ?? 0,selection)}
+                    if let proof {recoverySelectionFloor[proof]=max(recoverySelectionFloor[proof] ?? 0,selection);recoverySelectionOwner[proof]=requestDeviceID}
                     pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.recoveryProof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"]);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
