@@ -561,11 +561,6 @@ final class OCPHTTPPositionalWriter {
             }
         }
     }
-    // Compatibility path for synchronous HTTP/tests; verifies before writing.
-    func write(_ data:Data,offset:Int64,sha256:Data)throws {
-        guard sha256.count==32,Data(SHA256.hash(data:data)).elementsEqual(sha256) else{throw CocoaError(.fileWriteUnknown)}
-        try writeVerified(data,offset:offset)
-    }
     func close(){lock.lock();defer{lock.unlock()};guard !closed else{return};closed=true;try? handle.close()}
     deinit{close()}
 }
@@ -619,11 +614,9 @@ final class OCPPhoneUpload {
     var saveToDownloads=false
     private var segments:[Int64:Int]=[:]
     private var inFlight=Set<Int64>()
-    private var segmentPendingHashes:[Int64:Int]=[:]
+    private var segmentPendingData:[Int64:Data]=[:]
     private var segmentCompletions:[Int64:[(Int)->Void]]=[:]
     private var payloadReceived:Int64=0
-    private var parallelChecksumNanos:Double=0
-    private var parallelChecksumBytes:Int64=0
     private var parallelDiskWriteNanos:Double=0
     private var parallelDiskWriteBytes:Int64=0
     private var parallelWriter:OCPHTTPPositionalWriter?
@@ -650,9 +643,6 @@ final class OCPPhoneUpload {
     func transferReport(activeConnectionCount:Int?=nil)->[String:Any]{
         let now=finalTime ?? ProcessInfo.processInfo.systemUptime
         let rate=receiveRate(now)
-        let checksumNanos=parallelChecksumNanos
-        let checksumBytes=parallelChecksumBytes
-        let checksumSeconds=max(0.000001,checksumNanos/1_000_000_000)
         let diskNanos=parallelDiskWriteNanos
         let diskBytes=parallelDiskWriteBytes
         let diskSeconds=max(0.000001,diskNanos/1_000_000_000)
@@ -679,9 +669,9 @@ final class OCPPhoneUpload {
             "bufferedBytes":bufferedBytes,
             "peakBufferedBytes":peakBufferedBytes,
             "bufferLimitBytes":Self.receiverBufferLimit,
-            "checksumBytes":checksumBytes,
-            "checksumMBps":Double(checksumBytes)/checksumSeconds/1_000_000,
-            "checksumProcessingMs":checksumNanos/1_000_000,
+            "checksumBytes":Int64(0),
+            "checksumMBps":0.0,
+            "checksumProcessingMs":0.0,
             "diskWriteBytes":diskBytes,
             "diskWriteMBps":Double(diskBytes)/diskSeconds/1_000_000,
             "diskWriteLatencyMs":diskNanos/1_000_000,
@@ -689,7 +679,15 @@ final class OCPPhoneUpload {
         ]
     }
     let segmentBytes:Int64
-    func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
+    private func committedBytesMatch(_ data:Data,offset:Int64)->Bool{
+        do{
+            let reader=try FileHandle(forReadingFrom:file)
+            defer{try? reader.close()}
+            try reader.seek(toOffset:UInt64(offset))
+            return try reader.read(upToCount:data.count)==data
+        }catch{return false}
+    }
+    func appendSegment(_ data:Data,offset:Int64,completion:@escaping (Int)->Void){
         guard !closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset) else{completion(400);return}
         guard parallel || offset<=received else{completion(409);return}
         guard activeSegments<Self.maxLanes,bufferedBytes+Int64(data.count)<=Self.receiverBufferLimit else{backpressureCount+=1;completion(429);return}
@@ -701,13 +699,22 @@ final class OCPPhoneUpload {
         func release(_ status:Int){
             activeSegments-=1;bufferedBytes-=Int64(data.count);completion(status)
         }
-        if let previous=segments[offset]{release(previous==data.count ? 200:409);return}
+        if let previous=segments[offset]{
+            guard previous==data.count else{release(409);return}
+            streamIO.async { [self] in
+                let identical=committedBytesMatch(data,offset:offset)
+                DispatchQueue.main.async { [self] in
+                    release(!closed && identical ? 200:409)
+                }
+            }
+            return
+        }
         if inFlight.contains(offset){
-            guard segmentPendingHashes[offset]==data.count else{release(409);return}
+            guard segmentPendingData[offset]==data else{release(409);return}
             segmentCompletions[offset,default:[]].append(release);return
         }
         guard parallel || offset==received else{release(409);return}
-        inFlight.insert(offset);segmentPendingHashes[offset]=data.count;segmentCompletions[offset]=[release]
+        inFlight.insert(offset);segmentPendingData[offset]=data;segmentCompletions[offset]=[release]
         let writer=parallelWriter
         streamIO.async { [self] in
             let started=ProcessInfo.processInfo.systemUptime
@@ -719,7 +726,7 @@ final class OCPPhoneUpload {
                     parallelDiskWriteNanos+=elapsed*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count)
                     segments[offset]=data.count;received+=Int64(data.count);lastActivity=Date()
                 }
-                inFlight.remove(offset);segmentPendingHashes.removeValue(forKey:offset)
+                inFlight.remove(offset);segmentPendingData.removeValue(forKey:offset)
                 let callbacks=segmentCompletions.removeValue(forKey:offset) ?? []
                 for callback in callbacks {callback(ok && !closed ? 200:507)}
             }
@@ -1526,7 +1533,7 @@ private final class OCPPhoneSession:ObservableObject {
                 reply(c,id,200,"text/plain",Data(destination.utf8));return
             }
             if parts.count==2 && parts[1]=="capabilities" {
-                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":OCPPhoneUpload.maxLanes,"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
             }
             if parts.count==2 && parts[1]=="start" {
@@ -1619,12 +1626,11 @@ private final class OCPPhoneSession:ObservableObject {
             }else{
                 guard let offset=Int64(parts[2]),offset>=0 else{problem(c,id,400,"invalid_offset");return}
                 if !payloadRecorded{pending.recordPayload(body.count,connection:id)}
-                let hash=""
                 let length=body.count
-                pending.appendSegment(body,offset:offset,hash:hash){[weak self] status in
+                pending.appendSegment(body,offset:offset){[weak self] status in
                     guard let self,self.upload === pending,self.connections[id] != nil else{return}
                     if status==200 {self.reply(c,id,200,"text/plain",Data(String(offset+Int64(length)).utf8),keepAlive:headers["connection"]?.lowercased() != "close")}
-                    else{self.problem(c,id,status,status==422 ? "invalid_checksum":status==429 ? "receiver_busy":"segment_failed")}
+                    else{self.problem(c,id,status,status==429 ? "receiver_busy":"segment_failed")}
                 };return
             }
             }
