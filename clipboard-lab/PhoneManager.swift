@@ -806,9 +806,11 @@ final class OCPPhoneUpload {
     // Preserve committed contiguous data only when the hash/write pipeline is idle.
     // A disconnect during a write still cancels atomically rather than risking a stale writer.
     func suspendBinary(_ owner:UUID)->Bool {
-        guard ownsBinary(owner),!closed,binaryPipelineIdle,received==binaryContiguous,received>0 else{return false}
+        guard ownsBinary(owner),!closed else{return false}
+        // Detach only this connection while other authenticated owners remain.
+        if binaryOwnerIDs.count>1 {binaryOwnerIDs.remove(owner);refreshBinaryPrimary();lastActivity=Date();return true}
+        guard binaryPipelineIdle,received==binaryContiguous,received>0 else{return false}
         binaryOwnerIDs.remove(owner);refreshBinaryPrimary()
-        if !binaryOwnerIDs.isEmpty {lastActivity=Date();return true}
         binaryWriter?.close();binaryWriter=nil;binaryOwner=nil
         binarySuspended=true;lastActivity=Date();return true
     }
@@ -1514,6 +1516,8 @@ private final class OCPPhoneSession:ObservableObject {
         tunnel=nil;tunnelDirectory=nil
     }
     private func close(_ id:UUID,preserveBinary:Bool=false) {
+        // Connection UUIDs are unique; ignore repeated callbacks after removal.
+        guard let connection=connections.removeValue(forKey:id) else{return}
         if let pending=upload,pending.ownsBinary(id) {
             if preserveBinary,active,isUnexpired,pending.suspendBinary(id) {
                 DispatchQueue.main.asyncAfter(deadline:.now()+45){[weak self,weak pending] in
@@ -1525,7 +1529,7 @@ private final class OCPPhoneSession:ObservableObject {
         }
         if upload?.streamOwner==id {upload=nil}
         preparedWebSockets=preparedWebSockets.filter{$0.value.id != id}
-        continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel()
+        continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connection.cancel()
     }
     private func checkIdle(_ id:UUID){
         DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
