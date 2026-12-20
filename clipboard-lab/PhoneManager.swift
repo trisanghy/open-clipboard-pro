@@ -1518,7 +1518,7 @@ private final class OCPPhoneSession:ObservableObject {
                         guard pending.name==OCPPhoneTransfer.safeName(name),pending.size==size,pending.parallel==(headers["x-ocp-parallel"]=="2") else{problem(c,id,409,"session_conflict");return}
                         reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8));return
                     }
-                    guard headers["x-ocp-restart"]=="1",UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id,pending.belongsToDevice(requestDeviceID) else{problem(c,id,409,"upload_busy");return}
+                    guard pending.belongsToDevice(requestDeviceID), (headers["x-ocp-new-selection"]=="1" || (headers["x-ocp-restart"]=="1" && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id)) else{problem(c,id,409,"upload_busy");return}
                     pending.abandonForReplacement();upload=nil
                 }
                 do{
@@ -2016,7 +2016,7 @@ async function uploadFiles(prepare){
     if(parallel){serverMax=Math.min(32,Number(cap.maxConnections)||8);receiverBytes=Number(cap.receiverBufferBytes)||48*1048576}else fallbackReason="Server capability mismatch";
    }catch{fallbackReason="Capability request failed"}
   }else fallbackReason=parallelFailure||"File below parallel threshold";
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Request-ID":newUploadRequestID(),"X-OCP-New-Selection":"1","X-OCP-Destination":typeof document!=="undefined"&&validDestination(document.getElementById("uploaddestination")?.value)?document.getElementById("uploaddestination").value:"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
   const sessionStart=Date.now();
   const startTransport=async()=>{
    for(let attempt=0;attempt<3;attempt++){
