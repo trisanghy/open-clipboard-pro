@@ -260,17 +260,17 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  assert(start>=0 && end>start);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-segment-'));
  try {
- const swift='import Foundation\nstruct Parser {\n'+source.slice(start,end)+'}\n'+`
+ const swift='import Foundation\nimport CryptoKit\nstruct Parser {\n'+source.slice(start,end)+'}\n'+`
  func frame(_ offset:UInt64,_ length:UInt32,_ payload:Data)->Data {
      var o=offset.bigEndian,l=length.bigEndian
      var d=withUnsafeBytes(of:&o){Data($0)}
      d.append(withUnsafeBytes(of:&l){Data($0)})
-     d.append(Data(repeating:0xab,count:32));d.append(payload);return d
+     d.append(Data(SHA256.hash(data:payload)));d.append(payload);return d
  }
  let payload=Data([1,2,3])
  let good=frame(5,3,payload)
  let parsed=Parser.parseBinaryFileSegment(good,fileSize:8)!
- precondition(parsed.offset==5 && parsed.payload==payload && parsed.sha256==Data(repeating:0xab,count:32))
+ precondition(parsed.offset==5 && parsed.payload==payload && parsed.sha256==Data(SHA256.hash(data:payload)))
  for bad in [Data(good.prefix(43)),frame(0,0,Data()),frame(0,4,payload),frame(0,2,payload),frame(UInt64.max,3,payload),frame(UInt64(Int64.max),3,payload),frame(0,4194305,payload)] {
      precondition(Parser.parseBinaryFileSegment(bad,fileSize:Int64.max)==nil)
  }
@@ -278,7 +278,13 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(Parser.parseBinaryFileSegment(good,fileSize:-1)==nil)
  var padded=Data([0]);padded.append(good);padded.removeFirst()
  precondition(Parser.parseBinaryFileSegment(padded,fileSize:8)?.offset==5)
- print("PASS: binary file segment header bounds and overflow")
+ var badHash=good;badHash[12] ^= 1
+ precondition(Parser.parseBinaryFileSegment(badHash,fileSize:8)==nil)
+ var badPayload=good;badPayload[44] ^= 1
+ precondition(Parser.parseBinaryFileSegment(badPayload,fileSize:8)==nil)
+ let large=Data(repeating:0x5a,count:4*1024*1024)
+ precondition(Parser.parseBinaryFileSegment(frame(0,UInt32(large.count),large),fileSize:Int64(large.count))?.payload==large)
+ print("PASS: binary file segment header bounds, overflow and SHA-256")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
  cp.execFileSync('swift',[file],{stdio:'inherit'});
@@ -294,30 +300,44 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  assert(start>=0 && end>start);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-writer-'));
  try {
- const swift='import Foundation\n'+source.slice(start,end)+`
+ const swift='import Foundation\nimport CryptoKit\n'+source.slice(start,end)+`
  let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
  try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
  defer{try? FileManager.default.removeItem(at:root)}
  let file=root.appendingPathComponent("payload")
  precondition(FileManager.default.createFile(atPath:file.path,contents:nil,attributes:[.posixPermissions:0o600]))
  let writer=try OCPBinarySegmentWriter(file:file,size:8)
- try writer.write(Data([5,6,7,8]),offset:4)
- try writer.write(Data([1,2,3,4]),offset:0)
+ func write(_ data:Data,_ offset:Int64)throws {try writer.write(data,offset:offset,sha256:Data(SHA256.hash(data:data)))}
+ try write(Data([5,6,7,8]),4)
+ try write(Data([1,2,3,4]),0)
  let expected=Data([1,2,3,4,5,6,7,8])
  let actual=try Data(contentsOf:file)
  precondition(actual==expected)
  for offset:Int64 in [-1,8,Int64.max,7] {
-     do{try writer.write(Data([9,9]),offset:offset);fatalError("invalid offset accepted")}catch{}
+     do{try write(Data([9,9]),offset);fatalError("invalid offset accepted")}catch{}
  }
- do{try writer.write(Data(),offset:0);fatalError("empty segment accepted")}catch{}
+ do{try write(Data(),0);fatalError("empty segment accepted")}catch{}
+ let original=Data([1,2,3,4])
+ let digest=Data(SHA256.hash(data:original))
+ for invalid in [Data(repeating:0,count:32),Data(repeating:0,count:31)] {
+     do{try writer.write(original,offset:0,sha256:invalid);fatalError("invalid checksum accepted")}catch{}
+ }
+ do{try writer.write(Data([9,2,3,4]),offset:0,sha256:digest);fatalError("changed payload accepted")}catch{}
  let unchanged=try Data(contentsOf:file)
  precondition(unchanged==expected)
  DispatchQueue.concurrentPerform(iterations:8){i in
-     try! writer.write(Data([UInt8(i+10)]),offset:Int64(i))
+     try! write(Data([UInt8(i+10)]),Int64(i))
  }
  let concurrent=try Data(contentsOf:file)
  precondition(concurrent==Data((10..<18).map{UInt8($0)}))
- print("PASS: positional writer reverse order, invalid bounds and concurrent writes")
+ let largeFile=root.appendingPathComponent("large")
+ precondition(FileManager.default.createFile(atPath:largeFile.path,contents:nil))
+ let large=Data(repeating:0x5a,count:4*1024*1024)
+ let largeWriter=try OCPBinarySegmentWriter(file:largeFile,size:Int64(large.count))
+ try largeWriter.write(large,offset:0,sha256:Data(SHA256.hash(data:large)))
+ let largeRead=try Data(contentsOf:largeFile)
+ precondition(largeRead==large)
+ print("PASS: positional writer bounds, concurrency, SHA-256 and 4 MiB")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
  cp.execFileSync('swift',[file],{stdio:'inherit'});
