@@ -10,7 +10,8 @@ const {fastPathProfile,adaptiveUploadController}=vm.runInNewContext('const laneS
 const mib=1048576;
 assert.equal(fastPathProfile(true,false,32,100,0).initial,8);
 assert.equal(fastPathProfile(true,false,32,100,8).lanes,32);
-assert(fastPathProfile(true,false,32,100,0).lanes<32);
+assert.equal(fastPathProfile(true,false,32,100,0).lanes,32);
+assert.equal(fastPathProfile(true,false,32,100,0,64*mib).lanes,16);
 let ctl=adaptiveUploadController(32,100,4*mib,false,128*mib,32);
 assert.equal(ctl.target,8);
 for(const [rate,next] of [[30,8],[30,12],[34,12],[34,12],[34,16],[39,16],[39,16],[39,24],[44,24],[44,24],[44,32],[49,32]]) {
@@ -113,8 +114,10 @@ assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await rea
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
-assert(script.includes('worker.postMessage(data,[data])') && script.includes('data:e.data},[e.data]'));
-assert(script.includes('data.byteLength!==end-offset') && script.includes('SHA worker timeout'));
+assert(script.includes('worker.postMessage(data)') && script.includes('segmentSHA256(await e.data.arrayBuffer())'));
+assert(script.includes('const data=f.slice(offset,end)') && script.includes('SHA worker timeout'));
+assert(script.includes('hashQueueDepth') && script.includes('readyQueueDepth'));
+assert(source.includes('guard sameSelection || newerSelection') && source.includes('seenUploadRequests.contains(requestKey)'));
 assert(source.includes('Self.segmentHashQueue.async') && source.includes('attributes:.concurrent'));
 assert(source.includes('Darwin.pwrite(handle.fileDescriptor') && source.includes('parallelWriter?.close()'));
 
@@ -166,7 +169,7 @@ function harness({ua,parallel=true,dropStart=false,dropAck=false,dropFinish=fals
   }
   assert.equal(sid,active?.id);
   if(operation==='status')return response(String(active.received));
-  const session=active,offset=Number(operation),data=Buffer.from(opts.body);
+  const session=active,offset=Number(operation),data=Buffer.from(opts.body instanceof Blob?await opts.body.arrayBuffer():opts.body);
   assert.equal(opts.headers['X-OCP-SHA256'],digest(data));assert.equal(offset% (4*mib),0);assert.equal(data.length,Math.min(4*mib,session.size-offset));
   if(cancel){ctx.uploadCancelled=true;throw Error('network cancelled')}
   if(badChecksum)throw error(422,'invalid_checksum');
@@ -176,7 +179,7 @@ function harness({ua,parallel=true,dropStart=false,dropAck=false,dropFinish=fals
   if(session.segments.has(offset)){assert(session.segments.get(offset).equals(data));retries++}else{session.segments.set(offset,data);session.received+=data.length;if(dropAck){dropAck=false;throw Error('lost segment acknowledgement')}}
   return response(String(offset+data.length));
  };
- ctx={console:{info(){}},Blob,ArrayBuffer,Uint8Array,Uint32Array,TextEncoder,AbortController,performance,crypto:crypto.webcrypto,FileReader:Reader,navigator:{userAgent:ua,deviceMemory:8},setInterval,clearInterval,setTimeout:(fn,ms)=>setTimeout(fn,ms<3000?0:ms),clearTimeout,$:name=>nodes[name]||(nodes[name]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,currentUploadAbort:null,key:'test',tr:(a,b)=>a,msg:(value,error=false)=>messages.push({value,error}),setBusy(){},bytes:String,update(){},request,pumpPreviews(){}};
+ ctx={console:{info(){}},Blob,ArrayBuffer,Uint8Array,Uint32Array,TextEncoder,AbortController,performance,crypto:crypto.webcrypto,FileReader:Reader,navigator:{userAgent:ua,deviceMemory:8},setInterval,clearInterval,setTimeout:(fn,ms)=>setTimeout(fn,ms<3000?0:ms),clearTimeout,$:name=>nodes[name]||(nodes[name]={}),busy:false,ready:true,ended:false,uploading:false,uploadCancelled:false,currentXHR:null,currentUploadAbort:null,deviceID:'test-device',key:'test',tr:(a,b)=>a,msg:(value,error=false)=>messages.push({value,error}),setBusy(){},bytes:String,update(){},request,pumpPreviews(){}};
  vm.createContext(ctx);vm.runInContext(uploadScript,ctx);ctx.showTransferMetrics=r=>reports.push(r);
  return {ctx,nodes,reports,messages,completed,stats:()=>({starts,finishes,cancels,peak,retries})}
 }
