@@ -224,9 +224,9 @@ static bool finishUploadLocked(Session& s,std::string& result){
  if(destination.size()>32000||!MoveFileExW(source.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return false;
  Clip c;c.source=L"OCP QR";c.captured=nowStamp();c.title=fromUtf8(s.uploadName);c.parts.push_back(uploadFilesPart(destination));
  auto duplicate=find_if(history.begin(),history.end(),[&](const Clip& old){return equal(old,c);});if(duplicate!=history.end()){DeleteFileW(destination.c_str());cancelUploadLocked(s);return false;}
- auto before=history;history.insert(history.begin(),c);pruneHistory();if(!save()){history.swap(before);DeleteFileW(destination.c_str());return false;}
+ 
  Item item;item.captured=c.captured;item.original=s.uploadName;item.summary=s.uploadName;item.kind="Files";item.source="Phone upload";item.editable=false;Asset asset;asset.name=s.uploadName;asset.mime=s.uploadMime;asset.filePath=destination;item.assets.push_back(std::move(asset));s.items.push_back(std::move(item));
- s.uploadActive=false;s.uploadID.clear();s.uploadName.clear();s.uploadMime.clear();s.uploadSize=0;s.uploadReceived=0;s.uploadPath.clear();result=itemsJSON(s);refresh();return true;
+ s.uploadActive=false;s.uploadID.clear();s.uploadName.clear();s.uploadMime.clear();s.uploadSize=0;s.uploadReceived=0;s.uploadPath.clear();result=itemsJSON(s);return true;
 }
 
 static int route(Session& s,const Request& r,std::string& result){
