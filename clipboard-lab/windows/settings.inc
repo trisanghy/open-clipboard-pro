@@ -124,8 +124,8 @@ static void buildSettings(HWND h){
   label(local(L"Sao lưu cục bộ",L"Local backup"),252,26);pair(S_BACKUP_EXPORT,tr(L"Export backup"),S_BACKUP_IMPORT,tr(L"Import backup"),281);
   label(local(L"Bản sao lưu DPAPI chỉ khôi phục bằng cùng tài khoản Windows. Đồng bộ thư mục liên nền tảng đang chờ triển khai.",L"DPAPI backup is tied to the same Windows account. Cross-platform folder sync is pending."),323,70);
   row(S_DATA_DIR,local(L"Mở thư mục dữ liệu",L"Open data folder"),400);
-  row(S_PHONE_INFO,local(L"Quản lý clipboard qua QR · Nội bộ",L"Phone clipboard manager · Local QR"),446);
-  label(local(L"Văn bản đã chọn · Internet và tệp chưa hỗ trợ.",L"Selected text · Internet and files not yet supported."),487,44);
+  row(S_PHONE_INFO,local(L"Quản lý clipboard qua QR · Nội bộ / HTTPS",L"Phone clipboard manager · Local / HTTPS QR"),446);
+  label(local(L"Văn bản, ảnh PNG và tệp; Local HTTP hoặc Internet HTTPS. Văn bản định dạng chỉ xem.",L"Text, PNG images and files; Local HTTP or Internet HTTPS. Rich text is read-only."),487,44);
  }else if(settingsPage==6){
   label(L"Open Clipboard Pro v" OCP_VERSION,100);label(L"Build " OCP_BUILD,134);row(S_RELEASES,local(L"Mở trang Stable đã xác minh",L"Open verified Stable releases"),180);row(S_UPDATE_CHECK,local(L"Kiểm tra bản mới ngay",L"Check for updates now"),222);row(S_AUTO_UPDATE,toggled(local(L"Tự động kiểm tra khi ứng dụng đang chạy nền",L"Automatically check while the app is in the background"),automaticUpdates),264);
   label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum trước khi thay thế.",L"Install only after confirmation. Downloads use install/windows.ps1 and verify the checksum before replacing the app."),310,84);
