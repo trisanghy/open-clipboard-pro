@@ -3627,6 +3627,19 @@ enum OCPUpdater {
         url.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
         return url.url!
     }
+    static func freshLabPointer(_ channel:String) async throws -> VerifiedPointer {
+        do {
+            let encoded="updates/"+channel
+            var components=URLComponents(string:"https://api.github.com/repos/\(repo)/git/ref/heads/\(encoded)")!
+            components.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
+            struct Ref:Decodable { struct Object:Decodable {let sha:String};let object:Object }
+            let ref=try await json(components.url!,as:Ref.self)
+            guard validHash(ref.object.sha,40) else{throw fail("Invalid LAB ref")}
+            return try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(ref.object.sha)/verified-update.json")!,as:VerifiedPointer.self)
+        } catch {
+            return try await json(pointerURL(channel),as:VerifiedPointer.self)
+        }
+    }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
         try await retryVerified { try await loadVerifiedPreview() }
     }
@@ -3642,7 +3655,7 @@ enum OCPUpdater {
         throw fail("Update verification failed")
     }
     static func loadVerifiedPreview() async throws -> OCPUpdateChoice {
-        let pointer = try await json(pointerURL("ocp-lab-universal"),as:VerifiedPointer.self)
+        let pointer = try await freshLabPointer("ocp-lab-universal")
         guard pointer.schema==1, validHash(pointer.revision,40),
               let choice=previewChoice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else {throw fail("Invalid verified update pointer")}
@@ -3672,7 +3685,7 @@ enum OCPUpdater {
         try await retryVerified { try await loadVerifiedARM64() }
     }
     static func loadVerifiedARM64() async throws -> OCPUpdateChoice {
-        let pointer=try await json(pointerURL("ocp-lab-arm64"),as:VerifiedPointer.self)
+        let pointer=try await freshLabPointer("ocp-lab-arm64")
         guard pointer.schema==1,let choice=arm64Choice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else{throw fail("Invalid ARM64 update pointer")}
         let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(pointer.revision)/macos-arm64/latest.json")!,as:Preview.self)
