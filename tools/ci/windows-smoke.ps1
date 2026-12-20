@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $script:CurrentArch = ''
 function Stage([string]$Name) {
   Write-Host ("STAGE " + $script:CurrentArch + " " + $Name)
-  if ($script:CurrentArch) { Set-Content -LiteralPath (Join-Path $PWD ("windows-" + $script:CurrentArch + "-stage.txt")) -Value $Name -Encoding utf8 }
+  if ($script:CurrentArch) { Set-Content -LiteralPath (Join-Path $PWD ("dist/windows-" + $script:CurrentArch + "-stage.txt")) -Value $Name -Encoding utf8 }
 }
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This smoke test is intended only for an isolated CI runner.' }
 Add-Type -AssemblyName System.Drawing
@@ -220,7 +220,8 @@ foreach ($arch in @('i686','x86_64')) {
     if([OCPTest]::SendMessage($ql,0x18B,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){throw "Queue removal mismatch $arch"}
 
     Stage 'queue-close-command'
-    Cmd $q 806
+    [void][OCPTest]::SendMessage($q,0x111,[IntPtr]806,[IntPtr]::Zero)
+    Stage 'queue-close-sent'
     Wait-For { [OCPTest]::FindWindow('OCPQueueWindow',[NullString]::Value) -eq [IntPtr]::Zero } "queue window close $arch"
     [void][OCPTest]::SendMessage($h,0x111,[IntPtr]117,[IntPtr]::Zero)
     [void][OCPTest]::SendMessage($list,0x185,[IntPtr]::Zero,[IntPtr](-1))
