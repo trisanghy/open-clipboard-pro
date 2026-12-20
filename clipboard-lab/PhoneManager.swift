@@ -2137,6 +2137,14 @@ private final class OCPPhoneSession:ObservableObject {
                     guard pending.safeForReplacement else{problem(c,id,409,"upload_busy");return}
                     pending.abandonForReplacement();upload=nil
                 }
+                // A new upload from the same authenticated device supersedes
+                // the old one.  Other devices still receive upload_busy.
+                if let pending=upload,headers["x-ocp-restart"] != "1",
+                   pending.belongsToDevice(requestDeviceID) {
+                    let oldOwners=pending.binaryOwnersSnapshot
+                    pending.abandonForReplacement();upload=nil
+                    for owner in oldOwners {close(owner)}
+                }
                 if upload?.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
                 var prepared:PreparedWebSocket?
                 if let socket=headers["x-ocp-websocket"]{
@@ -2144,13 +2152,6 @@ private final class OCPPhoneSession:ObservableObject {
                           let entry=preparedWebSockets[ticket],connections[entry.id] != nil,
                           entry.deviceID==requestDeviceID else{problem(c,id,409,"ws_not_ready");return}
                     prepared=entry
-                }
-                if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300,
-                   pending.belongsToDevice(requestDeviceID),pending.safeForReplacement {
-                    // A browser that lost its connection may start again
-                    // without a second QR scan, but only its own idle session
-                    // may be reclaimed.  Other devices still receive 409.
-                    pending.abandonForReplacement();upload=nil
                 }
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
@@ -2418,7 +2419,7 @@ function renderIOSGuide(){
 }
 function theme(t){vi=t.language==="vi";renderIOSGuide();document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("networkbenchmark").textContent=tr("Kiểm tra tốc độ mạng","Network Speed Test");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text");const destinationOptions=$("uploaddestination")?.options;if(destinationOptions){destinationOptions[0].text=tr("Clipboard","Clipboard");destinationOptions[1].text=tr("Downloads trên Mac","Downloads on Mac");destinationOptions[2].text=tr("Desktop trên Mac","Desktop on Mac");destinationOptions[3].text=tr("Documents trên Mac","Documents on Mac")}}
-function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","networkbenchmark","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
+function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","networkbenchmark","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop","upload","folderupload"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
 async function request(path,opts={}){const {timeoutMs=45000,...fetchOpts}=opts;const headers={...fetchOpts.headers,Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
 async function beginBinaryPreconnect(){
@@ -2489,13 +2490,13 @@ $("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})
 $("folderupload").onclick=()=> $("folders").click();
 const isFileDrag=e=>Array.from(e.dataTransfer?.types||[]).includes("Files");
 let dragDepth=0;
-document.addEventListener("dragover",e=>{if(isFileDrag(e)){e.preventDefault();e.dataTransfer.dropEffect=busy||!ready||ended?"none":"copy"}});
+document.addEventListener("dragover",e=>{if(isFileDrag(e)){e.preventDefault();e.dataTransfer.dropEffect=busy&&!uploading||!ready||ended?"none":"copy"}});
 document.addEventListener("drop",e=>{if(isFileDrag(e))e.preventDefault()});
 $("dropzone").addEventListener("dragenter",e=>{if(!isFileDrag(e))return;e.preventDefault();dragDepth++;if(!busy&&ready&&!ended)$("dropzone").classList.add("drag-over")});
 $("dropzone").addEventListener("dragleave",e=>{if(!isFileDrag(e))return;if(--dragDepth<=0){dragDepth=0;$("dropzone").classList.remove("drag-over")}});
 $("dropzone").addEventListener("drop",e=>{
  if(!isFileDrag(e))return;e.preventDefault();dragDepth=0;$("dropzone").classList.remove("drag-over");
- if(busy||!ready||ended)return;
+ if((busy&&!uploading)||!ready||ended)return;
  // Capture handles synchronously while the drop event still grants access.
  const dt=e.dataTransfer,items=Array.from(dt.items||[]).filter(x=>x.kind==="file");
  const handles=items.map(x=>({entry:x.webkitGetAsEntry?.()||null,file:x.getAsFile()}));
@@ -2911,7 +2912,9 @@ function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,we
  return {transport:"http-stream",reason:internet?"internet-safe-fallback":"binary-capability-unavailable"};
 }
 async function uploadFiles(prepare){
- if(busy||!ready||ended)return;
+ if(!ready||ended)return;
+ if(uploading){uploadCancelled=true;if(currentXHR)try{currentXHR.abort()}catch{};while(uploading)await new Promise(resolve=>setTimeout(resolve,25))}
+ if(busy)return;
  // Diagnostics and transport downgrade state belong to one file transfer.
  // Never carry a previous failure/fallback into the next upload.
  transportHealth.binaryFailure="";transportHealth.parallelFailure="";
@@ -3186,8 +3189,8 @@ if(typeof localDestination==="function"&&typeof persistDestination==="function"&
  $("uploaddestination").value=localDestination()||"clipboard";
  $("uploaddestination").addEventListener("change",()=>persistDestination($("uploaddestination").value));
 }
-$("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
-$("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
+$("files").onchange=()=>{const files=Array.from($("files").files);uploadFiles(async()=>files)};
+$("folders").onchange=()=>{const files=Array.from($("folders").files);uploadFiles(async()=>zipPickedFolders(files))};
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
 setInterval(async()=>{if(!ready||ended||uploading)return;try{const r=await fetch("/session",{headers:{Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID},cache:"no-store"});if(ended)return;if(r.status===403){endSession();return}if(r.ok)sessionStatus(await r.json())}catch{}},5000);setBusy(false);if(validKey(key))run();else endSession();
 </script></body></html>
