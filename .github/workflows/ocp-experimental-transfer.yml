@@ -1,0 +1,25 @@
+name: OCP experimental transfer checks
+on:
+  push:
+    branches: [experiment/ocp-double-buffering]
+permissions:
+  contents: read
+jobs:
+  transfer-check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse Swift source
+        run: swiftc -frontend -parse clipboard-lab/PhoneManager.swift
+      - name: Check embedded browser JavaScript
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          source = Path("clipboard-lab/PhoneManager.swift").read_text()
+          scripts = re.findall(r"<script>(.*?)</script>", source, re.S)
+          assert scripts, "No embedded script found"
+          for i, script in enumerate(scripts):
+              Path(f"/tmp/ocp-script-{i}.js").write_text(script)
+          PY
+          for script in /tmp/ocp-script-*.js; do node --check "$script"; done
