@@ -2441,7 +2441,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
- const limit=Math.max(chunkBytes,Math.min(adaptiveLimit,[8,16,32,64,128].includes(requested)?requested*1048576:adaptiveLimit));
+ const limit=Math.max(chunkBytes,Math.min(adaptiveLimit,[8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit));
  const controller=binaryWindowController(limit,chunkBytes,requested>0),window=new BinaryWindow(file.size,controller.target,chunkBytes),session=id.toLowerCase();
  if(!Number.isSafeInteger(resumeOffset)||resumeOffset<0||resumeOffset>file.size||(resumeOffset!==file.size&&resumeOffset%chunkBytes))throw Error("Invalid resume offset");
  window.acked=window.cursor=resumeOffset;
@@ -2509,7 +2509,7 @@ async function reconnectBinaryUpload(file,id,progress,metrics,chunkBytes,canResu
 }
 function adaptiveBinaryWindowBytes(fileSize,internet=false){
  const memory=Number(navigator.deviceMemory)||4;
- const targetMiB=internet?16:memory>=8?128:memory>=4?64:32;
+ const targetMiB=internet?16:memory>=16?256:memory>=8?128:memory>=4?64:32;
  return Math.max(8*1048576,Math.min(targetMiB*1048576,Math.max(8*1048576,fileSize)));
 }
 function chooseBinaryChunkBytes(capability,fileSize){
