@@ -1957,6 +1957,22 @@ async function zipPickedFolders(files){
  for(const file of files){checkUploadCancelled();const path=file.webkitRelativePath;if(!path)throw Error(tr("Trình duyệt không cung cấp đường dẫn thư mục.","Browser did not provide a folder path."));const names=path.split("/");names.forEach(zipName);if(names.length<2)throw Error("Invalid folder path");const root=names[0];if(!groups.has(root))groups.set(root,[]);groups.get(root).push({path,file})}
  const result=[];for(const [root,entries] of groups)result.push(await zipFolder(root,entries));return result;
 }
+async function workerSHA256(data){
+ if(globalThis.crypto?.subtle)return {hash:await segmentSHA256(data),engine:"WebCrypto"};
+ if(data.byteLength<=4194304&&typeof WebAssembly!=="undefined"){
+  try{
+   if(!workerSHA256.instance){
+    const bytes=Uint8Array.from(atob("AGFzbQEAAAABCQJgAAF/YAF/AAMEAwAAAQUDAQBCBgkBfwFB4IqEAgsHIgQGbWVtb3J5AgAFaW5wdXQAAAZvdXRwdXQAAQRoYXNoAAIKrQYDCABBgIqAgAALCABBwIqAggALmAYBFX8jgICAgABBgAJrIgEkgICAgAACQCAAQYCAgAJLDQAgAEHIAGpBwP//B3EhAkGAASEDIAAhBANAIARBgIqAgABqIAM6AABBACEDIARBAWoiBCACSQ0ACyACQf+JgIAAaiEDIABBA3QhAEEAIQQDQAJAIARBIEcNAEEAIQVB58yn0AYhBkGF3Z7beyEHQfLmu+MDIQhBuuq/qnohCUH/pLmIBSEKQYzRldh5IQtBq7OP/AEhDEGZmoPfBSENA0ACQCAFIAJJDQAgASANNgIcIAEgDDYCGCABIAs2AhQgASAKNgIQIAEgCTYCDCABIAg2AgggASAHNgIEIAEgBjYCAEEAIQQDQCAEQSBGDQUgBEHAioCCAGogASAEaigCADYCACAEQQRqIQQMAAsLQQAhBANAAkAgBEHAAEcNAEEAIQMDQAJAIANBwAFHDQBBACEAIAYhDiAHIQMgCCEPIAkhECAKIREgCyEEIAwhEiANIRMDQCASIRQgBCESIBEhBCAPIRUgAyEPIA4hAwJAIABBgAJHDQAgBUHAAGohBSATIA1qIQ0gFCAMaiEMIBIgC2ohCyAEIApqIQogECAJaiEJIBUgCGohCCAPIAdqIQcgAyAGaiEGDAYLIBUgD3MgA3EgFSAPcXMgA0EedyADQRN3cyADQQp3c2ogEyAEQRp3IARBFXdzIARBB3dzaiAUIARBf3NxIBIgBHFyaiAAQYCIgIAAaigCAGogASAAaigCAGoiEWohDiARIBBqIREgAEEEaiEAIBUhECAUIRMMAAsLIAEgA2oiBEHAAGogBEEEaigCACIAQRl3IABBDndzIABBA3ZzIAQoAgBqIARBJGooAgBqIARBOGooAgAiBEEPdyAEQQ13cyAEQQp2c2o2AgAgA0EEaiEDDAALCyABIARqIAUgBGpBgIqAgABqKAIAIgNBGHQgA0GA/gNxQQh0ciADQQh2QYD+A3EgA0EYdnJyNgIAIARBBGohBAwACwsLIAMgACAEdjoAACADQX9qIQMgBEEIaiEEDAALCyABQYACaiSAgICAAAsLiAIBAEGACAuAApgvikKRRDdxz/vAtaXbtelbwlY58RHxWaSCP5LVXhyrmKoH2AFbgxK+hTEkw30MVXRdvnL+sd6Apwbcm3Txm8HBaZvkhke+78adwQ/MoQwkbyzpLaqEdErcqbBc2oj5dlJRPphtxjGoyCcDsMd/Wb/zC+DGR5Gn1VFjygZnKSkUhQq3JzghGy78bSxNEw04U1RzCmW7Cmp2LsnCgYUscpKh6L+iS2YaqHCLS8KjUWzHGeiS0SQGmdaFNQ70cKBqEBbBpBkIbDceTHdIJ7W8sDSzDBw5SqrYTk/KnFvzby5o7oKPdG9jpXgUeMiECALHjPr/vpDrbFCk96P5vvJ4ccY="),c=>c.charCodeAt(0));
+    const e=(await WebAssembly.instantiate(bytes)).instance.exports;
+    const digest=b=>{new Uint8Array(e.memory.buffer,e.input(),b.byteLength).set(new Uint8Array(b));e.hash(b.byteLength);return Array.from(new Uint32Array(e.memory.buffer,e.output(),8),v=>v.toString(16).padStart(8,"0")).join("")};
+    if(digest(new Uint8Array([97,98,99]).buffer)!=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")throw Error("WASM SHA self-test failed");
+    workerSHA256.instance=digest;
+   }
+   return {hash:workerSHA256.instance(data),engine:"WASM Scalar"};
+  }catch{}
+ }
+ return {hash:await segmentSHA256(data),engine:"JavaScript"};
+}
 async function segmentSHA256(data){
  if(globalThis.crypto?.subtle)return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),b=>b.toString(16).padStart(2,"0")).join("");
  const constants=segmentSHA256.constants||(segmentSHA256.constants=(()=>{const k=new Uint32Array(64),h=new Uint32Array(8);let n=0;for(let p=2;n<64;p++){let prime=true;for(let d=2;d*d<=p;d++)if(p%d===0){prime=false;break}if(!prime)continue;if(n<8)h[n]=(Math.sqrt(p)%1)*4294967296;k[n++]=(Math.cbrt(p)%1)*4294967296}return {k,h}})());const k=constants.k,h=new Uint32Array(constants.h);
@@ -2128,7 +2144,7 @@ async function uploadFiles(prepare){
    const metrics={readMs:0,waitMs:0,hashMs:0,hashWallMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};let hashing=0,hashWallStart=0;
    try{
     if(typeof Worker!=="undefined"){
-     const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";self.onmessage=async e=>{try{self.postMessage({hash:await segmentSHA256(await e.data.arrayBuffer())})}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
+     const url=URL.createObjectURL(new Blob([segmentSHA256.toString()+";"+workerSHA256.toString()+";self.onmessage=async e=>{try{const data=await e.data.arrayBuffer();const t=performance.now();const result=await workerSHA256(data);self.postMessage({...result,computeMs:performance.now()-t})}catch(error){self.postMessage({error:String(error)})}}"],{type:"text/javascript"}));
      try{for(let i=0;i<Math.min(count,Math.max(1,Math.min(8,experimentalWebKit?Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)):Math.floor((navigator.hardwareConcurrency||4)/2))));i++)workers.push(new Worker(url))}catch{workers.forEach(w=>w.terminate());workers.length=0}finally{URL.revokeObjectURL(url)}
     }
     const idleWorkers=workers.slice(),hashWaiters=[];let liveWorkers=workers.length;
@@ -2146,7 +2162,7 @@ async function uploadFiles(prepare){
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e;parallelAbort.abort()}).finally(()=>{done();running.delete(task)});running.add(task)};
     const prepare=async(offset,end)=>{
-      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();if(hashing++===0)hashWallStart=hashStart;let healthy=true;try{if(stopped||parallelAbort.signal.aborted)throw Error("Hash pipeline aborted");const result=await hashFor(data,worker);hash=result.hash}catch(e){healthy=false;if(stopped||parallelAbort.signal.aborted)throw e;hash=await segmentSHA256(await data.arrayBuffer())}finally{metrics.hashMs+=performance.now()-hashStart;if(--hashing===0)metrics.hashWallMs+=performance.now()-hashWallStart;if(worker)releaseWorker(worker,healthy)}
+      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();if(hashing++===0)hashWallStart=hashStart;let healthy=true;try{if(stopped||parallelAbort.signal.aborted)throw Error("Hash pipeline aborted");const result=await hashFor(data,worker);hash=result.hash;liveTransfer.hashEngine=result.engine||"JavaScript/WebCrypto";metrics.hashComputedBytes=(metrics.hashComputedBytes||0)+data.size;metrics.hashComputeMs=(metrics.hashComputeMs||0)+(result.computeMs||0)}catch(e){healthy=false;if(stopped||parallelAbort.signal.aborted)throw e;hash=await segmentSHA256(await data.arrayBuffer())}finally{metrics.hashMs+=performance.now()-hashStart;if(--hashing===0)metrics.hashWallMs+=performance.now()-hashWallStart;if(worker)releaseWorker(worker,healthy)}
 
       checkUploadCancelled();return {offset,end,data,hash};
     };
@@ -2165,7 +2181,7 @@ async function uploadFiles(prepare){
      const now=performance.now();const starving=ready===0&&activeLanes<target()&&cursor<f.size;
      if(starving&&starvationStart===null)starvationStart=now;
      if(!starving&&starvationStart!==null){starvationMs+=now-starvationStart;starvationStart=null}
-     liveTransfer.networkStarvationMs=starvationMs+(starvationStart===null?0:now-starvationStart);liveTransfer.activeHTTPRequests=activeLanes;liveTransfer.hashWorkerWaitAccumulatedMs=metrics.waitMs;liveTransfer.hashWallMs=metrics.hashWallMs+(hashing?now-hashWallStart:0);liveTransfer.secureContext=globalThis.isSecureContext===true;liveTransfer.nativeWebCrypto=!!globalThis.crypto?.subtle;
+     liveTransfer.networkStarvationMs=starvationMs+(starvationStart===null?0:now-starvationStart);liveTransfer.activeHTTPRequests=activeLanes;liveTransfer.hashWorkerWaitAccumulatedMs=metrics.waitMs;liveTransfer.hashWallMs=metrics.hashWallMs+(hashing?now-hashWallStart:0);liveTransfer.secureContext=globalThis.isSecureContext===true;liveTransfer.nativeWebCrypto=!!globalThis.crypto?.subtle;liveTransfer.hashMBps=(metrics.hashComputedBytes||0)/Math.max(1,liveTransfer.hashWallMs)/1000;liveTransfer.workerUtilization=liveWorkers?Math.min(1,hashing/liveWorkers):0;
      const budget=Math.min(capacity,target()+Math.max(2,liveWorkers));
      while(cursor<f.size&&reserved<budget&&preparing<Math.max(2,liveWorkers*2||2)){
       const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
