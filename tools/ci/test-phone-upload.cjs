@@ -3,6 +3,11 @@ const source=fs.readFileSync('clipboard-lab/PhoneManager.swift','utf8');
 const page=source.split('static let page = #"""')[1].split('"""#')[0];
 const script=page.split('<script>')[1].split('</script>')[0];
 new vm.Script(script);
+// Exercise the actual shared pool scheduler with more lanes than workers.
+const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),script.indexOf('const hashFor=async'));
+assert(poolCode.includes('hashWaiters'));
+(async()=>{const workers=[{terminate(){}},{terminate(){}}];const pool=vm.runInNewContext('(()=>{'+poolCode+';return {acquireWorker,releaseWorker}})()',{workers,Promise});const a=await pool.acquireWorker(),b=await pool.acquireWorker();let assigned=false;const c=pool.acquireWorker().then(w=>{assigned=true;return w});await Promise.resolve();assert(!assigned);pool.releaseWorker(a,true);assert.strictEqual(await c,a);const d=pool.acquireWorker();pool.releaseWorker(b,false);pool.releaseWorker(a,false);assert.strictEqual(await d,null)})().catch(e=>{console.error(e);process.exitCode=1});
+
 assert(source.includes('keepAlive:Bool=false') && source.includes('self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,Data())'));
 assert(source.includes('self.effectiveMode != .internet') && source.includes('headers["connection"]?.lowercased() != "close"'));
 const desktop=fs.readFileSync('clipboard-lab/main.swift','utf8');
