@@ -427,7 +427,14 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(pipeline.received==Int64(3*4194304) && pipeline.binaryContiguous==Int64(3*4194304))
  let pipelineBytes=try Data(contentsOf:pipeline.file)
  precondition(pipelineBytes==p0+p1+p2)
+ var wholeResult:Bool?
+ let expectedWhole=Data(SHA256.hash(data:p0+p1+p2)).map{String(format:"%02x",$0)}.joined()
+ pipeline.verifyWholeFileAsync(expectedWhole){wholeResult=$0}
+ let wholeDeadline=Date().addingTimeInterval(5)
+ while wholeResult==nil && Date()<wholeDeadline {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(wholeResult==true)
  precondition(pipeline.endBinary(owner))
+ try pipeline.finish()
  let report=pipeline.transferReport()
  let peak=report["peakBufferedBytes"] as? Int64 ?? Int64.max
  let limit=report["bufferLimitBytes"] as? Int64 ?? 0
@@ -462,7 +469,13 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  assert.equal(frame.length,48);assert.equal(frame.readBigUInt64BE(0),BigInt(offset));assert.equal(frame.readUInt32BE(8),4);
  assert.deepEqual(frame.subarray(12,44),crypto.createHash('sha256').update(bytes).digest());assert.deepEqual(frame.subarray(44),bytes);
  const large=new Blob([Buffer.alloc(4194304,7)]);assert.equal((await build(large,0,large.size)).size,4194348);
- console.log('PASS: binary sender header, SHA-256, >4 GiB offset and 4 MiB segment');
+ const hashCode=script.slice(script.indexOf('class IncrementalSHA256'),script.indexOf('class BinaryWindow'));
+ const Incremental=vm.runInNewContext(hashCode+';IncrementalSHA256');
+ for(const value of [Buffer.alloc(0),Buffer.from('abc'),crypto.randomBytes(5*1024*1024+17)]){
+   const inc=new Incremental();for(let offset=0;offset<value.length;offset+=7777)inc.update(value.subarray(offset,Math.min(value.length,offset+7777)));
+   assert.equal(inc.digest(),crypto.createHash('sha256').update(value).digest('hex'));
+ }
+ console.log('PASS: incremental whole-file SHA-256 without whole-file buffering');
  })().catch(e=>{console.error(e);process.exitCode=1});
 
 
