@@ -540,9 +540,11 @@ final class OCPBinarySegmentWriter {
         self.size=size
         self.handle=try FileHandle(forWritingTo:file)
     }
-    func write(_ data:Data,offset:Int64)throws {
+    func write(_ data:Data,offset:Int64,sha256:Data)throws {
         guard offset>=0,offset<=size,!data.isEmpty,data.count<=4*1024*1024,
-              Int64(data.count)<=size-offset else{throw CocoaError(.fileWriteUnknown)}
+              Int64(data.count)<=size-offset,sha256.count==32,
+              SHA256.hash(data:data).elementsEqual(sha256) else{throw CocoaError(.fileWriteUnknown)}
+
         lock.lock();defer{lock.unlock()}
         try handle.seek(toOffset:UInt64(offset))
         try handle.write(contentsOf:data)
@@ -1205,7 +1207,10 @@ private final class OCPPhoneSession:ObservableObject {
               offset<=UInt64(Int64.max) else{return nil}
         let (end,overflow)=Int64(offset).addingReportingOverflow(Int64(length))
         guard !overflow,end<=fileSize else{return nil}
-        return (Int64(offset),Data(frame.dropFirst(headerSize)),Data(header[12..<44]))
+        let payload=frame.dropFirst(headerSize)
+        let checksum=Data(header[12..<44])
+        guard SHA256.hash(data:payload).elementsEqual(checksum) else{return nil}
+        return (Int64(offset),payload,checksum)
     }
 
     private func benchmarkSocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ remainder:Data){
