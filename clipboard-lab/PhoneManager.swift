@@ -545,6 +545,31 @@ final class OCPPhoneUpload {
     var saveToDownloads=false
     private var segments:[Int64:SHA256.Digest]=[:]
     private var inFlight=Set<Int64>()
+    private var payloadReceived:Int64=0
+    private var payloadConnections=Set<UUID>()
+    private var speedSamples:[(TimeInterval,Int64)]=[]
+    private var firstPayloadTime:TimeInterval?
+    private var peakReceiveRate:Double=0
+    func recordPayload(_ count:Int,connection:UUID?=nil){
+        let now=ProcessInfo.processInfo.systemUptime
+        if firstPayloadTime==nil{firstPayloadTime=now;speedSamples.append((now,0))}
+        payloadReceived+=Int64(count)
+        if let connection=connection{payloadConnections.insert(connection)}
+        speedSamples.append((now,payloadReceived))
+        _=receiveRate(now)
+    }
+    private func receiveRate(_ now:TimeInterval)->Double{
+        while speedSamples.count>1 && speedSamples[1].0<=now-2{speedSamples.removeFirst()}
+        guard let first=speedSamples.first,now-first.0>=0.5 else{return 0}
+        let rate=Double(payloadReceived-first.1)/max(0.5,now-first.0)/1_000_000
+        peakReceiveRate=max(peakReceiveRate,rate)
+        return rate
+    }
+    func transferReport()->[String:Any]{
+        let now=ProcessInfo.processInfo.systemUptime
+        let rate=receiveRate(now)
+        return ["receivedBytes":payloadReceived,"writtenBytes":received,"receiveMBps":rate,"averageReceiveMBps":Double(payloadReceived)/max(0.001,now-(firstPayloadTime ?? now))/1_000_000,"peakReceiveMBps":peakReceiveRate,"tcpConnections":payloadConnections.count]
+    }
     private let segmentBytes:Int64=4*1024*1024
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
         guard parallel,!closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
@@ -593,6 +618,7 @@ final class OCPPhoneUpload {
     // Keep file I/O off the session queue; publish committed offsets only on main.
     func appendStream(_ data:Data,completion:@escaping (Error?)->Void){
         guard !closed,!streamWriting,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{completion(CocoaError(.fileWriteUnknown));return}
+        recordPayload(data.count,connection:streamOwner)
         streamWriting=true
         streamIO.async { [self] in
             let failure:Error?
@@ -1278,8 +1304,9 @@ private final class OCPPhoneSession:ObservableObject {
         }
         if method=="GET" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
-            guard parts.count==3,parts[2]=="status",let key=UUID(uuidString:String(parts[1])),
+            guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics"),let key=UUID(uuidString:String(parts[1])),
                   let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport())) ?? Data());return}
             reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
         }
         if method=="POST" && path.hasPrefix("/upload/") {
@@ -1334,6 +1361,7 @@ private final class OCPPhoneSession:ObservableObject {
                 }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
             }else{
                 guard let offset=Int64(parts[2]),offset>=0 else{problem(c,id,400,"invalid_offset");return}
+                pending.recordPayload(body.count,connection:id)
                 if pending.parallel {
                     guard let hash=headers["x-ocp-sha256"] else{problem(c,id,400,"invalid_segment");return}
                     pending.appendSegment(body,offset:offset,hash:hash){[weak self] status in
@@ -1681,6 +1709,8 @@ function showTransferMetrics(report){
  const summary=$("metricssummary"),details=$("metricsdetails");if(!summary||!details)return;
  summary.hidden=false;details.hidden=false;
  summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
+ if(Number.isFinite(report.receiveMBps))summary.textContent+=" · Mac: "+report.receiveMBps.toFixed(1)+" MB/s now / "+report.averageReceiveMBps.toFixed(1)+" avg / "+report.peakReceiveMBps.toFixed(1)+" peak";
+ if(Array.isArray(report.results))summary.textContent+=" · "+report.results.map(r=>r.lanes+": "+r.mbps.toFixed(1)+" MB/s").join(" / ");
  $("metricslabel").textContent=tr("Chẩn đoán nâng cao","Advanced diagnostics");
  $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
  $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
@@ -1694,9 +1724,10 @@ async function uploadCapabilities(){
  if(!uploadCapabilityPending)uploadCapabilityPending=(async()=>{try{const value=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();uploadCapabilityCache={at:Date.now(),value};return value}finally{uploadCapabilityPending=null}})();
  return uploadCapabilityPending;
 }
+let benchmarkLaneHint=0;
 function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,internet=false,budgetBytes=32*1024*1024){
  const max=Math.max(1,Math.min(maxConnections,segmentCount,Math.floor(Math.min(128*1024*1024,budgetBytes)/chunkBytes)));
- let target=Math.min(internet?1:2,max),baseline=0,baselineRTT=0,cooldown=0;
+ let target=Math.min(internet?1:(benchmarkLaneHint||2),max),baseline=0,baselineRTT=0,cooldown=0;
  return {get target(){return target},max,observe(rate,rtt,retries){
   if(retries||baselineRTT&&rtt>baselineRTT*2.5){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
   if(cooldown){cooldown--;return target}
@@ -1732,7 +1763,8 @@ async function uploadFiles(prepare){
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
   let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
   let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
-  const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;showTransferMetrics({protocol:transferMode,bytes:n,elapsedMs:now-started,chunkBytes:parallel?4194304:chunk,active:true});msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
+  let liveTransfer={},receiverMetrics={},metricsPending=false,lastMetricsPoll=0;
+  const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;const sessionPath=path;if(!metricsPending&&now-lastMetricsPoll>=1000){metricsPending=true;lastMetricsPoll=now;request(sessionPath+"/metrics",{timeoutMs:3000}).then(r=>r.json()).then(r=>{if(path===sessionPath)receiverMetrics=r}).catch(()=>{}).finally(()=>{metricsPending=false})}showTransferMetrics({protocol:transferMode,bytes:n,acknowledgedBytes:n,elapsedMs:now-started,chunkBytes:parallel?4194304:chunk,active:true,...liveTransfer,...receiverMetrics});msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
   if(!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
   progress(0);
   msg(tr("Đang chuẩn bị phân đoạn đầu tiên: ","Preparing first segment: ")+f.name);
@@ -1770,7 +1802,7 @@ async function uploadFiles(prepare){
       checkUploadCancelled();return {offset,end,data,hash};
     };
     const send=async({offset,end,data,hash})=>{
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.byteLength;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
     };
     metrics.workers=workers.length;
     const target=()=>experimentalWebKit||adaptive?controller.target:count;
@@ -1778,8 +1810,8 @@ async function uploadFiles(prepare){
      if(stopped)return;
      checkUploadCancelled();
      while(ready&&activeLanes<target()){
-      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;
-      launch(()=>send(item),()=>{activeLanes--;reserved--});
+      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=activeLanes;liveTransfer.workers=liveWorkers;
+      launch(()=>send(item),()=>{activeLanes--;liveTransfer.lanes=activeLanes;reserved--});
      }
      const budget=Math.min(capacity,target()+2);
      while(cursor<f.size&&reserved<budget&&preparing<Math.min(4,Math.max(2,workers.length||2))){
@@ -1797,7 +1829,7 @@ async function uploadFiles(prepare){
     }catch(e){stopped=true;failure=failure||e}finally{clearInterval(timer);await Promise.allSettled(Array.from(running));ring.fill(undefined)}
     if(failure)throw failure;
    }catch(error){checkUploadCancelled();if(error.http===403)throw error;await request(path+"/cancel",{method:"POST"});delete options.headers["X-OCP-Parallel"];upload=await (await request("/upload/start",options)).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");path="/upload/"+upload;parallel=false;fallbackReason="Parallel transfer failed";transferMode=ios?"Safari / iOS fallback":"HTTP fallback";started=Date.now();progress(0);
-   }finally{workers.forEach(w=>w.terminate());const report={...metrics,protocol:transferMode,lanes:(experimentalWebKit||adaptive)?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
+   }finally{workers.forEach(w=>w.terminate());const report={...metrics,...liveTransfer,...receiverMetrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:(experimentalWebKit||adaptive)?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
   }
   if(!parallel&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
@@ -1884,7 +1916,7 @@ async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
  }
  return results;
 }
-if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results})}catch(e){msg(e.message,true)}finally{setBusy(false)}};
+if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);if(!internetUploadProfile())benchmarkLaneHint=best.lanes;showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results})}catch(e){msg(e.message,true)}finally{setBusy(false)}};
 $("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
 $("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
