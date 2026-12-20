@@ -1529,7 +1529,8 @@ async function uploadFiles(prepare){
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
-  // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.\n  const path="/upload/"+upload,chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
+  // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
+  const path="/upload/"+upload,chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
   const progress=n=>msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
   progress(0);
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
