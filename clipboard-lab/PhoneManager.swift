@@ -528,6 +528,28 @@ enum OCPHTTPBody {
     }
 }
 
+// Experimental positional writer. Owns a separate handle to the existing private
+// upload payload; never shares a seek cursor with the HTTP writer.
+// The transport must exclusively own the upload before constructing this writer.
+final class OCPBinarySegmentWriter {
+    private let handle:FileHandle
+    private let size:Int64
+    private let lock=NSLock()
+    init(file:URL,size:Int64)throws {
+        guard size>=0 else{throw CocoaError(.fileWriteUnknown)}
+        self.size=size
+        self.handle=try FileHandle(forWritingTo:file)
+    }
+    func write(_ data:Data,offset:Int64)throws {
+        guard offset>=0,offset<=size,!data.isEmpty,data.count<=4*1024*1024,
+              Int64(data.count)<=size-offset else{throw CocoaError(.fileWriteUnknown)}
+        lock.lock();defer{lock.unlock()}
+        try handle.seek(toOffset:UInt64(offset))
+        try handle.write(contentsOf:data)
+    }
+    deinit{try? handle.close()}
+}
+
 // One upload at a time, sequential chunks, private temporary storage, atomic import.
 final class OCPPhoneUpload {
     let id=UUID()
