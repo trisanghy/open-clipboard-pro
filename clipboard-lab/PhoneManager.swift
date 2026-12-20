@@ -1470,18 +1470,6 @@ function renderIOSGuide(){
  $("iosguidehide").onclick=()=>{try{localStorage.setItem("ocp.iosguide.v1","1")}catch{}guide.open=false;guide.hidden=true;reopen.hidden=false};
  reopen.onclick=()=>{guide.hidden=false;guide.open=true;reopen.hidden=true};
 }
-function showTransferMetrics(report){
- if(typeof document==="undefined")return;
- const panel=document.getElementById("transfermetrics");if(!panel)return;
- const round=(k,v)=>typeof v==="number"?Math.round(v*100)/100:v;
- const raw=JSON.stringify(report,round,2);panel.textContent=raw;
- const summary=$("metricssummary"),details=$("metricsdetails");if(!summary||!details)return;
- summary.hidden=false;details.hidden=false;
- summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
- $("metricslabel").textContent=tr("Chẩn đoán nâng cao","Advanced diagnostics");
- $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
- $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
-}
 function theme(t){vi=t.language==="vi";renderIOSGuide();document.documentElement.lang=vi?"vi":"en";const root=document.documentElement.style;for(const k of ["canvas","surface","accent"]){if(!/^#[0-9A-F]{6}$/i.test(t[k]))return}root.setProperty("--bg",t.canvas);root.setProperty("--surface",t.surface);root.setProperty("--accent",t.accent);root.colorScheme=t.light?"light":"dark";root.setProperty("--ink",t.light?"#17212b":"#f4f4f7");root.setProperty("--muted",t.light?"#59636e":"#adb1bf");root.setProperty("--soft",t.light?"rgba(0,0,0,.06)":"rgba(255,255,255,.07)");root.setProperty("--danger",t.light?"#a52240":"#ff9aab");const a=t.accent.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);root.setProperty("--onaccent",.2126*a[0]+.7152*a[1]+.0722*a[2]>.179?"#101418":"#fff");
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text")}
 function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
@@ -1665,6 +1653,18 @@ async function segmentSHA256(data){
   [a,b,c,d,e,f,g,z].forEach((v,i)=>h[i]+=v);
  }
  return Array.from(h,v=>v.toString(16).padStart(8,"0")).join("");
+}
+function showTransferMetrics(report){
+ if(typeof document==="undefined")return;
+ const panel=document.getElementById("transfermetrics");if(!panel)return;
+ const round=(k,v)=>typeof v==="number"?Math.round(v*100)/100:v;
+ const raw=JSON.stringify(report,round,2);panel.textContent=raw;
+ const summary=$("metricssummary"),details=$("metricsdetails");if(!summary||!details)return;
+ summary.hidden=false;details.hidden=false;
+ summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
+ $("metricslabel").textContent=tr("Chẩn đoán nâng cao","Advanced diagnostics");
+ $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
+ $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
 }
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
