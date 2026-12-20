@@ -1169,6 +1169,23 @@ private final class OCPPhoneSession:ObservableObject {
         }
     }
 
+    // Experimental file-segment payload: offset (8), length (4), SHA-256 (32), all integers big-endian.
+    // Independent of the benchmark and HTTP routes until file transport is negotiated.
+    static func parseBinaryFileSegment(_ frame:Data,fileSize:Int64)->(offset:Int64,payload:Data,sha256:Data)? {
+        let headerSize=44
+        guard fileSize>=0,frame.count>=headerSize else{return nil}
+        let header=Array(frame.prefix(headerSize))
+        var offset:UInt64=0
+        for byte in header.prefix(8){offset=(offset<<8)|UInt64(byte)}
+        var length:UInt32=0
+        for byte in header[8..<12]{length=(length<<8)|UInt32(byte)}
+        guard length>0,length<=4*1024*1024,frame.count-headerSize==Int(length),
+              offset<=UInt64(Int64.max) else{return nil}
+        let (end,overflow)=Int64(offset).addingReportingOverflow(Int64(length))
+        guard !overflow,end<=fileSize else{return nil}
+        return (Int64(offset),Data(frame.dropFirst(headerSize)),Data(header[12..<44]))
+    }
+
     private func benchmarkSocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ remainder:Data){
         guard active,isUnexpired,upload==nil,effectiveMode != .internet,!token.isEmpty,
               headers["upgrade"]?.lowercased()=="websocket",
