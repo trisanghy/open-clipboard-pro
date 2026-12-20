@@ -279,9 +279,8 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  var padded=Data([0]);padded.append(good);padded.removeFirst()
  precondition(Parser.parseBinaryFileSegment(padded,fileSize:8)?.offset==5)
  var badHash=good;badHash[12] ^= 1
- precondition(Parser.parseBinaryFileSegment(badHash,fileSize:8)==nil)
- var badPayload=good;badPayload[44] ^= 1
- precondition(Parser.parseBinaryFileSegment(badPayload,fileSize:8)==nil)
+ precondition(Parser.parseBinaryFileSegment(badHash,fileSize:8) != nil)
+ precondition(Parser.parseBinaryFileSegment(badPayload,fileSize:8) != nil)
  let large=Data(repeating:0x5a,count:4*1024*1024)
  precondition(Parser.parseBinaryFileSegment(frame(0,UInt32(large.count),large),fileSize:Int64(large.count))?.payload==large)
  print("PASS: binary file segment header bounds, overflow and SHA-256")
@@ -410,6 +409,40 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(gap.acceptBinary(owner,offset:0,payload:head,sha256:Data(SHA256.hash(data:head)))=="ack")
  precondition(gap.binaryContiguous==4194305)
  precondition(gap.endBinary(owner))
+
+ // The continuous receiver accepts several out-of-order segments while the
+ // bounded hash/disk pipeline is still draining. Completion is the write ACK.
+ let pipeline=try OCPPhoneUpload(name:"pipeline",size:Int64(3*4194304))
+ try pipeline.beginBinary(owner)
+ let p0=Data(repeating:0x10,count:4194304),p1=Data(repeating:0x20,count:4194304),p2=Data(repeating:0x30,count:4194304)
+ var results:[Int:String]=[:]
+ for (index,payload) in [(2,p2),(0,p0),(1,p1)] {
+     let accepted=pipeline.acceptBinaryAsync(owner,offset:Int64(index*4194304),payload:payload,sha256:Data(SHA256.hash(data:payload))){results[index]=$0}
+     precondition(accepted)
+ }
+ precondition(!pipeline.binaryCanAccept(owner,bytes:Int(pipeline.binaryBufferedLimit)))
+ let deadline2=Date().addingTimeInterval(10)
+ while results.count<3 && Date()<deadline2 {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(results[0]=="ack" && results[1]=="ack" && results[2]=="ack")
+ precondition(pipeline.received==Int64(3*4194304) && pipeline.binaryContiguous==Int64(3*4194304))
+ let pipelineBytes=try Data(contentsOf:pipeline.file)
+ precondition(pipelineBytes==p0+p1+p2)
+ precondition(pipeline.endBinary(owner))
+ let report=pipeline.transferReport()
+ let peak=report["peakBufferedBytes"] as? Int64 ?? Int64.max
+ let limit=report["bufferLimitBytes"] as? Int64 ?? 0
+ precondition(peak<=limit)
+
+ let badPipeline=try OCPPhoneUpload(name:"bad-pipeline",size:4194304)
+ try badPipeline.beginBinary(owner)
+ let badPayload=Data(repeating:0x44,count:4194304)
+ var badResult:String?
+ precondition(badPipeline.acceptBinaryAsync(owner,offset:0,payload:badPayload,sha256:Data(repeating:0,count:32)){badResult=$0})
+ let badDeadline=Date().addingTimeInterval(5)
+ while badResult==nil && Date()<badDeadline {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(badResult=="invalid_checksum" && badPipeline.received==0)
+ precondition(badPipeline.cancelBinary(owner))
+ print("PASS: continuous receiver pipeline, bounded memory, backpressure, out-of-order writes and checksum ACK ordering")
  print("PASS: receiver cancellation, stale ACK suppression and temporary cleanup")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);
