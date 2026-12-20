@@ -1,0 +1,51 @@
+name: Validate OCP installers and phone UI
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'install/**'
+      - '.github/workflows/validate-installers.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: main-src
+      - uses: actions/checkout@v4
+        with:
+          ref: experiment/ocp-double-buffering
+          path: lab-src
+      - name: Check shell syntax and phone UI tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in main-src lab-src; do
+            (cd "$dir" && bash -n install/macos.sh && node tools/ci/test-phone-upload.cjs)
+          done
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: main-src
+      - uses: actions/checkout@v4
+        with:
+          ref: experiment/ocp-double-buffering
+          path: lab-src
+      - name: Parse Windows installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($dir in @('main-src', 'lab-src')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$dir/install/windows.ps1").Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { throw ($errors | Out-String) }
+            Write-Host "PowerShell syntax OK: $dir"
+          }
