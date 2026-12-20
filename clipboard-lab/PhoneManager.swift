@@ -671,6 +671,7 @@ private final class OCPPhoneSession:ObservableObject {
     private var completedUploads:[UUID]=[]
     private var lastActivity:[UUID:Date]=[:]
     private var continuedRequests=Set<UUID>()
+    private var pendingHTTPBytes:[UUID:Data]=[:]
     private struct DownloadTicket {
         let clip:UUID
         let index:Int
@@ -1071,7 +1072,7 @@ private final class OCPPhoneSession:ObservableObject {
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1084,7 +1085,7 @@ private final class OCPPhoneSession:ObservableObject {
         } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
         tunnel=nil;tunnelDirectory=nil
     }
-    private func close(_ id:UUID) { if upload?.streamOwner==id {upload=nil};continuedRequests.remove(id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
+    private func close(_ id:UUID) { if upload?.streamOwner==id {upload=nil};continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
     private func checkIdle(_ id:UUID){
         DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
             guard let self,let last=self.lastActivity[id],self.connections[id] != nil else{return}
@@ -1130,10 +1131,18 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func read(_ c:NWConnection,_ id:UUID,_ data:Data) {
         guard active,isUnexpired,connections[id] != nil else {close(id);return}
+        if !data.isEmpty {parseHTTP(c,id,data);return}
+        receiveHTTP(c,id,data)
+    }
+    private func receiveHTTP(_ c:NWConnection,_ id:UUID,_ data:Data){
         c.receive(minimumIncompleteLength:1,maximumLength:262144){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
             var all=data
             if let chunk=chunk {all.append(chunk);self.lastActivity[id]=Date()}
+            self.parseHTTP(c,id,all,ended:done || error != nil)
+        }
+    }
+    private func parseHTTP(_ c:NWConnection,_ id:UUID,_ all:Data,ended:Bool=false){
             if all.count>self.maxBody+262144 {self.reply(c,id,413,"text/plain",Data());return}
             if let boundary=all.range(of:Data("\r\n\r\n".utf8)) {
                 guard boundary.lowerBound<=16384,let head=String(data:all[..<boundary.lowerBound],encoding:.utf8) else {self.reply(c,id,400,"text/plain",Data());return}
@@ -1175,13 +1184,13 @@ private final class OCPPhoneSession:ObservableObject {
                     case .incomplete:break
                     }
                 }else if all.count-boundary.upperBound>=length{
-                    guard all.count-boundary.upperBound==length else{self.problem(c,id,400,"invalid_framing");return}
-                    let body=Data(all[boundary.upperBound..<(boundary.upperBound+length)])
+                    let end=boundary.upperBound+length
+                    let body=Data(all[boundary.upperBound..<end])
+                    if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
                     self.route(c,id,String(request[0]),String(request[1]),headers,body);return
                 }
             } else if all.count>16384 {self.reply(c,id,400,"text/plain",Data());return}
-            if done || error != nil {self.close(id)} else {self.read(c,id,all)}
-        }
+            if ended {self.close(id)} else {self.receiveHTTP(c,id,all)}
     }
     private func list(_ store:Store)->[Item] {
         store.clips.compactMap{clip in
@@ -1416,7 +1425,7 @@ private final class OCPPhoneSession:ObservableObject {
         c.send(content:response,completion:.contentProcessed{[weak self] error in
             guard let self else{return}
             if keepAlive,error==nil,self.active,self.isUnexpired,self.connections[id] != nil {
-                self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,Data())
+                self.continuedRequests.remove(id);self.lastActivity[id]=Date();self.read(c,id,self.pendingHTTPBytes.removeValue(forKey:id) ?? Data())
             }else{self.close(id)}
             after?()
         })
