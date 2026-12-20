@@ -565,6 +565,25 @@ final class OCPPhoneUpload {
     private var closed=false
     private var streamWriting=false
     var streamOwner:UUID?
+    private(set) var binaryOwner:UUID?
+    private var binaryWriter:OCPBinarySegmentWriter?
+    private var binarySegments:[Int64:Data]=[:]
+    func beginBinary(_ owner:UUID)throws {
+        guard binaryOwner==nil,streamOwner==nil,!closed,!streamWriting,inFlight.isEmpty,received==0 else{throw CocoaError(.fileWriteUnknown)}
+        binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwner=owner
+    }
+    func acceptBinary(_ owner:UUID,offset:Int64,payload:Data,sha256:Data)->String {
+        guard binaryOwner==owner,let writer=binaryWriter else{return "invalid_session"}
+        guard offset>=0,offset<size,offset%segmentBytes==0,Int64(payload.count)==min(segmentBytes,size-offset) else{return "invalid_offset"}
+        guard sha256.count==32,SHA256.hash(data:payload).elementsEqual(sha256) else{return "invalid_checksum"}
+        if let old=binarySegments[offset]{return old==sha256 ? "ack":"invalid_overlap"}
+        do{try writer.write(payload,offset:offset,sha256:sha256)}catch{return "upload_storage"}
+        binarySegments[offset]=sha256;received+=Int64(payload.count);lastActivity=Date();return "ack"
+    }
+    func endBinary(_ owner:UUID)->Bool {
+        guard binaryOwner==owner,received==size else{return false}
+        binaryWriter=nil;binaryOwner=nil;return true
+    }
     var parallel=false
     var saveToDownloads=false
     private var segments:[Int64:SHA256.Digest]=[:]
@@ -1135,7 +1154,7 @@ private final class OCPPhoneSession:ObservableObject {
         } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
         tunnel=nil;tunnelDirectory=nil
     }
-    private func close(_ id:UUID) { if upload?.streamOwner==id {upload=nil};continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
+    private func close(_ id:UUID) { if upload?.streamOwner==id || upload?.binaryOwner==id {upload=nil};continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
     private func checkIdle(_ id:UUID){
         DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
             guard let self,let last=self.lastActivity[id],self.connections[id] != nil else{return}
@@ -1255,6 +1274,70 @@ private final class OCPPhoneSession:ObservableObject {
             if error==nil{consume(remainder)}else{self.close(id)}
         })
     }
+    // Explicit experimental LAN transport; not advertised to existing clients.
+    private func binarySocket(_ c:NWConnection,_ id:UUID,_ headers:[String:String],_ path:String,_ remainder:Data){
+        guard active,isUnexpired,effectiveMode != .internet,!token.isEmpty,
+              headers["upgrade"]?.lowercased()=="websocket",
+              headers["connection"]?.lowercased().split(separator:",").contains(where:{$0.trimmingCharacters(in:.whitespaces)=="upgrade"})==true,
+              headers["sec-websocket-version"]=="13",
+              let k=headers["sec-websocket-key"],Data(base64Encoded:k)?.count==16,
+              headers["sec-websocket-protocol"]=="ocp-file-v3, "+token,
+              let pending=upload,UUID(uuidString:String(path.dropFirst("/upload-ws/".count)))==pending.id else{problem(c,id,403,"invalid_session");return}
+        do{try pending.beginBinary(id)}catch{problem(c,id,409,"upload_busy");return}
+        let accept=Data(Insecure.SHA1.hash(data:Data((k+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        func send(_ message:String,_ next:@escaping ()->Void){
+            let payload=Data(message.utf8)
+            var frame=Data([0x81,UInt8(payload.count)]);frame.append(payload)
+            c.send(content:frame,completion:.contentProcessed{error in
+                if error != nil{self.close(id)}else{next()}
+            })
+        }
+        func consume(_ data:Data){
+            guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
+            var b=data
+            if b.count>=2 {
+                let first=b[b.startIndex],second=b[b.startIndex+1]
+                guard first==0x82 || first==0x88,second&0x80 != 0 else{self.close(id);return}
+                var n=Int(second&127),h=2
+                if n==126,b.count>=4 {n=Int(b[b.startIndex+2])*256+Int(b[b.startIndex+3]);h=4}
+                else if n==127,b.count>=10 {
+                    guard b.dropFirst(2).prefix(4).allSatisfy({$0==0}) else{self.close(id);return}
+                    n=0;for v in b.dropFirst(6).prefix(4){n=n*256+Int(v)};h=10
+                }
+                let ready=(second&127<126)||(second&127==126 && h==4)||(second&127==127 && h==10)
+                guard n<=4*1024*1024+44 else{self.close(id);return}
+                if ready,b.count>=h+4+n {
+                    if first==0x88 {self.close(id);return}
+                    let mask=Array(b.dropFirst(h).prefix(4))
+                    var payload=Data(b.dropFirst(h+4).prefix(n))
+                    payload.withUnsafeMutableBytes{(raw:UnsafeMutableRawBufferPointer) in
+                        for i in 0..<raw.count{raw[i] ^= mask[i%4]}
+                    }
+                    b.removeFirst(h+4+n)
+                    if n==0 {
+                        guard pending.endBinary(id) else{send("error:incomplete_file"){self.close(id)};return}
+                        send("complete"){self.close(id)};return
+                    }
+                    guard let segment=Self.parseBinaryFileSegment(payload,fileSize:pending.size) else{
+                        send("error:invalid_segment_or_checksum"){self.close(id)};return
+                    }
+                    let result=pending.acceptBinary(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256)
+                    if result=="ack"{send("ack:"+String(segment.offset)){consume(b)}}
+                    else{send("error:"+result){self.close(id)}}
+                    return
+                }
+            }
+            guard b.count<=4*1024*1024+58 else{self.close(id);return}
+            c.receive(minimumIncompleteLength:1,maximumLength:262144){chunk,_,done,error in
+                guard !done,error==nil,let chunk else{self.close(id);return}
+                b.append(chunk);self.lastActivity[id]=Date();consume(b)
+            }
+        }
+        let response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: ocp-file-v3\r\n\r\n"
+        c.send(content:Data(response.utf8),completion:.contentProcessed{error in
+            if error==nil{consume(remainder)}else{self.close(id)}
+        })
+    }
     private func parseHTTP(_ c:NWConnection,_ id:UUID,_ all:Data,ended:Bool=false){
             if all.count>self.maxBody+262144 {self.reply(c,id,413,"text/plain",Data());return}
             if let boundary=all.range(of:Data("\r\n\r\n".utf8)) {
@@ -1269,6 +1352,7 @@ private final class OCPPhoneSession:ObservableObject {
                     guard headers[key]==nil else {self.reply(c,id,400,"text/plain",Data());return}
                     headers[key]=line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
                 }
+                if request[0]=="GET",request[1].hasPrefix("/upload-ws/"){self.binarySocket(c,id,headers,String(request[1]),Data(all[boundary.upperBound...]));return}
                 if request[0]=="GET",request[1]=="/benchmark/ws"{self.benchmarkSocket(c,id,headers,Data(all[boundary.upperBound...]));return}
                 let transfer=headers["transfer-encoding"]?.lowercased()
                 guard transfer==nil || (transfer=="chunked" && headers["content-length"]==nil) else{self.problem(c,id,400,"invalid_framing");return}
@@ -1287,7 +1371,7 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 if streaming {
                     guard headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty,transfer == nil,let streamID=streamID,
-                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,!pending.parallel,
+                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,pending.binaryOwner==nil,!pending.parallel,
                           Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
                     pending.streamOwner=id
                     self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
@@ -1406,6 +1490,7 @@ private final class OCPPhoneSession:ObservableObject {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
                       let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{problem(c,id,400,"invalid_file");return}
+                if upload?.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
                 if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
@@ -1418,6 +1503,7 @@ private final class OCPPhoneSession:ObservableObject {
                 // Idempotent finish: send the current shared list again without importing twice.
             } else {
             guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            if pending.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
             if let owner=pending.streamOwner,owner != id {problem(c,id,409,"upload_busy");return}
             if parts[2]=="finish" {
