@@ -779,6 +779,29 @@ final class OCPPhoneUpload {
         binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
     }
 
+    func verifyWholeFileAsync(_ expected:String,completion:@escaping (Bool)->Void){
+        let normalized=expected.lowercased()
+        guard normalized.count==64,normalized.allSatisfy({$0.isNumber || ("a"..."f").contains($0)}) else{completion(false);return}
+        binaryIO.async { [weak self] in
+            guard let self else{return}
+            var valid=false
+            do{
+                try? self.handle.synchronize()
+                let reader=try FileHandle(forReadingFrom:self.file)
+                var hasher=SHA256()
+                while true {
+                    let chunk=try reader.read(upToCount:1024*1024) ?? Data()
+                    if chunk.isEmpty {break}
+                    hasher.update(data:chunk)
+                }
+                try? reader.close()
+                let actual=Data(hasher.finalize()).map{String(format:"%02x",$0)}.joined()
+                valid=actual==normalized
+            }catch{valid=false}
+            DispatchQueue.main.async{completion(valid)}
+        }
+    }
+
     func endBinary(_ owner:UUID)->Bool {
         guard binaryOwner==owner,!closed,binaryPipelineIdle,received==size,binaryContiguous==size else{return false}
         binaryWriter?.close();binaryWriter=nil;binarySegments.removeAll();binaryOwner=nil;parallel=false;return true
@@ -1513,6 +1536,9 @@ private final class OCPPhoneSession:ObservableObject {
         var buffered=remainder
         var receiving=false
         var finishRequested=false
+        var expectedWholeHash:String?
+        var wholeHashVerifying=false
+        var wholeHashVerified=false
         var finishTimer:DispatchWorkItem?
         var lastAck:Int64=0
         var ackTimer:DispatchWorkItem?
@@ -1550,10 +1576,24 @@ private final class OCPPhoneSession:ObservableObject {
         func finalizeIfReady(){
             guard finishRequested else{return}
             guard pending.binaryPipelineIdle else{return}
-            finishTimer?.cancel();finishTimer=nil
             guard pending.binaryContiguous==pending.size,pending.received==pending.size else{
                 send("error:incomplete_file"){self.close(id)};return
             }
+            if let expected=expectedWholeHash,!wholeHashVerified {
+                guard !wholeHashVerifying else{return}
+                wholeHashVerifying=true
+                pending.verifyWholeFileAsync(expected){valid in
+                    wholeHashVerifying=false
+                    guard self.active,self.isUnexpired,self.upload === pending,self.connections[id] != nil else{self.close(id);return}
+                    guard valid else{
+                        pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
+                        send("error:whole_file_checksum"){self.close(id)};return
+                    }
+                    wholeHashVerified=true;finalizeIfReady()
+                }
+                return
+            }
+            finishTimer?.cancel();finishTimer=nil
             flushAck()
             guard pending.endBinary(id) else{send("error:incomplete_file"){self.close(id)};return}
             send("complete:"+pending.id.uuidString.lowercased()+":"+String(pending.size)){self.close(id)}
@@ -1578,7 +1618,7 @@ private final class OCPPhoneSession:ObservableObject {
                 guard buffered.count>=2 else{readMore();return}
                 let first=buffered[buffered.startIndex]
                 let second=buffered[buffered.startIndex+1]
-                guard first==0x82 || first==0x88,second&0x80 != 0 else{self.close(id);return}
+                guard first==0x82 || first==0x81 || first==0x88,second&0x80 != 0 else{self.close(id);return}
                 var n=Int(second&127),headerBytes=2
                 if n==126 {
                     guard buffered.count>=4 else{readMore();return}
@@ -1596,13 +1636,21 @@ private final class OCPPhoneSession:ObservableObject {
                     buffered.removeFirst(headerBytes+4)
                     finishRequested=true;finishTimeout();finalizeIfReady();return
                 }
-                guard n>=44,pending.binaryCanAccept(id,bytes:n-44) else{return}
+                if first==0x82 {
+                    guard n>=44,pending.binaryCanAccept(id,bytes:n-44) else{return}
+                }
                 let mask=Array(buffered.dropFirst(headerBytes).prefix(4))
                 var framePayload=Data(buffered.dropFirst(headerBytes+4).prefix(n))
                 framePayload.withUnsafeMutableBytes{(raw:UnsafeMutableRawBufferPointer) in
                     for index in 0..<raw.count{raw[index] ^= mask[index%4]}
                 }
                 buffered.removeFirst(headerBytes+4+n)
+                if first==0x81 {
+                    guard let command=String(data:framePayload,encoding:.utf8),command.hasPrefix("finish:") else{self.close(id);return}
+                    let hash=String(command.dropFirst(7)).lowercased()
+                    guard hash.count==64,hash.allSatisfy({$0.isNumber || ("a"..."f").contains($0)}) else{self.close(id);return}
+                    expectedWholeHash=hash;finishRequested=true;finishTimeout();finalizeIfReady();return
+                }
                 guard let segment=Self.parseBinaryFileSegment(framePayload,fileSize:pending.size) else{
                     pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
                     send("error:invalid_segment"){self.close(id)};return
@@ -2225,6 +2273,48 @@ class BinaryHashPool {
  }
  close(){this.closed=true;for(const slot of this.slots){if(slot.job)slot.job.reject(Error("Hash pool closed"));slot.worker.terminate()}this.slots=[];if(this.url){URL.revokeObjectURL(this.url);this.url=null}}
 }
+class IncrementalSHA256 {
+ constructor(){
+  this.h=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  this.k=new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+  this.buffer=new Uint8Array(64);this.bufferLength=0;this.bytes=0;
+ }
+ _compress(input,offset){
+  const rotr=(x,n)=>(x>>>n)|(x<<(32-n)),w=new Uint32Array(64);
+  for(let i=0;i<16;i++){const p=offset+i*4;w[i]=((input[p]<<24)|(input[p+1]<<16)|(input[p+2]<<8)|input[p+3])>>>0}
+  for(let i=16;i<64;i++){const a=w[i-15],b=w[i-2];const s0=(rotr(a,7)^rotr(a,18)^(a>>>3))>>>0,s1=(rotr(b,17)^rotr(b,19)^(b>>>10))>>>0;w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0}
+  let [a,b,c,d,e,f,g,h]=this.h;
+  for(let i=0;i<64;i++){
+   const S1=(rotr(e,6)^rotr(e,11)^rotr(e,25))>>>0,ch=((e&f)^(~e&g))>>>0,t1=(h+S1+ch+this.k[i]+w[i])>>>0;
+   const S0=(rotr(a,2)^rotr(a,13)^rotr(a,22))>>>0,maj=((a&b)^(a&c)^(b&c))>>>0,t2=(S0+maj)>>>0;
+   h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;
+  }
+  this.h[0]=(this.h[0]+a)>>>0;this.h[1]=(this.h[1]+b)>>>0;this.h[2]=(this.h[2]+c)>>>0;this.h[3]=(this.h[3]+d)>>>0;
+  this.h[4]=(this.h[4]+e)>>>0;this.h[5]=(this.h[5]+f)>>>0;this.h[6]=(this.h[6]+g)>>>0;this.h[7]=(this.h[7]+h)>>>0;
+ }
+ update(input){
+  const data=input instanceof Uint8Array?input:new Uint8Array(input),length=data.byteLength;this.bytes+=length;let offset=0;
+  if(this.bufferLength){const take=Math.min(64-this.bufferLength,length);this.buffer.set(data.subarray(0,take),this.bufferLength);this.bufferLength+=take;offset=take;if(this.bufferLength===64){this._compress(this.buffer,0);this.bufferLength=0}}
+  while(offset+64<=length){this._compress(data,offset);offset+=64}
+  if(offset<length){this.buffer.set(data.subarray(offset),0);this.bufferLength=length-offset}
+  return this
+ }
+ digest(){
+  const tailLength=((this.bufferLength+9+63)>>6)<<6,tail=new Uint8Array(tailLength);tail.set(this.buffer.subarray(0,this.bufferLength));tail[this.bufferLength]=128;
+  const bits=this.bytes*8;for(let i=0;i<8;i++)tail[tail.length-1-i]=Math.floor(bits/Math.pow(256,i))&255;
+  for(let offset=0;offset<tail.length;offset+=64)this._compress(tail,offset);
+  return Array.from(this.h,v=>v.toString(16).padStart(8,"0")).join("");
+ }
+}
+async function wholeFileSHA256(file,chunkBytes=4*1024*1024){
+ const hasher=new IncrementalSHA256();
+ for(let offset=0;offset<file.size;offset+=chunkBytes){
+  if(typeof checkUploadCancelled==="function")checkUploadCancelled();
+  const bytes=new Uint8Array(await file.slice(offset,Math.min(file.size,offset+chunkBytes)).arrayBuffer());
+  hasher.update(bytes);
+ }
+ return hasher.digest();
+}
 class BinaryWindow {
  cumulative(offset){if(!Number.isSafeInteger(offset)||offset<0||offset>this.size||offset>this.cursor||(offset!==this.size&&offset%4194304))throw Error("Invalid cumulative ACK");if(offset<=this.acked)return [];const items=[];let pos=this.acked;while(pos<offset){const item=this.pending.get(pos);if(!item||!item.sent||pos+item.length>offset)throw Error("Premature cumulative ACK");items.push(item);pos+=item.length}for(const item of items){this.pending.delete(item.offset);this.bytes-=item.length}this.acked=offset;return items}
  constructor(size,limit){this.size=size;this.limit=limit;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
@@ -2236,7 +2326,7 @@ async function binaryUpload(file,id,progress,metrics){
  const requested=Number(new URLSearchParams(location.search).get("wswindow")||16);
  const limit=([8,16,32,64,128].includes(requested)?requested:16)*1048576;
  const window=new BinaryWindow(file.size,limit),session=id.toLowerCase();
- const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false;
+ const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
  const fail=e=>{failure=failure||e;notify()};
  const pause=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve()},ms);wake=()=>{clearTimeout(timer);resolve()}});
@@ -2274,8 +2364,9 @@ async function binaryUpload(file,id,progress,metrics){
    if(overdue){if(overdue.retries>=2)throw Error("Binary ACK timeout");overdue.retries++;metrics.retries++;await send(overdue);continue}
    const idle=performance.now();await pause(100);if(window.bytes<limit)metrics.starvationMs+=performance.now()-idle;
   }
-  check();finishing=true;ws.send(new ArrayBuffer(0));const finishDeadline=Date.now()+60000;
+  check();const hashStarted=performance.now();wholeHash=await wholeFileSHA256(file);metrics.wholeFileSHA256=wholeHash;metrics.hashMs=(metrics.hashMs||0)+performance.now()-hashStarted;finishing=true;ws.send("finish:"+wholeHash);const finishDeadline=Date.now()+60000;
   while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
+  return wholeHash;
  }finally{pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
 }
 async function uploadFiles(prepare){
@@ -2317,8 +2408,8 @@ async function uploadFiles(prepare){
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(binaryExperimental){
-   transferMode="Binary WebSocket";liveTransfer.lanes=1;await binaryUpload(f,upload,progress,liveTransfer);
-   const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
+   transferMode="Binary WebSocket";liveTransfer.lanes=1;const wholeHash=await binaryUpload(f,upload,progress,liveTransfer);
+   const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
   }
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
