@@ -115,7 +115,6 @@ static bool syncParseClips(const std::string& json,std::vector<Clip>& out){
  while(true){p=json.find('{',p+1);if(p==std::string::npos)break;int depth=0;bool quote=false,escape=false;size_t end=p;
   for(;end<json.size();end++){char c=json[end];if(escape){escape=false;continue;}if(quote&&c=='\\'){escape=true;continue;}if(c=='"'){quote=!quote;continue;}if(quote)continue;if(c=='{')depth++;else if(c=='}'&&--depth==0)break;}
   if(end>=json.size())return false;std::string object=json.substr(p,end-p+1);std::string encoded,source,title,date;
-  if(syncValue(object,"public.utf8-plain-text",encoded)&&syncBase64Decode(encoded,*new Bytes)){}
   Bytes data;if(!syncValue(object,"public.utf8-plain-text",encoded)||!syncBase64Decode(encoded,data)||data.empty()) {p=end;continue;}
   syncValue(object,"app",source);syncValue(object,"title",title);syncValue(object,"date",date);
   Clip c;c.source=syncWide(source);c.title=syncWide(title);c.fav=object.find("\"favorite\":true")!=std::string::npos;c.pin=object.find("\"pinnedAt\":null")==std::string::npos&&object.find("\"pinnedAt\"")!=std::string::npos?1:0;
@@ -300,7 +299,7 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
 static void openSettings(){
  if(settingsWindow&&IsWindow(settingsWindow)){ShowWindow(settingsWindow,SW_SHOW);SetForegroundWindow(settingsWindow);return;}
  WNDCLASSW wc{};wc.lpfnWndProc=settingsProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
- RECT r{},work{};GetWindowRect(window,&r);SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);int width=790,height=625;int x=max((int)work.left,min((int)work.right-width,(int)(r.left+r.right-width)/2)),y=max((int)work.top,min((int)work.bottom-height,(int)(r.top+r.bottom-height)/2));
+ RECT r{},work{};GetWindowRect(window,&r);SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);int width=790,height=760;int x=max((int)work.left,min((int)work.right-width,(int)(r.left+r.right-width)/2)),y=max((int)work.top,min((int)work.bottom-height,(int)(r.top+r.bottom-height)/2));
  settingsPage=0;settingsWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Settings"),WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,x,y,width,height,window,nullptr,wc.hInstance,nullptr);if(settingsWindow){applyWindowChrome(settingsWindow);ShowWindow(settingsWindow,SW_SHOW);SetForegroundWindow(settingsWindow);}
 }
 static void footerMenu(){RECT r{};GetWindowRect(GetDlgItem(window,UI_MORE),&r);HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,UI_MENU,tr(L"Settings"));AppendMenuW(m,MF_STRING,UI_RENAME,local(L"Đổi tên gợi nhớ",L"Rename clipping"));AppendMenuW(m,MF_STRING,BULK_DELETE,local(L"Chọn nhiều mục để xóa…",L"Select multiple to delete…"));AppendMenuW(m,MF_STRING,CLEAR,local(L"Xóa lịch sử không ghim/yêu thích",L"Clear unpinned, non-favorite history"));AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING,QUIT,tr(L"Quit"));UINT n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_BOTTOMALIGN|TPM_RIGHTALIGN,r.right,r.top,0,window,nullptr);DestroyMenu(m);if(n)SendMessageW(window,WM_COMMAND,n,0);}
