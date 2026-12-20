@@ -1753,14 +1753,14 @@ async function uploadFiles(prepare){
     };
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     // Fixed ring slots cover reading, hashing, ready and sending together.
-    const capacity=Math.max(1,Math.min(8,count)),ring=new Array(capacity);
+    const capacity=Math.max(1,Math.min(10,count+2)),ring=new Array(capacity);
     let head=0,tail=0,ready=0,reserved=0,preparing=0,failure;
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e}).finally(()=>{done();running.delete(task)});running.add(task)};
     const prepare=async(offset,end)=>{
-      const readStart=performance.now();let data=await f.slice(offset,end).arrayBuffer();metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
+      checkUploadCancelled();const readStart=performance.now();let data=await readUploadSlice(f,offset,end,ios);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
 
-      return {offset,end,data,hash};
+      checkUploadCancelled();return {offset,end,data,hash};
     };
     const send=async({offset,end,data,hash})=>{
       for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
@@ -1775,7 +1775,7 @@ async function uploadFiles(prepare){
       launch(()=>send(item),()=>{activeLanes--;reserved--});
      }
      const budget=Math.min(capacity,target()+2);
-     while(cursor<f.size&&reserved<budget&&preparing<Math.max(1,workers.length||2)){
+     while(cursor<f.size&&reserved<budget&&preparing<Math.min(4,Math.max(2,workers.length||2))){
       const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
       launch(async()=>{const item=await prepare(offset,end);if(!stopped){ring[tail]=item;tail=(tail+1)%capacity;ready++}},()=>{preparing--});
      }
