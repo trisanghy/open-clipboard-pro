@@ -541,6 +541,32 @@ final class OCPPhoneUpload {
     private var closed=false
     private var streamWriting=false
     var streamOwner:UUID?
+    var parallel=false
+    private var segments:[Int64:SHA256.Digest]=[:]
+    private var inFlight=Set<Int64>()
+    private let segmentBytes:Int64=4*1024*1024
+    func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
+        guard parallel,!closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
+        guard !inFlight.contains(offset),inFlight.count<8 else{completion(409);return}
+        inFlight.insert(offset);lastActivity=Date()
+        streamIO.async { [self] in
+            let digest=SHA256.hash(data:data)
+            let valid=digest.map{String(format:"%02x",$0)}.joined()==hash
+            DispatchQueue.main.async { [self] in
+                guard valid else{inFlight.remove(offset);completion(422);return}
+                if let previous=segments[offset]{inFlight.remove(offset);completion(previous==digest ? 200:409);return}
+                streamIO.async { [self] in
+                    let ok:Bool
+                    do{try handle.seek(toOffset:UInt64(offset));try handle.write(contentsOf:data);ok=true}catch{ok=false}
+                    DispatchQueue.main.async { [self] in
+                        inFlight.remove(offset)
+                        if ok{segments[offset]=digest;received+=Int64(data.count);lastActivity=Date()}
+                        completion(ok ? 200:507)
+                    }
+                }
+            }
+        }
+    }
     private let streamIO=DispatchQueue(label:"ocp.phone.upload.io",qos:.userInitiated)
     private var lastChunkOffset:Int64 = -1
     private var lastChunkHash:SHA256.Digest?
@@ -577,7 +603,7 @@ final class OCPPhoneUpload {
         }
     }
     func finish()throws {
-        guard !closed,!streamWriting,received==size else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!streamWriting,inFlight.isEmpty,received==size else{throw CocoaError(.fileWriteUnknown)}
         try handle.synchronize();try handle.close();closed=true
     }
     deinit{try? handle.close();try? FileManager.default.removeItem(at:folder)}
@@ -1129,7 +1155,7 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 if streaming {
                     guard transfer == nil,let streamID=streamID,
-                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,
+                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,!pending.parallel,
                           Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
                     pending.streamOwner=id
                     self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
@@ -1233,7 +1259,7 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="capabilities" {
-                reply(c,id,200,"application/json",Data("{\"version\":1,\"parallelSegments\":false,\"maxConnections\":1,\"chunkBytes\":8388608}".utf8));return
+                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":8,\"chunkBytes\":4194304}".utf8));return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -1242,7 +1268,7 @@ private final class OCPPhoneSession:ObservableObject {
                 if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
-                    let pending=try OCPPhoneUpload(name:name,size:size);upload=pending
+                    let pending=try OCPPhoneUpload(name:name,size:size);pending.parallel=headers["x-ocp-parallel"]=="2";upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -1265,6 +1291,14 @@ private final class OCPPhoneSession:ObservableObject {
                 }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
             }else{
                 guard let offset=Int64(parts[2]),offset>=0 else{problem(c,id,400,"invalid_offset");return}
+                if pending.parallel {
+                    guard let hash=headers["x-ocp-sha256"] else{problem(c,id,400,"invalid_segment");return}
+                    pending.appendSegment(body,offset:offset,hash:hash){[weak self] status in
+                        guard let self,self.upload === pending,self.connections[id] != nil else{return}
+                        if status==200 {self.reply(c,id,200,"text/plain",Data(String(offset+Int64(body.count)).utf8))}
+                        else{self.problem(c,id,status,"segment_failed")}
+                    };return
+                }
                 // If the response was lost, acknowledge an already committed chunk.
                 if offset<pending.received,pending.acknowledges(body,offset:offset){reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return}
                 guard offset==pending.received else{problem(c,id,409,"invalid_offset");return}
@@ -1568,7 +1602,13 @@ async function uploadFiles(prepare){
   checkUploadCancelled();
   msg(tr("Đang chuẩn bị tệp: ","Preparing file: ")+f.name);
   if(!Number.isSafeInteger(f.size)||f.size<0)throw Error(tr("Dung lượng tệp không hợp lệ.","Invalid file size."));
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size)}};
+  const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+  const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
+  let parallel=false;
+  if(!isIOS&&!isSafari&&f.size>=16*1024*1024&&globalThis.crypto?.subtle){
+   try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.maxConnections===8}catch{}
+  }
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),...(parallel?{"X-OCP-Parallel":"2"}:{})}};
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
@@ -1582,7 +1622,22 @@ async function uploadFiles(prepare){
   // Parallel transfer remains disabled until both endpoints implement segment integrity.
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
-  if(!ios&&!safari&&f.size>0){
+  if(parallel){
+   transferMode="Parallel segments";let cursor=0,committed=0,lanes=1,previous=0;
+   while(cursor<f.size){
+    checkUploadCancelled();const begin=performance.now(),batch=[];let failures=0,amount=0;
+    for(let i=0;i<lanes&&cursor<f.size;i++){const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;amount+=end-offset;
+     batch.push((async()=>{const data=await f.slice(offset,end).arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),b=>b.toString(16).padStart(2,"0")).join("");
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");committed+=end-offset;progress(committed);return}catch(e){failures++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+     })());
+    }
+    const results=await Promise.allSettled(batch);const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
+    const rate=amount/Math.max(1,performance.now()-begin);
+    if(failures||previous&&rate<previous*0.75)lanes=Math.max(1,lanes/2);else if(!previous||rate>=previous*0.95)lanes=Math.min(8,lanes*2);
+    previous=rate;transferMode="Parallel "+lanes;
+   }
+  }
+  if(!parallel&&!ios&&!safari&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
    try{
     const result=await new Promise((resolve,reject)=>{
@@ -1608,7 +1663,7 @@ async function uploadFiles(prepare){
     transferMode="8 MiB fallback";started=Date.now();progress(0);
    }
   }
-  for(let offset=0;offset<f.size;){
+  for(let offset=parallel?f.size:0;offset<f.size;){
    checkUploadCancelled();
    const end=Math.min(offset+chunk,f.size);
    // Read once and retry the exact same bytes if the network or response fails.
