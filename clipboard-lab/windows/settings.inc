@@ -311,16 +311,45 @@ static LRESULT themedWindowColors(HWND h,UINT m,WPARAM w,LPARAM l){
  if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX){SetTextColor((HDC)w,inkColor());SetBkColor((HDC)w,m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLOREDIT?panelColor():baseColor());return (LRESULT)(m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLOREDIT?panelBrush:baseBrush);}return DefWindowProcW(h,m,w,l);
 }
 static void utilityHeader(HWND h,HDC dc,RECT r,const wchar_t* title,int icon){solid(dc,r,baseColor());glyph(dc,25,26,icon,accent());textAt(dc,{45,6,r.right-83,46},title,titleFont,inkColor());solid(dc,{12,49,r.right-12,50},panelColor());}
+static vector<wstring> previewFiles(const Clip& c){
+ vector<wstring> out;wstring text=clipText(c),part;
+ for(size_t i=0;i<=text.size();i++){wchar_t ch=i<text.size()?text[i]:L'\n';if(ch==L'\r')continue;if(ch==L'\n'){if(!part.empty()){out.push_back(part);part.clear();}}else part+=ch;}
+ return out;
+}
+static void previewFileAction(HWND h,bool reveal){
+ HWND list=GetDlgItem(h,6);int row=(int)SendMessageW(list,LB_GETCURSEL,0,0);auto files=previewFiles(previewSnapshot);if(row<0||(size_t)row>=files.size())return;
+ const auto& file=files[row];
+ if(reveal){wstring args=L"/select,\""+file+L"\"";ShellExecuteW(h,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);}
+ else ShellExecuteW(h,L"open",file.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+}
 static LRESULT CALLBACK nativePreviewProc(HWND h,UINT m,WPARAM w,LPARAM l){
  switch(m){
- case WM_CREATE:applyBorderless(h);sb(h,1,tr(L"Close"),0,0,70,30);if(!imagePart(previewSnapshot)){auto body=label(previewSnapshot);if(body.size()>100000)body.resize(100000);if(kindOf(previewSnapshot)==4){auto files=clipText(previewSnapshot);if(!files.empty())body=files;}themedChild(h,L"EDIT",body,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL|WS_TABSTOP,2,14,64,400,300);}return 0;
+ case WM_CREATE:{
+  applyBorderless(h);sb(h,1,tr(L"Close"),0,0,70,30);
+  if(kindOf(previewSnapshot)==4){
+   HWND list=themedChild(h,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,6,14,64,400,300);
+   for(const auto& file:previewFiles(previewSnapshot))SendMessageW(list,LB_ADDSTRING,0,(LPARAM)file.c_str());
+   sb(h,3,local(L"Mở",L"Open"),14,0,80,30);sb(h,4,local(L"Hiện trong thư mục",L"Reveal"),100,0,120,30);
+  }else if(!imagePart(previewSnapshot)){
+   auto body=label(previewSnapshot);if(body.size()>100000)body.resize(100000);
+   themedChild(h,L"EDIT",body,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL|WS_TABSTOP,2,14,64,400,300);
+  }
+  return 0;
+ }
  case WM_NCCALCSIZE:case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;
  case WM_NCHITTEST:return borderHit(h,l,50);
- case WM_SIZE:{int a=LOWORD(l),b=HIWORD(l);MoveWindow(GetDlgItem(h,1),a-82,10,70,30,TRUE);if(auto e=GetDlgItem(h,2))MoveWindow(e,14,64,a-28,max(60,b-106),TRUE);InvalidateRect(h,nullptr,FALSE);return 0;}
+ case WM_SIZE:{
+  int a=LOWORD(l),b=HIWORD(l);MoveWindow(GetDlgItem(h,1),a-82,10,70,30,TRUE);
+  if(auto e=GetDlgItem(h,2))MoveWindow(e,14,64,a-28,max(60,b-106),TRUE);
+  if(auto list=GetDlgItem(h,6))MoveWindow(list,14,64,a-28,max(60,b-106),TRUE);
+  if(auto open=GetDlgItem(h,3))MoveWindow(open,14,b-40,80,30,TRUE);
+  if(auto reveal=GetDlgItem(h,4))MoveWindow(reveal,100,b-40,120,30,TRUE);
+  InvalidateRect(h,nullptr,FALSE);return 0;
+ }
  case WM_ERASEBKGND:return 1;
  case WM_PAINT:{PAINTSTRUCT ps;auto dc=BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);utilityHeader(h,dc,r,tr(L"Preview"),3);if(auto p=imagePart(previewSnapshot)){RECT frame{14,63,r.right-14,r.bottom-42};rounded(dc,frame,panelColor(),12);InflateRect(&frame,-8,-8);drawImage(dc,frame,*p);}textAt(dc,{14,r.bottom-36,r.right-14,r.bottom-9},previewSnapshot.source+L"  "+clipTime(previewSnapshot),smallFont,muted());EndPaint(h,&ps);return 0;}
- case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;buttonFace(d,tr(L"Close"),0,false,true,baseColor(),accent(),selectedColor());return TRUE;}
- case WM_COMMAND:if(LOWORD(w)==1){DestroyWindow(h);return 0;}break;
+ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;wstring labelText;switch(d->CtlID){case 1:labelText=tr(L"Close");break;case 3:labelText=local(L"Mở",L"Open");break;case 4:labelText=local(L"Hiện trong thư mục",L"Reveal");break;default:return FALSE;}buttonFace(d,labelText,0,false,true,baseColor(),accent(),selectedColor());return TRUE;}
+ case WM_COMMAND:if(LOWORD(w)==1){DestroyWindow(h);return 0;}if(LOWORD(w)==3){previewFileAction(h,false);return 0;}if(LOWORD(w)==4){previewFileAction(h,true);return 0;}if(LOWORD(w)==6&&HIWORD(w)==LBN_DBLCLK){previewFileAction(h,false);return 0;}break;
  case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={360,280};return 0;
  case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:nativePreview=nullptr;previewSnapshot=Clip{};return 0;
  }return themedWindowColors(h,m,w,l);
