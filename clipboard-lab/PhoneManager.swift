@@ -728,7 +728,17 @@ final class OCPPhoneUpload {
     private let streamIO=DispatchQueue(label:"ocp.phone.upload.io",qos:.userInitiated)
     private var lastChunkOffset:Int64 = -1
     private var lastChunkLength:Int?
-    func acknowledges(_ data:Data,offset:Int64)->Bool{offset==lastChunkOffset && lastChunkLength==data.count && Int64(data.count)==received-offset}
+    func acknowledges(_ data:Data,offset:Int64)->Bool{
+        guard offset>=0,offset==lastChunkOffset,lastChunkLength==data.count,!data.isEmpty,Int64(data.count)==received-offset else{return false}
+        // Legacy retry only: compare already committed bytes directly, without
+        // hashing normal uploads or delaying the first successful write ACK.
+        do{
+            let reader=try FileHandle(forReadingFrom:file)
+            defer{try? reader.close()}
+            try reader.seek(toOffset:UInt64(offset))
+            return try reader.read(upToCount:data.count)==data
+        }catch{return false}
+    }
     init(name:String,size:Int64,segmentBytes:Int64=4*1024*1024,ownerDeviceID:String?=nil,requestID:String?=nil,root:URL=FileManager.default.temporaryDirectory)throws{
         let allowed:[Int64]=[256*1024,512*1024,1024*1024,2*1024*1024,4*1024*1024,8*1024*1024,16*1024*1024,32*1024*1024]
         guard size>=0,allowed.contains(segmentBytes) else{throw CocoaError(.fileWriteUnknown)}
