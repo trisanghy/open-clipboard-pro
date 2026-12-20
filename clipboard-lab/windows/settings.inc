@@ -45,7 +45,7 @@ enum { S_NAV=2000,S_DONE=2010,S_LANG,S_LIMIT,S_PLAIN,S_CLICK,S_START,S_TOP,S_TRA
  S_SOUND=2100,S_SOUND_THEME,S_VOL_MINUS,S_VOL_PLUS,S_CUE=2110,S_SAMPLE=2120,S_SYSTEM_SOUND=2130,
  S_SC_ACTION=2140,S_SC_KEY,S_SC_CTRL,S_SC_ALT,S_SC_SHIFT,S_SC_WIN,S_SC_ENABLE,S_SC_SAVE,S_SC_RECORD,S_SC_RESET,
  S_PRIV_PAUSE=2160,S_EXCLUDED,S_EXCLUDED_SAVE,S_CLEAR,S_BULK,
- S_LAN=2180,S_BACKUP_EXPORT,S_BACKUP_IMPORT,S_DATA_DIR,S_RELEASES,S_UPDATE_CHECK,S_AUTO_UPDATE,S_LICENSE,S_REPO,S_PHONE_INFO };
+ S_LAN=2180,S_BACKUP_EXPORT,S_BACKUP_IMPORT,S_DATA_DIR,S_RELEASES,S_UPDATE_CHECK,S_AUTO_UPDATE,S_LICENSE,S_REPO,S_PHONE_INFO,S_SYNC_ALL,S_SYNC_CHOOSE,S_SYNC_NOW,S_SYNC_DISABLE };
 static int settingsPage=0,settingsSC=0;
 static Shortcut draftSC{};
 static wstring settingsNotice;
@@ -68,6 +68,91 @@ static bool startAtLogin(){HKEY k;if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\
 static bool setLogin(bool enable){HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return false;LONG e;if(enable){wchar_t exe[32768]{};DWORD n=GetModuleFileNameW(nullptr,exe,32768);wstring value=L"\""+wstring(exe,n)+L"\" --background";e=n&&n<32768?RegSetValueExW(k,L"OpenClipboardPro",0,REG_SZ,(BYTE*)value.c_str(),(DWORD)((value.size()+1)*sizeof(wchar_t))):ERROR_INVALID_DATA;}else{e=RegDeleteValueW(k,L"OpenClipboardPro");if(e==ERROR_FILE_NOT_FOUND)e=ERROR_SUCCESS;}RegCloseKey(k);return e==ERROR_SUCCESS;}
 static wstring toggled(const wchar_t* s,bool enabled){return wstring(enabled?L"✓  ":L"○  ")+s;}
 static void settingTip(HWND c,const wchar_t* text){if(!settingsTips||!c)return;TOOLINFOW ti{};ti.cbSize=sizeof(ti);ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;ti.hwnd=GetParent(c);ti.uId=(UINT_PTR)c;ti.lpszText=(LPWSTR)text;SendMessageW(settingsTips,TTM_ADDTOOLW,0,(LPARAM)&ti);}
+
+static std::wstring folderSyncPath;
+static bool folderSyncAll=false,folderSyncBusy=false;
+static ULONGLONG folderSyncLast=0;
+static std::wstring folderSyncNotice;
+static std::wstring syncWide(const std::string& s){
+ int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),(int)s.size(),nullptr,0);if(n<=0)return {};
+ std::wstring out(n,L'\0');MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),(int)s.size(),out.data(),n);return out;
+}
+static std::string syncEscape(const std::string& s){
+ const char* hex="0123456789abcdef";std::string out="\"";
+ for(unsigned char c:s){if(c=='"'||c=='\\'){out+='\\';out+=(char)c;}else if(c<32){out+="\\u00";out+=hex[c>>4];out+=hex[c&15];}else out+=(char)c;}return out+"\"";
+}
+static bool syncValue(const std::string& object,const char* key,std::string& value){
+ std::string wanted="\"";wanted+=key;wanted+="\"";size_t k=object.find(wanted);if(k==std::string::npos)return false;size_t colon=object.find(':',k+wanted.size());if(colon==std::string::npos)return false;size_t q=object.find('"',colon+1);if(q==std::string::npos)return false;value.clear();
+ for(size_t i=q+1;i<object.size();i++){char c=object[i];if(c=='"'){return true;}if(c=='\\'){if(++i>=object.size())return false;c=object[i];if(c=='n')value+='\n';else if(c=='r')value+='\r';else if(c=='t')value+='\t';else if(c=='"'||c=='\\'||c=='/')value+=c;else if(c=='u'&&i+4<object.size()){unsigned n=0;for(int j=0;j<4;j++){char h=object[++i];int v=h>='0'&&h<='9'?h-'0':h>='a'&&h<='f'?h-'a'+10:h>='A'&&h<='F'?h-'A'+10:-1;if(v<0)return false;n=n*16+(unsigned)v;}if(n<0x80)value+=(char)n;else if(n<0x800){value+=(char)(0xc0|(n>>6));value+=(char)(0x80|(n&63));}else{value+=(char)(0xe0|(n>>12));value+=(char)(0x80|((n>>6)&63));value+=(char)(0x80|(n&63));}}else return false;}else value+=c;}
+ return false;
+}
+static bool syncBase64Decode(const std::string& s,Bytes& out){
+ static const int table[256]={
+ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+ 62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,-1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+ };
+ out.clear();int value=0,bits=-8;for(unsigned char c:s){if(c=='=')break;if(c>=256||table[c]<0)return false;value=(value<<6)|table[c];bits+=6;if(bits>=0){out.push_back((BYTE)((value>>bits)&255));bits-=8;}}return true;
+}
+static std::string syncMacDate(uint64_t stamp){
+ const long double epoch=126227808000000000.0L;long double seconds=((long double)stamp-epoch)/10000000.0L;return to_string((double)seconds);
+}
+static std::string syncID(const Clip& c){
+ Bytes b=encode({c});BYTE digest[32]{};if(b.empty()||!ocp_crypto_hash(b.data(),(int)b.size(),digest))return "00000000-0000-4000-8000-000000000000";
+ digest[6]=(BYTE)((digest[6]&15)|64);digest[8]=(BYTE)((digest[8]&63)|128);const char* hex="0123456789abcdef";std::string out;
+ for(int i=0;i<16;i++){if(i==4||i==6||i==8||i==10)out+='-';out+=hex[digest[i]>>4];out+=hex[digest[i]&15];}return out;
+}
+static bool syncText(const Clip& c,std::string& value){
+ for(const auto& p:c.parts)if(p.name==L"text"){value=utf8(asText(p.data));return !value.empty();}return false;
+}
+static std::string syncClipJSON(const Clip& c){
+ std::string text;if(!syncText(c,text))return {};
+ std::string source=utf8(c.source),title=utf8(c.title),date=syncMacDate(c.captured?c.captured:nowStamp());
+ std::string out="{\"id\":"+syncEscape(syncID(c))+",\"items\":[{\"formats\":{\"public.utf8-plain-text\":"+syncEscape(base64(Bytes(text.begin(),text.end())))+"}}],\"date\":"+date+",\"app\":"+syncEscape(source)+",\"bundle\":\"\",\"title\":"+syncEscape(title)+",\"favorite\":"+(c.fav?"true":"false")+",\"pinnedAt\":"+(c.pin?date:"null")+",\"updated\":"+date+"}";return out;
+}
+static bool syncParseClips(const std::string& json,std::vector<Clip>& out){
+ out.clear();size_t begin=json.find("\"clips\"");if(begin==std::string::npos)return false;size_t p=json.find('[',begin);if(p==std::string::npos)return false;
+ while(true){p=json.find('{',p+1);if(p==std::string::npos)break;int depth=0;bool quote=false,escape=false;size_t end=p;
+  for(;end<json.size();end++){char c=json[end];if(escape){escape=false;continue;}if(quote&&c=='\\'){escape=true;continue;}if(c=='"'){quote=!quote;continue;}if(quote)continue;if(c=='{')depth++;else if(c=='}'&&--depth==0)break;}
+  if(end>=json.size())return false;std::string object=json.substr(p,end-p+1);std::string encoded,source,title,date;
+  if(syncValue(object,"public.utf8-plain-text",encoded)&&syncBase64Decode(encoded,*new Bytes)){}
+  Bytes data;if(!syncValue(object,"public.utf8-plain-text",encoded)||!syncBase64Decode(encoded,data)||data.empty()) {p=end;continue;}
+  syncValue(object,"app",source);syncValue(object,"title",title);syncValue(object,"date",date);
+  Clip c;c.source=syncWide(source);c.title=syncWide(title);c.fav=object.find("\"favorite\":true")!=std::string::npos;c.pin=object.find("\"pinnedAt\":null")==std::string::npos&&object.find("\"pinnedAt\"")!=std::string::npos?1:0;
+  long double seconds=0;try{seconds=stold(date);}catch(...){seconds=0;}const long double epoch=126227808000000000.0L;long double stamp=epoch+seconds*10000000.0L;c.captured=stamp>0?(uint64_t)stamp:nowStamp();c.parts={textPart(syncWide(std::string(data.begin(),data.end())))};out.push_back(std::move(c));p=end;
+ }
+ return true;
+}
+static std::wstring folderSyncFile(){if(folderSyncPath.empty())return {};return folderSyncPath+L"\\"+(folderSyncAll?L"OpenClipboard-history-sync.json":L"OpenClipboard-favorites-sync.json");}
+static bool writeSyncFile(const std::wstring& file,const std::string& text){
+ std::wstring temp=file+L".tmp";HANDLE h=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE)return false;DWORD done=0;BOOL ok=WriteFile(h,text.data(),(DWORD)text.size(),&done,nullptr)&&done==text.size()&&FlushFileBuffers(h);CloseHandle(h);if(!ok){DeleteFileW(temp.c_str());return false;}ok=MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);if(!ok)DeleteFileW(temp.c_str());return ok;
+}
+static std::string folderSyncJSON(const std::vector<Clip>& values){
+ std::string out="{\"clips\":[";bool first=true;for(const auto& c:values)if(folderSyncAll||c.fav){auto item=syncClipJSON(c);if(item.empty())continue;if(!first)out+=',';out+=item;first=false;}return out+"],\"deleted\":{}}";
+}
+static bool readSyncJSON(std::string& out){
+ Bytes data;if(folderSyncFile().empty()||!syncRead(folderSyncFile(),16*1024*1024,data)||data.empty())return false;out.assign((const char*)data.data(),data.size());return true;
+}
+static void writeFolderSyncPrefs(){
+ HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return;DWORD all=folderSyncAll?1:0;RegSetValueExW(k,L"FolderSyncPath",0,REG_SZ,(const BYTE*)folderSyncPath.c_str(),(DWORD)((folderSyncPath.size()+1)*sizeof(wchar_t)));RegSetValueExW(k,L"FolderSyncAll",0,REG_DWORD,(const BYTE*)&all,4);RegCloseKey(k);
+}
+static void readFolderSyncPrefs(){
+ HKEY k;if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\OpenClipboardPro",0,KEY_READ,&k)!=ERROR_SUCCESS)return;wchar_t value[32768]{};DWORD n=sizeof(value),type=0;if(RegQueryValueExW(k,L"FolderSyncPath",nullptr,&type,(BYTE*)value,&n)==ERROR_SUCCESS&&type==REG_SZ)folderSyncPath=value;DWORD all=0;n=4;if(RegQueryValueExW(k,L"FolderSyncAll",nullptr,&type,(BYTE*)&all,&n)==ERROR_SUCCESS&&type==REG_DWORD)folderSyncAll=all!=0;RegCloseKey(k);
+}
+static void syncFolderNow(bool force=false){
+ if(folderSyncPath.empty()||folderSyncBusy||!historyReadable)return;folderSyncBusy=true;
+ std::string remote;std::vector<Clip> incoming;if(readSyncJSON(remote))syncParseClips(remote,incoming);
+ bool changed=false;for(auto& item:incoming){auto it=find_if(history.begin(),history.end(),[&](const Clip& old){return equal(old,item);});if(it==history.end()){if(folderSyncAll||item.fav){history.insert(history.begin(),std::move(item));changed=true;}}else if(item.fav&&!it->fav){it->fav=true;changed=true;}}
+ if(changed){pruneHistory();if(!save()){folderSyncNotice=local(L"Không lưu được đồng bộ thư mục",L"Could not save folder sync");folderSyncBusy=false;return;}refresh();}
+ auto json=folderSyncJSON(history);std::string current;if(!readSyncJSON(current)||force||current!=json){if(!writeSyncFile(folderSyncFile(),json))folderSyncNotice=local(L"Không ghi được tệp đồng bộ",L"Could not write sync file");else folderSyncNotice=local(L"Đã đồng bộ thư mục",L"Folder synced");}else folderSyncNotice=local(L"Đã đồng bộ",L"Already synced");folderSyncBusy=false;
+}
+static void folderSyncTick(bool force=false){
+ if(force){syncFolderNow(true);return;}ULONGLONG now=GetTickCount64();if(!folderSyncPath.empty()&&now-folderSyncLast>=15000){folderSyncLast=now;syncFolderNow(false);}
+}
+static void chooseFolderSync(HWND h){
+ BROWSEINFOW info{};info.hwndOwner=h;info.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;info.lpszTitle=local(L"Chọn thư mục đồng bộ tin cậy",L"Choose a trusted sync folder");PIDLIST_ABSOLUTE pidl=SHBrowseForFolderW(&info);if(!pidl)return;wchar_t selected[MAX_PATH]{};bool ok=SHGetPathFromIDListW(pidl,selected)!=FALSE;CoTaskMemFree(pidl);if(!ok)return;folderSyncPath=selected;writeFolderSyncPrefs();folderSyncNow(true);
+}
+
 static void buildSettings(HWND h){
  if(settingsTips){DestroyWindow(settingsTips);settingsTips=nullptr;}
  for(HWND c=GetWindow(h,GW_CHILD);c;){HWND next=GetWindow(c,GW_HWNDNEXT);DestroyWindow(c);c=next;}
@@ -120,12 +205,17 @@ static void buildSettings(HWND h){
  }else if(settingsPage==5){
   label(local(L"Đồng bộ thiết bị",L"Device sync"),108);
   row(S_LAN,livePaired?local(L"Đã ghép đôi · Quản lý Wi-Fi / LAN",L"Paired · Manage Wi-Fi / LAN"):local(L"Ghép đôi Wi-Fi / LAN",L"Pair Wi-Fi / LAN"),136);
-  label(local(L"Mã hóa LAN v3 · Ghép đôi và giới hạn tệp trong cửa sổ LAN.",L"LAN v3 encryption · Pairing and file limits in LAN settings."),180,52);
-  label(local(L"Sao lưu cục bộ",L"Local backup"),252,26);pair(S_BACKUP_EXPORT,tr(L"Export backup"),S_BACKUP_IMPORT,tr(L"Import backup"),281);
-  label(local(L"Bản sao lưu DPAPI chỉ khôi phục bằng cùng tài khoản Windows. Đồng bộ thư mục liên nền tảng đang chờ triển khai.",L"DPAPI backup is tied to the same Windows account. Cross-platform folder sync is pending."),323,70);
-  row(S_DATA_DIR,local(L"Mở thư mục dữ liệu",L"Open data folder"),400);
-  row(S_PHONE_INFO,local(L"Quản lý clipboard qua QR · Nội bộ / HTTPS",L"Phone clipboard manager · Local / HTTPS QR"),446);
-  label(local(L"Văn bản, ảnh PNG và tệp; Local HTTP hoặc Internet HTTPS. Văn bản định dạng chỉ xem.",L"Text, PNG images and files; Local HTTP or Internet HTTPS. Rich text is read-only."),487,44);
+  label(local(L"Mã hóa LAN v3 · Ghép đôi và giới hạn tệp trong cửa sổ LAN.",L"LAN v3 encryption · Pairing and file limits in LAN settings."),180,45);
+  label(local(L"Sao lưu và đồng bộ thư mục",L"Backup & optional folder sync"),238,26);pair(S_BACKUP_EXPORT,tr(L"Export backup"),S_BACKUP_IMPORT,tr(L"Import backup"),267);
+  label(local(L"DPAPI chỉ khôi phục bằng cùng tài khoản Windows. Tệp đồng bộ JSON không mã hóa; chỉ chọn thư mục bạn tin cậy.",L"DPAPI restores only under the same Windows account. Sync JSON is not encrypted; choose a trusted folder."),309,48);
+  row(S_DATA_DIR,local(L"Mở thư mục dữ liệu",L"Open data folder"),365);
+  label(local(L"Thư mục đồng bộ",L"Sync folder"),410,24);
+  label(folderSyncPath.empty()?local(L"Đã tắt đồng bộ",L"Sync disabled"):folderSyncPath,438,30);
+  row(S_SYNC_ALL,toggled(local(L"Đồng bộ toàn bộ lịch sử (có thể chứa dữ liệu nhạy cảm)",L"Sync entire history (may contain sensitive data)"),folderSyncAll),478);
+  pair(S_SYNC_CHOOSE,local(L"Chọn thư mục…",L"Choose folder…"),S_SYNC_NOW,local(L"Đồng bộ ngay",L"Sync now"),520);
+  row(S_SYNC_DISABLE,local(L"Tắt đồng bộ",L"Disable sync"),562);
+  row(S_PHONE_INFO,local(L"Quản lý clipboard qua QR · Nội bộ / HTTPS",L"Phone clipboard manager · Local / HTTPS QR"),604);
+  label(local(L"Văn bản, ảnh PNG và tệp; Local HTTP hoặc Internet HTTPS. Văn bản định dạng chỉ xem.",L"Text, PNG images and files; Local HTTP or Internet HTTPS. Rich text is read-only."),646,42);
  }else if(settingsPage==6){
   label(L"Open Clipboard Pro v" OCP_VERSION,100);label(L"Build " OCP_BUILD,134);row(S_RELEASES,local(L"Mở trang Stable đã xác minh",L"Open verified Stable releases"),180);row(S_UPDATE_CHECK,local(L"Kiểm tra bản mới ngay",L"Check for updates now"),222);row(S_AUTO_UPDATE,toggled(local(L"Tự động kiểm tra khi ứng dụng đang chạy nền",L"Automatically check while the app is in the background"),automaticUpdates),264);
   label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum trước khi thay thế.",L"Install only after confirmation. Downloads use install/windows.ps1 and verify the checksum before replacing the app."),310,84);
@@ -192,6 +282,10 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
   else if(id==S_CLEAR||id==S_BULK){SendMessageW(window,WM_COMMAND,id==S_CLEAR?CLEAR:BULK_DELETE,0);return 0;}
   else if(id==S_LAN){openLAN();return 0;}
   else if(id==S_PHONE_INFO){openPhoneManager();return 0;}
+  else if(id==S_SYNC_ALL){folderSyncAll=!folderSyncAll;writeFolderSyncPrefs();buildSettings(h);return 0;}
+  else if(id==S_SYNC_CHOOSE){chooseFolderSync(h);buildSettings(h);return 0;}
+  else if(id==S_SYNC_NOW){folderSyncNow(true);settingsNotice=folderSyncNotice;buildSettings(h);return 0;}
+  else if(id==S_SYNC_DISABLE){folderSyncPath.clear();writeFolderSyncPrefs();settingsNotice=local(L"Đã tắt đồng bộ",L"Folder sync disabled");buildSettings(h);return 0;}
   else if(id==S_BACKUP_EXPORT||id==S_BACKUP_IMPORT){backupDialog(id==S_BACKUP_EXPORT);return 0;}
   else if(id==S_DATA_DIR){auto dir=path.substr(0,path.find_last_of(L"\\"));ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
   else if(id==S_UPDATE_CHECK){settingsNotice=local(L"Đang kiểm tra bản Stable…",L"Checking for Stable updates…");requestUpdateCheck(false);buildSettings(h);return 0;}
