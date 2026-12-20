@@ -280,6 +280,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(Parser.parseBinaryFileSegment(padded,fileSize:8)?.offset==5)
  var badHash=good;badHash[12] ^= 1
  precondition(Parser.parseBinaryFileSegment(badHash,fileSize:8) != nil)
+ var badPayload=good;badPayload[44] ^= 1
  precondition(Parser.parseBinaryFileSegment(badPayload,fileSize:8) != nil)
  let large=Data(repeating:0x5a,count:4*1024*1024)
  precondition(Parser.parseBinaryFileSegment(frame(0,UInt32(large.count),large),fileSize:Int64(large.count))?.payload==large)
