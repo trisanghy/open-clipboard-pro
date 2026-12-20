@@ -580,6 +580,8 @@ final class OCPPhoneUpload {
     // different paired device from reclaiming or replacing a stale upload.
     let ownerDeviceID:String?
     var recoveryProof:String?
+    var selectionGeneration:Int64=0
+    var selectionIdentity=""
     let folder:URL
     let file:URL
     private let handle:FileHandle
@@ -1539,10 +1541,11 @@ private final class OCPPhoneSession:ObservableObject {
                     let restart=headers["x-ocp-restart"]=="1"
                     let exactRestart=restart && sameSelection && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
                     let proof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"])
-                    let recovered = !restart && newerSelection && headers["x-ocp-new-selection"]=="1" && proof != nil && proof==pending.recoveryProof
+                    let recovered = !restart && newerSelection && selection>pending.selectionGeneration && headers["x-ocp-new-selection"]=="1" && proof != nil && proof==pending.recoveryProof
                     guard (pending.belongsToDevice(requestDeviceID) && (exactRestart || (!restart && newerSelection && headers["x-ocp-new-selection"]=="1"))) || recovered else{problem(c,id,409,"upload_busy");return}
                     if recovered,let oldDevice=pending.ownerDeviceID,oldDevice != requestDeviceID {
-                        latestUploadSelection[oldDevice]=Int64.max
+                        latestUploadSelection[oldDevice]=max(latestUploadSelection[oldDevice] ?? 0,selection)
+                        latestUploadSelectionID[oldDevice]=selectionID
                     }
                     // Closing the writer and draining streamIO also handles active segments.
                     // Late completions are scoped to the old upload object.
@@ -1555,7 +1558,7 @@ private final class OCPPhoneSession:ObservableObject {
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    pending.recoveryProof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"]);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
+                    pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.recoveryProof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"]);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -2111,6 +2114,7 @@ async function uploadFiles(prepare){
      if(!worker)return {hash:await segmentSHA256(await data.arrayBuffer())};
      return new Promise((resolve,reject)=>{const abort=()=>finish(Error("SHA worker aborted"));const timer=setTimeout(()=>finish(Error("SHA worker timeout")),30000);const finish=(error,result)=>{clearTimeout(timer);parallelAbort.signal.removeEventListener("abort",abort);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};if(parallelAbort.signal.aborted){abort();return}parallelAbort.signal.addEventListener("abort",abort,{once:true});worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data)}catch(e){finish(e)}});
     };
+    let starvationMs=0,starvationStart=null;
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     // Fixed ring slots cover reading, hashing, ready and sending together.
     const capacity=Math.max(1,Math.min(Math.floor(budgetBytes/4194304),count+8)),ring=new Array(capacity);
@@ -2134,6 +2138,10 @@ async function uploadFiles(prepare){
       const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=target();liveTransfer.configuredLanes=target();liveTransfer.activeLanes=activeLanes;liveTransfer.workers=liveWorkers;
       launch(()=>send(item),()=>{activeLanes--;liveTransfer.activeLanes=activeLanes;reserved--});
      }
+     const now=performance.now();const starving=ready===0&&activeLanes<target()&&cursor<f.size;
+     if(starving&&starvationStart===null)starvationStart=now;
+     if(!starving&&starvationStart!==null){starvationMs+=now-starvationStart;starvationStart=null}
+     liveTransfer.networkStarvationMs=starvationMs+(starvationStart===null?0:now-starvationStart);liveTransfer.activeHTTPRequests=activeLanes;liveTransfer.hashWorkerWaitAccumulatedMs=metrics.waitMs;liveTransfer.hashWallMs=metrics.hashWallMs+(hashing?now-hashWallStart:0);liveTransfer.secureContext=globalThis.isSecureContext===true;liveTransfer.nativeWebCrypto=!!globalThis.crypto?.subtle;
      const budget=Math.min(capacity,target()+Math.max(2,liveWorkers));
      while(cursor<f.size&&reserved<budget&&preparing<Math.max(2,liveWorkers*2||2)){
       const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
