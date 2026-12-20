@@ -696,3 +696,16 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 }
+
+(async()=>{
+ const start=script.indexOf('try{upload=await (await request("/upload/start",options)).text()}');
+ const end=script.indexOf('if(!/^[0-9a-f-]{36}$/i.test(upload))',start);
+ assert(start>=0&&end>start);
+ const run=vm.runInNewContext('(async(request,options,preparedBinary)=>{let upload,binaryExperimental=true,parallel=false,fallbackReason="";const parallelFallback=true;'+script.slice(start,end)+';return {upload,parallel,binaryExperimental}})');
+ let calls=0,closed=0;
+ const options={headers:{"X-OCP-WebSocket":"expired","X-OCP-Segment-Bytes":"8388608","X-OCP-Verify-Whole":"1",Authorization:"Bearer test"}};
+ const result=await run(async(path,opts)=>{assert.equal(path,"/upload/start");if(++calls===1)throw Object.assign(Error("not ready"),{http:409,code:"ws_not_ready"});assert.equal(opts.headers["X-OCP-WebSocket"],undefined);assert.equal(opts.headers["X-OCP-Segment-Bytes"],undefined);assert.equal(opts.headers["X-OCP-Parallel"],"2");assert.equal(opts.headers.Authorization,"Bearer test");assert.equal(opts.headers["X-OCP-Verify-Whole"],"1");return {text:async()=>"new-session"}},options,{ws:{close(){closed++}}});
+ assert.equal(calls,2);assert.equal(closed,1);assert.equal(result.parallel,true);assert.equal(result.binaryExperimental,false);
+ assert(script.includes('// Restart with the original negotiated HTTP protocol and its fixed segment size.\n    delete options.headers["X-OCP-WebSocket"];'));
+ console.log("PASS: expired WebSocket ticket falls back to authenticated HTTP Parallel");
+})().catch(e=>{console.error(e);process.exitCode=1});
