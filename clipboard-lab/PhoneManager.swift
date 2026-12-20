@@ -1926,8 +1926,7 @@ async function zipPickedFolders(files){
 }
 async function segmentSHA256(data){
  if(globalThis.crypto?.subtle)return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),b=>b.toString(16).padStart(2,"0")).join("");
- const k=new Uint32Array(64),h=new Uint32Array(8);let n=0;
- for(let p=2;n<64;p++){let prime=true;for(let d=2;d*d<=p;d++)if(p%d===0){prime=false;break}if(!prime)continue;if(n<8)h[n]=(Math.sqrt(p)%1)*4294967296;k[n++]=(Math.cbrt(p)%1)*4294967296}
+ const constants=segmentSHA256.constants||(segmentSHA256.constants=(()=>{const k=new Uint32Array(64),h=new Uint32Array(8);let n=0;for(let p=2;n<64;p++){let prime=true;for(let d=2;d*d<=p;d++)if(p%d===0){prime=false;break}if(!prime)continue;if(n<8)h[n]=(Math.sqrt(p)%1)*4294967296;k[n++]=(Math.cbrt(p)%1)*4294967296}return {k,h}})());const k=constants.k,h=new Uint32Array(constants.h);
  const input=new Uint8Array(data),len=input.length,total=Math.ceil((len+9)/64)*64,w=new Uint32Array(64),rr=(x,n)=>(x>>>n)|(x<<(32-n));
  for(let pos=0;pos<total;pos+=64){
   if(pos+64<=len){for(let i=0;i<16;i++){const t=pos+i*4;w[i]=(input[t]<<24)|(input[t+1]<<16)|(input[t+2]<<8)|input[t+3]}}
@@ -2105,17 +2104,17 @@ async function uploadFiles(prepare){
     };
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     // Fixed ring slots cover reading, hashing, ready and sending together.
-    const capacity=Math.max(1,Math.min(Math.floor(budgetBytes/4194304),count+2)),ring=new Array(capacity);
+    const capacity=Math.max(1,Math.min(Math.floor(budgetBytes/4194304),count+8)),ring=new Array(capacity);
     let head=0,tail=0,ready=0,reserved=0,preparing=0,failure;
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e;parallelAbort.abort()}).finally(()=>{done();running.delete(task)});running.add(task)};
     const prepare=async(offset,end)=>{
-      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();if(hashing++===0)hashWallStart=hashStart;let healthy=true;try{const result=await hashFor(data,worker);hash=result.hash}catch(e){healthy=false;if(stopped||parallelAbort.signal.aborted)throw e;hash=await segmentSHA256(await data.arrayBuffer())}finally{metrics.hashMs+=performance.now()-hashStart;if(--hashing===0)metrics.hashWallMs+=performance.now()-hashWallStart;if(worker)releaseWorker(worker,healthy)}
+      checkUploadCancelled();const readStart=performance.now();const data=f.slice(offset,end);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();if(hashing++===0)hashWallStart=hashStart;let healthy=true;try{if(stopped||parallelAbort.signal.aborted)throw Error("Hash pipeline aborted");const result=await hashFor(data,worker);hash=result.hash}catch(e){healthy=false;if(stopped||parallelAbort.signal.aborted)throw e;hash=await segmentSHA256(await data.arrayBuffer())}finally{metrics.hashMs+=performance.now()-hashStart;if(--hashing===0)metrics.hashWallMs+=performance.now()-hashWallStart;if(worker)releaseWorker(worker,healthy)}
 
       checkUploadCancelled();return {offset,end,data,hash};
     };
     const send=async({offset,end,data,hash})=>{
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Parallel pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.size;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000,signal:parallelAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,hashAccumulatedMs:metrics.hashMs,hashWallMs:metrics.hashWallMs+(hashing?performance.now()-hashWallStart:0),ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(stopped||attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();if(stopped)throw Error("HTTP Parallel pipeline stopped");const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.size;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000,signal:parallelAbort.signal});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");lastAckAt=performance.now();metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,hashAccumulatedMs:metrics.hashMs,hashWallMs:metrics.hashWallMs+(hashing?performance.now()-hashWallStart:0),ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(stopped||parallelAbort.signal.aborted||e.code==="stale_request"||attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
     };
     metrics.workers=workers.length;
     const target=()=>controller.target;
@@ -2126,12 +2125,12 @@ async function uploadFiles(prepare){
       const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=target();liveTransfer.configuredLanes=target();liveTransfer.activeLanes=activeLanes;liveTransfer.workers=liveWorkers;
       launch(()=>send(item),()=>{activeLanes--;liveTransfer.activeLanes=activeLanes;reserved--});
      }
-     const budget=Math.min(capacity,target()+2);
-     while(cursor<f.size&&reserved<budget&&preparing<Math.max(2,liveWorkers||2)){
+     const budget=Math.min(capacity,target()+Math.max(2,liveWorkers));
+     while(cursor<f.size&&reserved<budget&&preparing<Math.max(2,liveWorkers*2||2)){
       const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
       launch(async()=>{const item=await prepare(offset,end);if(!stopped){ring[tail]=item;tail=(tail+1)%capacity;ready++}},()=>{preparing--});
      }
-     metrics.peakBufferedSegments=Math.max(metrics.peakBufferedSegments||0,reserved);
+     metrics.peakBufferedSegments=Math.max(metrics.peakBufferedSegments||0,reserved);liveTransfer.prefetchCapacity=budget;liveTransfer.hashQueueDepth=hashWaiters.length;liveTransfer.readyQueueDepth=ready;liveTransfer.hashingSegments=hashing;
     };
     const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if(now-lastAckAt>45000){failure=Error("HTTP Parallel stalled: ACK timeout");stopped=true;parallelAbort.abort();return}if(windowSegments>=(internet?2:4)&&now-windowStart>=(internet?2000:1000)){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="HTTP Parallel "+target()},250);
     try{
