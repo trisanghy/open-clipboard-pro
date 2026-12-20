@@ -40,23 +40,26 @@ jobs:
           id="$(jq -r .id before.json)"
           cat > stable-block.md <<'BLOCK'
           <!-- TRISANGHY_STABLE_INSTALL_BEGIN -->
-          ## Cài đặt Stable cố định / Fixed Stable install
-          
-          Lệnh dưới đây luôn lấy bản Stable mới nhất, kiểm tra SHA-256/chữ ký, tự đóng ứng dụng cũ, cài hoặc cập nhật rồi mở ứng dụng mới. Không lấy Lab, Preview hay artifact CI.
-          
-          ### macOS
-          
+          ## Cài đặt Stable / Stable installation
+
+          Mở Terminal trên Mac hoặc PowerShell/CMD trên Windows rồi dán lệnh tương ứng. Lệnh tự tải bản Stable mới nhất, kiểm tra SHA-256, đóng bản cũ và mở bản mới. Dữ liệu được giữ nguyên.
+
+          ### macOS · Terminal
+
           ```bash
-          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh" -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
+          curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/macos.sh | /bin/bash -s -- --stable
           ```
-          
-          ### Windows x64
-          
+
+          ### Windows · PowerShell / CMD
+
           ```powershell
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
           ```
-          
-          Dữ liệu và cấu hình người dùng được giữ nguyên. Nếu ứng dụng không thể thoát bình thường, trình cài sẽ dừng hoặc xử lý tiến trình theo chính sách an toàn của từng ứng dụng.
+
+          Trình cài tự thiết lập quyền tường lửa khi cần. macOS có thể hỏi mật khẩu quản trị, Windows có thể hiện UAC. Quyền Trợ năng và Giám sát đầu vào trên macOS cần bạn chấp thuận trong Cài đặt hệ thống.
+
+          Open Terminal or PowerShell/CMD and paste the matching command. The installer verifies the latest Stable download, updates the app and preserves user data. Firewall approval may require administrator consent. macOS privacy permissions require approval in System Settings.
+
           <!-- TRISANGHY_STABLE_INSTALL_END -->
           BLOCK
           python3 - <<'PY'
