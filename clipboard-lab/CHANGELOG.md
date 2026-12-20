@@ -1,3 +1,8 @@
+# macOS LAB 0.2.94 — extreme transfer engine
+- Add bounded Binary WebSocket continuous pipeline, cumulative ACK, whole-file SHA-256 verification and resumable reconnect.
+- Add adaptive chunk/window tiers, sticky safe transport fallback, receiver diagnostics and 1–16 lane benchmark coverage.
+- Publish verified ARM64 and Universal DMGs through the LAB OTA manifests.
+
 # macOS LAB 0.2.91 — bounded continuous transfer engine
 - Add a bounded Swift receiver pipeline with independent network parsing, SHA-256 verification and positional disk writing.
 - Add cumulative ACK-safe finalization, whole-file SHA-256 verification and receiver diagnostics.
