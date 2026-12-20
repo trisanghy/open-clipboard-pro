@@ -638,7 +638,7 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
 
 {
  const os=require('os'),path=require('path'),cp=require('child_process');
- const a=source.indexOf('static func validWebSocketProtocols('),b=source.indexOf('private func binarySocket(',a);
+ const a=source.indexOf('static func webSocketHeaderTokens('),b=source.indexOf('private func binarySocket(',a);
  assert(a>=0&&b>a);
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ocp-ws-protocol-'));
  try{
