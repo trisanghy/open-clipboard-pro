@@ -609,6 +609,7 @@ final class OCPPhoneUpload {
     private var finalTime:TimeInterval?
     private var backpressureCount=0
     var parallel=false
+    var streaming=false
     var saveDestination="clipboard"
     // Kept as a compatibility mirror for existing diagnostics and older callers.
     var saveToDownloads=false
@@ -624,14 +625,18 @@ final class OCPPhoneUpload {
     func activePayloadConnectionCount(_ live:Set<UUID>)->Int {payloadConnections.intersection(live).count}
     private var speedSamples:[(TimeInterval,Int64)]=[]
     private var firstPayloadTime:TimeInterval?
+    private var lastSampleTime:TimeInterval=0
     private var peakReceiveRate:Double=0
     func recordPayload(_ count:Int,connection:UUID?=nil){
         let now=ProcessInfo.processInfo.systemUptime
-        if firstPayloadTime==nil{firstPayloadTime=now;speedSamples.append((now,0))}
-        payloadReceived+=Int64(count);lastActivity=Date()
+        if firstPayloadTime==nil{firstPayloadTime=now;lastSampleTime=now;speedSamples.append((now,0))}
+        payloadReceived+=Int64(count)
         if let connection=connection{payloadConnections.insert(connection)}
-        speedSamples.append((now,payloadReceived))
-        _=receiveRate(now)
+        if now-lastSampleTime>=0.05{
+            lastSampleTime=now;lastActivity=Date()
+            speedSamples.append((now,payloadReceived))
+            _=receiveRate(now)
+        }
     }
     private func receiveRate(_ now:TimeInterval)->Double{
         while speedSamples.count>1 && speedSamples[1].0<=now-2{speedSamples.removeFirst()}
@@ -647,7 +652,7 @@ final class OCPPhoneUpload {
         let diskBytes=parallelDiskWriteBytes
         let diskSeconds=max(0.000001,diskNanos/1_000_000_000)
         return [
-            "transport":parallel ? "http-parallel":"legacy-compatibility",
+            "transport":streaming ? "http-streaming" : (parallel ? "http-parallel":"legacy-compatibility"),
             "active":!closed,
             // Keep all four counters in one receiver snapshot. `submitted` is
             // bytes accepted from the network, `received` is verified payload,
@@ -679,6 +684,65 @@ final class OCPPhoneUpload {
         ]
     }
     let segmentBytes:Int64
+    enum StreamSegmentStart {
+        case stream(OCPHTTPPositionalWriter)
+        case duplicate
+        case reject(Int)
+    }
+    func beginStreamSegment(offset:Int64,length:Int)->StreamSegmentStart{
+        guard !closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(length)==min(segmentBytes,size-offset) else{return .reject(400)}
+        if let previous=segments[offset]{return previous==length ? .duplicate : .reject(409)}
+        if inFlight.contains(offset){return .reject(409)}
+        guard activeSegments<Self.maxLanes else{backpressureCount+=1;return .reject(429)}
+        if parallelWriter==nil{
+            do{parallelWriter=try OCPHTTPPositionalWriter(file:file,size:size)}
+            catch{return .reject(507)}
+        }
+        guard let writer=parallelWriter else{return .reject(507)}
+        activeSegments+=1;inFlight.insert(offset);lastActivity=Date()
+        return .stream(writer)
+    }
+    func writeStreamSlice(_ writer:OCPHTTPPositionalWriter,data:Data,offset:Int64,onError:@escaping ()->Void){
+        guard !data.isEmpty else{return}
+        bufferedBytes+=Int64(data.count);peakBufferedBytes=max(peakBufferedBytes,bufferedBytes)
+        streamIO.async { [self] in
+            let started=ProcessInfo.processInfo.systemUptime
+            let ok:Bool
+            do{try writer.writeVerified(data,offset:offset);ok=true}catch{ok=false}
+            let elapsed=ProcessInfo.processInfo.systemUptime-started
+            DispatchQueue.main.async { [self] in
+                bufferedBytes=max(0,bufferedBytes-Int64(data.count))
+                if ok && !closed {
+                    parallelDiskWriteNanos+=elapsed*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count)
+                }else{onError()}
+            }
+        }
+    }
+    func finishStreamSegment(offset:Int64,length:Int,failed:Bool,completion:@escaping (Int)->Void){
+        streamIO.async { [self] in
+            DispatchQueue.main.async { [self] in
+                guard inFlight.remove(offset) != nil else{completion(409);return}
+                activeSegments=max(0,activeSegments-1)
+                if !failed && !closed {
+                    segments[offset]=length;received+=Int64(length);lastActivity=Date()
+                    completion(200)
+                }else{completion(closed ? 409:507)}
+            }
+        }
+    }
+    func abortStreamSegment(offset:Int64){
+        guard inFlight.remove(offset) != nil else{return}
+        activeSegments=max(0,activeSegments-1)
+    }
+    func verifyDuplicateSegment(_ data:Data,offset:Int64,completion:@escaping (Int)->Void){
+        guard !closed,let previous=segments[offset],previous==data.count else{completion(409);return}
+        streamIO.async { [self] in
+            let identical=committedBytesMatch(data,offset:offset)
+            DispatchQueue.main.async { [self] in
+                completion(!closed && identical ? 200:409)
+            }
+        }
+    }
     private func committedBytesMatch(_ data:Data,offset:Int64)->Bool{
         do{
             let reader=try FileHandle(forReadingFrom:file)
@@ -1377,7 +1441,18 @@ private final class OCPPhoneSession:ObservableObject {
                 let lengthText=headers["content-length"] ?? "0"
                 guard !lengthText.isEmpty,lengthText.utf8.allSatisfy({(48...57).contains($0)}) else{self.problem(c,id,400,"invalid_framing");return}
                 let length=Int(lengthText) ?? -1
-                guard length>=0,length<=self.maxBody else{self.problem(c,id,length>self.maxBody ? 413:400,"invalid_framing");return}
+                let method=String(request[0]),path=String(request[1])
+                let pathParts=path.split(separator:"/")
+                let streamingTarget:(OCPPhoneUpload,Int64)?
+                if method=="POST",transfer==nil,pathParts.count==3,pathParts[0]=="upload",
+                   let segOffset=Int64(pathParts[2]),segOffset>=0,
+                   headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty,
+                   let pending=self.upload,pending.streaming,UUID(uuidString:String(pathParts[1]))==pending.id,
+                   (pending.ownerDeviceID==nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"]))) {
+                    streamingTarget=(pending,segOffset)
+                }else{streamingTarget=nil}
+                let bodyLimit=streamingTarget != nil ? 32*1024*1024 : self.maxBody
+                guard length>=0,length<=bodyLimit else{self.problem(c,id,length>bodyLimit ? 413:400,"invalid_framing");return}
                 if let expect=headers["expect"]{
                     guard expect.lowercased()=="100-continue",headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty else{self.problem(c,id,417,"invalid_framing");return}
                     if self.continuedRequests.insert(id).inserted{
@@ -1389,7 +1464,7 @@ private final class OCPPhoneSession:ObservableObject {
                     case .complete(let body,let consumed):
                         let end=boundary.upperBound+consumed
                         if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
-                        self.route(c,id,String(request[0]),String(request[1]),headers,body);return
+                        self.route(c,id,method,path,headers,body);return
                     case .invalid:self.problem(c,id,400,"invalid_framing");return
                     case .tooLarge:self.problem(c,id,413,"invalid_framing");return
                     case .incomplete:break
@@ -1398,13 +1473,66 @@ private final class OCPPhoneSession:ObservableObject {
                     let end=boundary.upperBound+length
                     let body=Data(all[boundary.upperBound..<end])
                     if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
-                    self.route(c,id,String(request[0]),String(request[1]),headers,body);return
+                    self.route(c,id,method,path,headers,body);return
                 }else{
                     guard !ended else{self.close(id);return}
-                    self.receiveFixedHTTPBody(c,id,String(request[0]),String(request[1]),headers,Data(all[boundary.upperBound...]),length);return
+                    if let (pending,segOffset)=streamingTarget{
+                        self.receiveStreamingUploadBody(c,id,pending,segOffset,length,headers,Data(all[boundary.upperBound...]));return
+                    }
+                    self.receiveFixedHTTPBody(c,id,method,path,headers,Data(all[boundary.upperBound...]),length);return
                 }
             } else if all.count>16384 {self.reply(c,id,400,"text/plain",Data());return}
             if ended {self.close(id)} else {self.receiveHTTP(c,id,all)}
+    }
+    // Direct streaming path for 16–32 MiB segments: writes every received TCP
+    // chunk straight to positional pwrite off-main with zero full-segment RAM copy.
+    private func receiveStreamingUploadBody(_ c:NWConnection,_ id:UUID,_ pending:OCPPhoneUpload,_ offset:Int64,_ length:Int,_ headers:[String:String],_ first:Data){
+        switch pending.beginStreamSegment(offset:offset,length:length){
+        case .reject(let status):
+            self.problem(c,id,status,status==429 ? "receiver_busy":"segment_failed");return
+        case .duplicate:
+            self.receiveFixedHTTPBody(c,id,"POST","/upload/\(pending.id.uuidString)/\(offset)",headers,first,length);return
+        case .stream(let writer):
+            var written=0
+            var writeFailed=false
+            if !first.isEmpty{
+                pending.recordPayload(first.count,connection:id)
+                pending.writeStreamSlice(writer,data:first,offset:offset){writeFailed=true}
+                written=first.count
+            }
+            func finish(){
+                pending.finishStreamSegment(offset:offset,length:length,failed:writeFailed){[weak self] status in
+                    guard let self,self.upload === pending,self.connections[id] != nil else{return}
+                    if status==200 {self.reply(c,id,200,"text/plain",Data(String(offset+Int64(length)).utf8),keepAlive:headers["connection"]?.lowercased() != "close")}
+                    else{self.problem(c,id,status,"segment_failed")}
+                }
+            }
+            func pump(){
+                guard self.connections[id] != nil,self.active,self.isUnexpired,self.upload === pending else{
+                    pending.abortStreamSegment(offset:offset);self.close(id);return
+                }
+                let left=length-written
+                if left==0 {finish();return}
+                c.receive(minimumIncompleteLength:min(left,65536),maximumLength:min(left,1024*1024)){[weak self] chunk,_,done,error in
+                    guard let self,self.connections[id] != nil,self.upload === pending else{
+                        pending.abortStreamSegment(offset:offset);return
+                    }
+                    if let chunk,!chunk.isEmpty{
+                        let sliceOffset=offset+Int64(written)
+                        written+=chunk.count
+                        self.lastActivity[id]=Date()
+                        pending.recordPayload(chunk.count,connection:id)
+                        if !writeFailed{pending.writeStreamSlice(writer,data:chunk,offset:sliceOffset){writeFailed=true}}
+                    }
+                    if written==length {finish();return}
+                    guard !done,error==nil,written<length else{
+                        pending.abortStreamSegment(offset:offset);self.close(id);return
+                    }
+                    pump()
+                }
+            }
+            pump()
+        }
     }
     // Header parsing is complete. Accumulate exactly the advertised body; TCP
     // bytes for a subsequent keep-alive request stay in Network.framework.
@@ -1424,7 +1552,7 @@ private final class OCPPhoneSession:ObservableObject {
             guard self.connections[id] != nil,self.active,self.isUnexpired else{self.close(id);return}
             let left=length-body.count
             if left==0 {self.route(c,id,method,path,headers,body,payloadRecorded:measuring != nil);return}
-            c.receive(minimumIncompleteLength:1,maximumLength:min(left,1024*1024)){[weak self] chunk,_,done,error in
+            c.receive(minimumIncompleteLength:min(left,65536),maximumLength:min(left,1024*1024)){[weak self] chunk,_,done,error in
                 guard let self,self.connections[id] != nil else{return}
                 if let chunk{body.append(chunk);self.lastActivity[id]=Date();if let measuring,self.upload === measuring{measuring.recordPayload(chunk.count,connection:id)}}
                 if body.count==length{self.route(c,id,method,path,headers,body,payloadRecorded:measuring != nil);return}
@@ -1537,7 +1665,7 @@ private final class OCPPhoneSession:ObservableObject {
                 reply(c,id,200,"text/plain",Data(destination.utf8));return
             }
             if parts.count==2 && parts[1]=="capabilities" {
-                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"streamingSegments":true,"streamChunkBytes":33554432,"iosStreamChunkBytes":16777216,"maxConnections":min(8,OCPPhoneUpload.maxLanes),"chunkBytes":4194304,"receiverBufferBytes":OCPPhoneUpload.receiverBufferLimit,"segmentIntegrity":false]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
             }
             if parts.count==2 && parts[1]=="start" {
@@ -1549,6 +1677,15 @@ private final class OCPPhoneSession:ObservableObject {
                 let requestKey=requestDeviceID+":"+requestID
                 guard let selection=Int64(headers["x-ocp-selection-generation"] ?? ""),selection>0 else{problem(c,id,400,"invalid_selection");return}
                 guard let selectionID=Self.validDeviceIdentifier(headers["x-ocp-selection-id"]) else{problem(c,id,400,"invalid_selection");return}
+                let parallelHeader=headers["x-ocp-parallel"]
+                let requestedStreaming=parallelHeader=="3"
+                let requestedParallel=parallelHeader=="2" || requestedStreaming
+                let requestedSegmentBytes:Int64
+                if requestedStreaming {
+                    let parsed=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 33554432
+                    guard parsed==16777216 || parsed==33554432 else{problem(c,id,400,"invalid_file");return}
+                    requestedSegmentBytes=parsed
+                }else{requestedSegmentBytes=4*1024*1024}
                 let latest=latestUploadSelection[requestDeviceID] ?? 0
                 let latestID=latestUploadSelectionID[requestDeviceID] ?? ""
                 let sameSelection=selection==latest && selectionID==latestID
@@ -1556,7 +1693,7 @@ private final class OCPPhoneSession:ObservableObject {
                 guard sameSelection || newerSelection else{problem(c,id,409,"stale_request");return}
                 if let pending=upload {
                     if pending.belongsToDevice(requestDeviceID),pending.requestID==requestID,sameSelection {
-                        guard pending.name==OCPPhoneTransfer.safeName(name),pending.size==size,pending.parallel==(headers["x-ocp-parallel"]=="2") else{problem(c,id,409,"session_conflict");return}
+                        guard pending.name==OCPPhoneTransfer.safeName(name),pending.size==size,pending.parallel==requestedParallel,pending.streaming==requestedStreaming,pending.segmentBytes==requestedSegmentBytes else{problem(c,id,409,"session_conflict");return}
                         reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8));return
                     }
                     guard !seenUploadRequests.contains(requestKey) else{problem(c,id,409,"stale_request");return}
@@ -1580,8 +1717,8 @@ private final class OCPPhoneSession:ObservableObject {
                     let requestedDestination=Self.validUploadDestination(headers["x-ocp-destination"]) ?? destinationPreference(requestDeviceID) ?? "clipboard"
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
-                    let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
+                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegmentBytes,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
+                    pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.parallel=requestedParallel;pending.streaming=requestedStreaming;pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
