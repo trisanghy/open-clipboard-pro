@@ -859,6 +859,8 @@ private final class OCPPhoneSession:ObservableObject {
     private weak var store:Store?
     private let maxBody=OCPPhoneTransfer.chunkSize
     private var upload:OCPPhoneUpload?
+    // Request IDs are single-use within the authenticated sharing session.
+    private var seenUploadRequests=Set<String>()
     // Retain recent successful upload IDs so a lost finish response cannot import a file twice.
     private var completedUploads:[UUID]=[]
     private var completedUploadReports:[UUID:(owner:String?,report:[String:Any])]=[:]
@@ -1287,7 +1289,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         upload?.abandonForReplacement()
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;seenUploadRequests.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1513,20 +1515,28 @@ private final class OCPPhoneSession:ObservableObject {
                       let size=Int64(headers["x-ocp-size"] ?? ""),size>=0,body.isEmpty else{problem(c,id,400,"invalid_file");return}
                 let requestDeviceID=Self.validDeviceIdentifier(headers["x-ocp-device-id"])
                 guard let requestDeviceID,let requestID=Self.validDeviceIdentifier(headers["x-ocp-request-id"]) else{problem(c,id,400,"invalid_device");return}
+                let requestKey=requestDeviceID+":"+requestID
                 if let pending=upload {
                     if pending.belongsToDevice(requestDeviceID),pending.requestID==requestID {
                         guard pending.name==OCPPhoneTransfer.safeName(name),pending.size==size,pending.parallel==(headers["x-ocp-parallel"]=="2") else{problem(c,id,409,"session_conflict");return}
                         reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8));return
                     }
-                    guard pending.belongsToDevice(requestDeviceID), (headers["x-ocp-new-selection"]=="1" || (headers["x-ocp-restart"]=="1" && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id)) else{problem(c,id,409,"upload_busy");return}
+                    guard !seenUploadRequests.contains(requestKey) else{problem(c,id,409,"stale_request");return}
+                    let restart=headers["x-ocp-restart"]=="1"
+                    let exactRestart=restart && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
+                    guard pending.belongsToDevice(requestDeviceID), (exactRestart || (!restart && headers["x-ocp-new-selection"]=="1")) else{problem(c,id,409,"upload_busy");return}
+                    // Closing the writer and draining streamIO also handles active segments.
+                    // Late completions are scoped to the old upload object.
                     pending.abandonForReplacement();upload=nil
+                } else {
+                    guard !seenUploadRequests.contains(requestKey),headers["x-ocp-restart"] != "1" else{problem(c,id,409,"stale_request");return}
                 }
                 do{
                     let requestedDestination=Self.validUploadDestination(headers["x-ocp-destination"]) ?? destinationPreference(requestDeviceID) ?? "clipboard"
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
-                    pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";upload=pending
+                    pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -2022,12 +2032,12 @@ async function uploadFiles(prepare){
    for(let attempt=0;attempt<3;attempt++){
     checkUploadCancelled();
     try{return await (await request("/upload/start",options)).text()}
-    catch(e){if(attempt===2)throw e;const previous=previousUploadID();if(e.code==="upload_busy"&&!options.headers["X-OCP-Restart"]&&/^[0-9a-f-]{36}$/i.test(previous)){options.headers["X-OCP-Restart"]="1";options.headers["X-OCP-Restart-Session"]=previous}else if(!recoverableTransportError(e))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}
+    catch(e){if(attempt===2)throw e;if(e.code==="upload_busy"||e.code==="stale_request"||!recoverableTransportError(e))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}
    }
   };
   upload=await startTransport();
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");rememberUploadID(upload);
-  delete options.headers["X-OCP-Restart"];delete options.headers["X-OCP-Restart-Session"];
+  delete options.headers["X-OCP-New-Selection"];delete options.headers["X-OCP-Restart"];delete options.headers["X-OCP-Restart-Session"];
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
@@ -2114,7 +2124,7 @@ async function uploadFiles(prepare){
    }catch(error){checkUploadCancelled();if(!recoverableTransportError(error))throw error;
     // All worker/network tasks were drained. Restart only the exact owned upload
     // with a fresh request ID; no new QR or file selection.
-    options.headers["X-OCP-Restart"]="1";options.headers["X-OCP-Restart-Session"]=upload;
+    delete options.headers["X-OCP-New-Selection"];options.headers["X-OCP-Restart"]="1";options.headers["X-OCP-Restart-Session"]=upload;
     options.headers["X-OCP-Request-ID"]=newUploadRequestID();delete options.headers["X-OCP-Parallel"];
     parallel=false;upload=await startTransport();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");rememberUploadID(upload);
     delete options.headers["X-OCP-Restart"];delete options.headers["X-OCP-Restart-Session"];
