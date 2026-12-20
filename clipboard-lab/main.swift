@@ -4892,7 +4892,7 @@ func runStorageSelfTest() throws {
     let phoneCustom=Clip(items:[Payload(formats:["com.example.custom":Data([0,1,255])])],app:"Test",bundle:"")
     try verify(ocpPhoneSelectionSelfTest(),"phone selection of 5000 items, filtered scope and retained selections")
     let wire=Data("3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n".utf8)
-    if case .complete(let decoded)=OCPHTTPBody.chunked(wire,limit:5){try verify(decoded==Data("abcde".utf8),"phone HTTP chunked data")}else{throw CocoaError(.fileReadCorruptFile)}
+    if case .complete(let decoded,let consumed)=OCPHTTPBody.chunked(wire,limit:5){try verify(decoded==Data("abcde".utf8) && consumed==wire.count,"phone HTTP chunked data")}else{throw CocoaError(.fileReadCorruptFile)}
     if case .incomplete=OCPHTTPBody.chunked(Data(wire.dropLast()),limit:5){}else{throw CocoaError(.fileReadCorruptFile)}
     if case .tooLarge=OCPHTTPBody.chunked(wire,limit:4){}else{throw CocoaError(.fileReadCorruptFile)}
     if case .invalid=OCPHTTPBody.chunked(Data("2\r\nabXX0\r\n\r\n".utf8),limit:5){}else{throw CocoaError(.fileReadCorruptFile)}
