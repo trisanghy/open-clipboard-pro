@@ -866,6 +866,20 @@ private final class OCPPhoneSession:ObservableObject {
     private weak var store:Store?
     private let maxBody=OCPPhoneTransfer.chunkSize
     private var upload:OCPPhoneUpload?
+    private var retiredSelectionFloor:Int64=0
+    private var recoverySelectionFloor:[String:Int64]=[:]
+    func confirmCancelCurrentUpload(){
+        guard let pending=upload else{return}
+        let alert=NSAlert()
+        alert.messageText="Cancel current file upload?"
+        alert.informativeText="Cancel the current transfer and discard its incomplete file. The sender must select the file again. Only approve if you recognize the transfer."
+        alert.addButton(withTitle:"Keep transfer")
+        alert.addButton(withTitle:"Cancel upload")
+        alert.alertStyle = .warning
+        guard alert.runModal() == .alertSecondButtonReturn,upload === pending else{return}
+        retiredSelectionFloor=max(retiredSelectionFloor,pending.selectionGeneration)
+        pending.abandonForReplacement();upload=nil
+    }
     // Request IDs are single-use within the authenticated sharing session.
     private var seenUploadRequests=Set<String>()
     private var latestUploadSelection:[String:Int64]=[:]
@@ -1298,7 +1312,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         upload?.abandonForReplacement()
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;seenUploadRequests.removeAll();latestUploadSelection.removeAll();latestUploadSelectionID.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;retiredSelectionFloor=0;recoverySelectionFloor.removeAll();seenUploadRequests.removeAll();latestUploadSelection.removeAll();latestUploadSelectionID.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1527,6 +1541,9 @@ private final class OCPPhoneSession:ObservableObject {
                 let requestKey=requestDeviceID+":"+requestID
                 guard let selection=Int64(headers["x-ocp-selection-generation"] ?? ""),selection>0 else{problem(c,id,400,"invalid_selection");return}
                 guard let selectionID=Self.validDeviceIdentifier(headers["x-ocp-selection-id"]) else{problem(c,id,400,"invalid_selection");return}
+                let proof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"])
+                guard selection>retiredSelectionFloor else{problem(c,id,409,"stale_request");return}
+                if let proof,selection < (recoverySelectionFloor[proof] ?? 0){problem(c,id,409,"stale_request");return}
                 let latest=latestUploadSelection[requestDeviceID] ?? 0
                 let latestID=latestUploadSelectionID[requestDeviceID] ?? ""
                 let sameSelection=selection==latest && selectionID==latestID
@@ -1540,12 +1557,12 @@ private final class OCPPhoneSession:ObservableObject {
                     guard !seenUploadRequests.contains(requestKey) else{problem(c,id,409,"stale_request");return}
                     let restart=headers["x-ocp-restart"]=="1"
                     let exactRestart=restart && sameSelection && UUID(uuidString:headers["x-ocp-restart-session"] ?? "")==pending.id
-                    let proof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"])
                     let recovered = !restart && newerSelection && selection>pending.selectionGeneration && headers["x-ocp-new-selection"]=="1" && proof != nil && proof==pending.recoveryProof
                     guard (pending.belongsToDevice(requestDeviceID) && (exactRestart || (!restart && newerSelection && headers["x-ocp-new-selection"]=="1"))) || recovered else{problem(c,id,409,"upload_busy");return}
                     if recovered,let oldDevice=pending.ownerDeviceID,oldDevice != requestDeviceID {
                         latestUploadSelection[oldDevice]=max(latestUploadSelection[oldDevice] ?? 0,selection)
                         latestUploadSelectionID[oldDevice]=selectionID
+                        retiredSelectionFloor=max(retiredSelectionFloor,pending.selectionGeneration)
                     }
                     // Closing the writer and draining streamIO also handles active segments.
                     // Late completions are scoped to the old upload object.
@@ -1558,6 +1575,7 @@ private final class OCPPhoneSession:ObservableObject {
                     if headers["x-ocp-destination"] != nil { _=setDestinationPreference(requestDeviceID,requestedDestination) }
                     let root=try uploadDirectory(requestedDestination,store:store)
                     let pending=try OCPPhoneUpload(name:name,size:size,ownerDeviceID:requestDeviceID,requestID:requestID,root:root)
+                    if let proof {recoverySelectionFloor[proof]=max(recoverySelectionFloor[proof] ?? 0,selection)}
                     pending.selectionGeneration=selection;pending.selectionIdentity=selectionID;pending.recoveryProof=Self.validDeviceIdentifier(headers["x-ocp-recovery-proof"]);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveDestination=requestedDestination;pending.saveToDownloads=requestedDestination != "clipboard";seenUploadRequests.insert(requestKey);latestUploadSelection[requestDeviceID]=selection;latestUploadSelectionID[requestDeviceID]=selectionID;upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
@@ -2577,6 +2595,8 @@ struct OCPPhoneManagerView: View {
             HStack(spacing:8){
                 Button{session.chooseMode(session.effectiveMode == .local ? .internet : .local)}label:{Label(session.effectiveMode == .local ? store.local("Chuyển sang Internet","Switch to Internet") : store.local("Chuyển sang nội bộ","Switch to local"),systemImage:"arrow.left.arrow.right").frame(maxWidth:.infinity)}
                     .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface,primary:true))
+                Button{session.confirmCancelCurrentUpload()}label:{Label(store.local("Hủy lượt tải tệp hiện tại","Cancel current upload"),systemImage:"xmark.circle").frame(maxWidth:.infinity)}
+                    .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
                 Button{session.stop()}label:{Label(store.local("Dừng chia sẻ","Stop sharing"),systemImage:"stop").frame(maxWidth:.infinity)}
                     .buttonStyle(OCPPhoneButton(accent:accent,surface:palette.surface))
             }
