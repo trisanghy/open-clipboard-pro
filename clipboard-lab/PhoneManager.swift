@@ -555,9 +555,9 @@ final class OCPPhoneUpload {
             self.handle=try FileHandle(forWritingTo:file)
         }catch{try? fm.removeItem(at:folder);throw error}
     }
-    func append(_ data:Data,offset:Int64)throws {
+    func append(_ data:Data,offset:Int64,streaming:Bool=false)throws {
         guard !closed,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
-        try handle.write(contentsOf:data);lastChunkOffset=offset;lastChunkHash=SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
+        try handle.write(contentsOf:data);lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
     }
     func finish()throws {
         guard !closed,received==size else{throw CocoaError(.fileWriteUnknown)}
@@ -1044,12 +1044,12 @@ private final class OCPPhoneSession:ObservableObject {
     private func streamUpload(_ c:NWConnection,_ id:UUID,_ uploadID:UUID,_ headers:[String:String],_ first:Data,_ remaining:Int){
         guard active,isUnexpired,connections[id] != nil,headers["authorization"]=="Bearer "+token,
               let pending=upload,pending.id==uploadID,first.count<=remaining else{problem(c,id,400,"invalid_upload_stream");return}
-        do { if !first.isEmpty {try pending.append(first,offset:pending.received)} }
+        do { if !first.isEmpty {try pending.append(first,offset:pending.received,streaming:true)} }
         catch { problem(c,id,507,"upload_storage");return }
         lastActivity[id]=Date()
         let left=remaining-first.count
         if left==0 { route(c,id,"POST","/upload/\(uploadID.uuidString)/finish",headers,Data());return }
-        c.receive(minimumIncompleteLength:1,maximumLength:262144){[weak self] chunk,_,done,error in
+        c.receive(minimumIncompleteLength:min(left,256*1024),maximumLength:min(left,4*1024*1024)){[weak self] chunk,_,done,error in
             guard let self=self,self.connections[id] != nil else{return}
             if let chunk=chunk,!chunk.isEmpty {self.streamUpload(c,id,uploadID,headers,chunk,left)}
             else if done||error != nil {self.close(id)}
@@ -1530,7 +1530,7 @@ async function uploadFiles(prepare){
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
-  const path="/upload/"+upload,chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
+  let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
   const progress=n=>msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
   progress(0);
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
@@ -1556,6 +1556,7 @@ async function uploadFiles(prepare){
     try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
     upload=await (await request("/upload/start",options)).text();
     if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
+    path="/upload/"+upload;
     progress(0);
    }
   }
