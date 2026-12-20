@@ -31,6 +31,15 @@ assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[4194304,8388608
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[33554432],receiverBufferBytes:4194304},64*1024*1024),0);
 assert.equal(transport.selectTransferTransport({internet:false,isIOS:false,isSafari:true,fileSize:32*1024*1024,capability:{binaryWebSocket:true,binaryWebSocketDefault:true},webSocketAvailable:true}).transport,'http-stream');
 assert(source.includes('"binaryWebSocketDefault":lan')); 
+assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[1048576,2097152,4194304,8388608,16777216,33554432],receiverBufferBytes:16777216},5*1024**3),16777216);
+const controllerCode=script.slice(script.indexOf('function binaryWindowController('),script.indexOf('class BinaryWindow {'));
+const makeWindow=vm.runInNewContext(controllerCode+';binaryWindowController');
+const wsCtrl=makeWindow(128*1048576,4194304);assert.equal(wsCtrl.target,8*1048576);
+assert.equal(wsCtrl.observe(30,50),12*1048576);assert.equal(wsCtrl.observe(45,60),16*1048576);
+assert.equal(wsCtrl.observe(5,200),8*1048576);assert.equal(wsCtrl.observe(30,50),8*1048576);assert.equal(wsCtrl.observe(30,50),8*1048576);
+for(let i=0;i<50;i++)wsCtrl.observe(50,50);assert.equal(wsCtrl.target,128*1048576);
+assert.equal(wsCtrl.observe(0,0,true),64*1048576);
+const fixed=makeWindow(32*1048576,4194304,true);assert.equal(fixed.observe(0,0,true),32*1048576);
 console.log('PASS: adaptive binary window and safe smart transport selection');
 
 
@@ -545,3 +554,26 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  w.reserve().sent=true;w.reserve().sent=true;assert.equal(w.cumulative(4*m).length,2);
  w.reserve().sent=true;assert.equal(w.cumulative(4*m+7).length,1);assert.equal(w.bytes,0);assert.equal(w.acked,w.size);
  }
+
+ // Exercise the unmocked binary sender through its real wire protocol against a deterministic receiver.
+ (async()=>{
+  const start=script.indexOf('async function binarySegmentFrame('),end=script.indexOf('function selectTransferTransport(',start);
+  const data=crypto.randomBytes(17*1048576+123),file=new Blob([data]),chunk=8388608,session='12345678-1234-1234-1234-123456789012';
+  let received=0,frames=0,finished=false;const receivedChunks=[];
+  class Socket {
+   constructor(url,protocols){assert.equal(url.pathname,'/upload-ws/'+session);assert.equal(protocols.join(','),'ocp-file-v3,test-token');this.protocol='ocp-file-v3';this.bufferedAmount=0;this.chain=Promise.resolve();queueMicrotask(()=>this.onopen())}
+   send(frame){this.chain=this.chain.then(async()=>{
+    if(typeof frame==='string'){assert.equal(frame,'finish:'+crypto.createHash('sha256').update(data).digest('hex'));assert.equal(received,data.length);assert(Buffer.concat(receivedChunks).equals(data));finished=true;this.onmessage({data:'complete:'+session+':'+received});return}
+    const raw=Buffer.from(await frame.arrayBuffer()),offset=Number(raw.readBigUInt64BE(0)),length=raw.readUInt32BE(8),payload=raw.subarray(44);
+    assert.equal(offset,received);assert.equal(length,Math.min(chunk,data.length-offset));assert.equal(payload.length,length);assert(raw.subarray(12,44).equals(crypto.createHash('sha256').update(payload).digest()));
+    receivedChunks.push(payload);received+=length;frames++;this.onmessage({data:'cack:'+session+':'+received})
+   }).catch(e=>{console.error(e);process.exitCode=1;this.onerror()})}
+   close(){}
+  }
+  const metrics={},updates=[];
+  const context={Blob,Uint8Array,Uint32Array,DataView,URL,URLSearchParams,location:{href:'http://192.168.1.1/',search:''},key:'test-token',WebSocket:Socket,navigator:{deviceMemory:8},performance,setTimeout,clearTimeout,checkUploadCancelled(){},internetUploadProfile:()=>false,segmentSHA256:async data=>crypto.createHash('sha256').update(Buffer.from(data)).digest('hex')};
+  const upload=vm.runInNewContext(script.slice(start,end)+';binaryUpload',context);
+  const hash=await upload(file,session,n=>updates.push(n),metrics,chunk);
+  assert(finished);assert.equal(frames,3);assert.equal(updates.at(-1),data.length);assert.equal(hash,crypto.createHash('sha256').update(data).digest('hex'));assert.equal(metrics.inFlightBytes,0);assert(metrics.peakInFlightBytes<=metrics.maxWindowBytes);
+  console.log('PASS: actual JS binary sender with 8 MiB frames, CACK, whole-file SHA-256 and bounded window against mock receiver');
+ })().catch(e=>{console.error(e);process.exitCode=1});

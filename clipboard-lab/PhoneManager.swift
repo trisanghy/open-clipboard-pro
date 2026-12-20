@@ -1556,7 +1556,7 @@ private final class OCPPhoneSession:ObservableObject {
         func flushAck(){
             ackTimer?.cancel();ackTimer=nil
             guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{return}
-            guard pending.binaryContiguous>lastAck || pending.binaryContiguous==pending.size else{return}
+            guard pending.binaryContiguous>0 || pending.binaryContiguous==pending.size else{return}
             lastAck=pending.binaryContiguous
             send("cack:"+pending.id.uuidString.lowercased()+":"+String(lastAck)){}
         }
@@ -2271,15 +2271,18 @@ class BinaryHashPool {
   if(typeof Worker!=="function")return;
   try{this.url=URL.createObjectURL(new Blob([segmentSHA256.toString()+';onmessage=async e=>{try{const data=e.data;const hash=await segmentSHA256(data);postMessage({data,hash},[data])}catch(error){postMessage({error:String(error)})}}'],{type:"text/javascript"}));
    for(let i=0;i<count;i++){const worker=new Worker(this.url),slot={worker,job:null};this.slots.push(slot);
-    worker.onmessage=e=>{const job=slot.job;slot.job=null;if(job){e.data.error?job.reject(Error(e.data.error)):job.resolve(e.data)}};
-    worker.onerror=()=>{const job=slot.job;slot.job=null;if(job)job.reject(Error("Binary hash worker failed"))};
+    worker.onmessage=e=>{const job=slot.job;slot.job=null;if(job){clearTimeout(job.timer);e.data.error?job.reject(Error(e.data.error)):job.resolve(e.data)}};
+    worker.onerror=()=>{const job=slot.job;slot.job=null;slot.dead=true;worker.terminate();if(job){clearTimeout(job.timer);job.reject(Error("Binary hash worker failed"))}};
    }
   }catch(e){this.close();this.closed=false}
  }
- async hash(data){if(this.closed)throw Error("Hash pool closed");const slot=this.slots.find(x=>!x.job);if(!slot)return {data,hash:await segmentSHA256(data)};
-  return new Promise((resolve,reject)=>{slot.job={resolve,reject};try{slot.worker.postMessage(data,[data])}catch(e){slot.job=null;reject(e)}})
+ async hash(data){if(this.closed)throw Error("Hash pool closed");const slot=this.slots.find(x=>!x.job&&!x.dead);if(!slot)return {data,hash:await segmentSHA256(data)};
+  return new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>{slot.job=null;slot.dead=true;slot.worker.terminate();reject(Error("Binary hash worker timeout"))},30000);
+   slot.job={resolve,reject,timer};try{slot.worker.postMessage(data,[data])}catch(e){clearTimeout(timer);slot.job=null;reject(e)}
+  })
  }
- close(){this.closed=true;for(const slot of this.slots){if(slot.job)slot.job.reject(Error("Hash pool closed"));slot.worker.terminate()}this.slots=[];if(this.url){URL.revokeObjectURL(this.url);this.url=null}}
+ close(){this.closed=true;for(const slot of this.slots){if(slot.job){clearTimeout(slot.job.timer);slot.job.reject(Error("Hash pool closed"));slot.job=null}slot.worker.terminate()}this.slots=[];if(this.url){URL.revokeObjectURL(this.url);this.url=null}}
 }
 class IncrementalSHA256 {
  constructor(){
@@ -2323,6 +2326,19 @@ async function wholeFileSHA256(file,chunkBytes=4*1024*1024){
  }
  return hasher.digest();
 }
+function binaryWindowController(maxBytes,chunkBytes,fixed=false){
+ const min=Math.min(maxBytes,Math.max(8*1048576,2*chunkBytes));
+ let target=fixed?maxBytes:min,bestRate=0,bestRTT=0,hold=0;
+ return {get target(){return target},observe(rate,rtt,retry=false){
+  if(fixed)return target;
+  if(retry||(bestRTT&&rtt>bestRTT*2.5)||(bestRate&&rate<bestRate*.75)){
+   target=Math.max(min,Math.floor(target/2/chunkBytes)*chunkBytes);hold=2;bestRate=0;bestRTT=0;return target;
+  }
+  if(hold){hold--;return target}
+  if(rate>0){bestRate=rate;bestRTT=rtt;target=Math.min(maxBytes,target+Math.max(chunkBytes,Math.floor(target/4/chunkBytes)*chunkBytes))}
+  return target;
+ }};
+}
 class BinaryWindow {
  cumulative(offset){if(!Number.isSafeInteger(offset)||offset<0||offset>this.size||offset>this.cursor||(offset!==this.size&&offset%this.chunkBytes))throw Error("Invalid cumulative ACK");if(offset<=this.acked)return [];const items=[];let pos=this.acked;while(pos<offset){const item=this.pending.get(pos);if(!item||!item.sent||pos+item.length>offset)throw Error("Premature cumulative ACK");items.push(item);pos+=item.length}for(const item of items){this.pending.delete(item.offset);this.bytes-=item.length}this.acked=offset;return items}
  constructor(size,limit,chunkBytes=4194304){if(!Number.isSafeInteger(chunkBytes)||chunkBytes<262144||chunkBytes>33554432)throw Error('Invalid chunk size');this.size=size;this.limit=Math.max(limit,chunkBytes);this.chunkBytes=chunkBytes;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
@@ -2337,21 +2353,21 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
  const limit=Math.max(chunkBytes,Math.min(adaptiveLimit,[8,16,32,64,128].includes(requested)?requested*1048576:adaptiveLimit));
- const window=new BinaryWindow(file.size,limit,chunkBytes),session=id.toLowerCase();
+ const controller=binaryWindowController(limit,chunkBytes,requested>0),window=new BinaryWindow(file.size,controller.target,chunkBytes),session=id.toLowerCase();
  const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
  const fail=e=>{failure=failure||e;notify()};
  const pause=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve()},ms);wake=()=>{clearTimeout(timer);resolve()}});
  const check=()=>{checkUploadCancelled();if(failure)throw failure};
- const started=performance.now();let lastAck=started;
- Object.assign(metrics,{windowSize:limit,inFlightBytes:0,peakInFlightBytes:0,pendingSegments:0,retries:0,backpressureMs:0,starvationMs:0,ackMs:0,segments:0,submittedBytes:0,peakMBps:0});
- const report=()=>{metrics.inFlightBytes=window.bytes;metrics.pendingSegments=window.pending.size;metrics.peakInFlightBytes=Math.max(metrics.peakInFlightBytes,window.bytes);metrics.windowUtilization=window.bytes/limit;metrics.sustainedMBps=window.acked/Math.max(1,performance.now()-started)/1000};
+ const started=performance.now();let lastAck=started,sampleStart=started,sampleBytes=0,sampleLatency=0,sampleSegments=0;
+ Object.assign(metrics,{windowSize:window.limit,maxWindowBytes:limit,inFlightBytes:0,peakInFlightBytes:0,pendingSegments:0,retries:0,backpressureMs:0,starvationMs:0,ackMs:0,segments:0,submittedBytes:0,peakMBps:0});
+ const report=()=>{metrics.inFlightBytes=window.bytes;metrics.pendingSegments=window.pending.size;metrics.peakInFlightBytes=Math.max(metrics.peakInFlightBytes,window.bytes);metrics.windowSize=window.limit;metrics.windowUtilization=window.bytes/window.limit;metrics.sustainedMBps=window.acked/Math.max(1,performance.now()-started)/1000};
  ws.onopen=()=>{opened=true;notify()};ws.onerror=()=>fail(Error("Binary WebSocket error"));ws.onclose=()=>{if(!complete)fail(Error("Binary WebSocket disconnected"))};
  ws.onmessage=e=>{try{
   check();const message=String(e.data);
   if(message==="complete:"+session+":"+file.size&&finishing&&window.acked===file.size){complete=true;notify();return}
   const parts=message.split(":");if(parts.length!==3||parts[0]!=="cack"||parts[1]!==session||!/^[0-9]+$/.test(parts[2]))throw Error(message);
-  const items=window.cumulative(Number(parts[2]));if(items.length){const now=performance.now();let bytes=0;for(const item of items){metrics.ackMs+=now-item.at;metrics.segments++;bytes+=item.length}metrics.peakMBps=Math.max(metrics.peakMBps,bytes/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
+  const items=window.cumulative(Number(parts[2]));if(items.length){const now=performance.now();let bytes=0;for(const item of items){const rtt=now-item.at;metrics.ackMs+=rtt;metrics.segments++;bytes+=item.length;sampleLatency+=rtt;sampleSegments++}sampleBytes+=bytes;if(now-sampleStart>=500&&sampleSegments>=2){window.limit=controller.observe(sampleBytes/(now-sampleStart),sampleLatency/sampleSegments);sampleStart=now;sampleBytes=sampleLatency=sampleSegments=0}metrics.peakMBps=Math.max(metrics.peakMBps,bytes/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
  }catch(e){fail(e)}};
  const requestedWorkers=Number(queryParam("wsworkers")||2);
  const workers=[1,2,4,6,8].includes(requestedWorkers)?requestedWorkers:2;
@@ -2363,7 +2379,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
   const frame=prepared||await binarySegmentFrame(file,item.offset,item.offset+item.length,pool,chunkBytes);check();
   if(!window.pending.has(item.offset))return;
   const begin=performance.now();
-  while(ws.bufferedAmount+frame.size>limit+44*32){check();if(performance.now()-begin>60000)throw Error("Binary backpressure timeout");await pause(20);if(!window.pending.has(item.offset))return}
+  while(ws.bufferedAmount+frame.size>window.limit+44*32){check();if(performance.now()-begin>60000)throw Error("Binary backpressure timeout");await pause(20);if(!window.pending.has(item.offset))return}
   metrics.backpressureMs+=performance.now()-begin;item.sent=true;item.at=performance.now();ws.send(frame);metrics.submittedBytes+=item.length;
  };
  try{
@@ -2373,8 +2389,8 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
    check();while(preparing.size<depth){const item=window.reserve();if(!item)break;prepare(item);report()}
    if(preparing.size){const offset=preparing.keys().next().value,item=window.pending.get(offset);const result=await preparing.get(offset);preparing.delete(offset);if(result.error)throw result.error;await send(item,result.frame);continue}
    const overdue=Array.from(window.pending.values()).find(x=>x.sent&&performance.now()-x.at>=60000);
-   if(overdue){if(overdue.retries>=2)throw Error("Binary ACK timeout");overdue.retries++;metrics.retries++;await send(overdue);continue}
-   const idle=performance.now();await pause(100);if(window.bytes<limit)metrics.starvationMs+=performance.now()-idle;
+   if(overdue){if(overdue.retries>=2)throw Error("Binary ACK timeout");overdue.retries++;metrics.retries++;window.limit=controller.observe(0,0,true);await send(overdue);continue}
+   const idle=performance.now();await pause(100);if(window.bytes<window.limit)metrics.starvationMs+=performance.now()-idle;
   }
   check();const hashStarted=performance.now();wholeHash=await wholeFileSHA256(file);metrics.wholeFileSHA256=wholeHash;metrics.hashMs=(metrics.hashMs||0)+performance.now()-hashStarted;finishing=true;ws.send("finish:"+wholeHash);const finishDeadline=Date.now()+60000;
   while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
@@ -2389,10 +2405,10 @@ function adaptiveBinaryWindowBytes(fileSize,internet=false){
 function chooseBinaryChunkBytes(capability,fileSize){
  const supported=Array.isArray(capability?.binaryChunkBytes)?capability.binaryChunkBytes.filter(Number.isInteger):[4194304];
  const memory=Number(navigator.deviceMemory)||4;
- const preferred=memory>=8?8*1048576:4*1048576;
+ const preferred=(memory>=16&&fileSize>=1024**3?32:memory>=8&&fileSize>=512*1048576?16:memory>=8?8:memory>=4?4:memory>=2?2:1)*1048576;
  const cap=Math.min(Number(capability?.binaryFrameMaxBytes)||32*1048576,Number(capability?.receiverBufferBytes)||32*1048576,adaptiveBinaryWindowBytes(fileSize));
  const safe=supported.filter(value=>value>=1048576&&value<=32*1048576&&value<=cap&&value<=Math.max(4*1048576,fileSize));
- return safe.includes(preferred)?preferred:(safe.includes(4*1048576)?4*1048576:(safe[0]||0));
+ return safe.filter(value=>value<=preferred).sort((a,b)=>b-a)[0]||safe.sort((a,b)=>a-b)[0]||0;
 }
 function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,webSocketAvailable=false,override=false}){
  const wsEligible=!internet&&webSocketAvailable&&(isIOS||isSafari)&&fileSize>=16*1048576;
