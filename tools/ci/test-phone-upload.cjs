@@ -33,6 +33,14 @@ assert.equal(transport.selectTransferTransport({internet:false,isIOS:false,isSaf
 assert(source.includes('"binaryWebSocketDefault":true') && source.includes('"binaryPreconnect":true'));
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[262144,524288,1048576,2097152,4194304,8388608,16777216,33554432],receiverBufferBytes:16777216},5*1024**3),16777216);
 assert.equal(transport.chooseBinaryChunkBytes({binaryChunkBytes:[262144,524288],receiverBufferBytes:16777216},512*1024),524288);
+const socketCode=script.slice(script.indexOf('function queryParam('),script.indexOf('async function binaryUpload('));
+const socketSelector=vm.runInNewContext(socketCode+';chooseBinarySocketCount',{URLSearchParams,location:{search:''},navigator:{hardwareConcurrency:16}});
+assert.deepEqual([socketSelector(1),socketSelector(32*1024*1024),socketSelector(128*1024*1024)],[1,8,8]);
+for(const count of [1,2,4,6,8])assert.equal(vm.runInNewContext(socketCode+';chooseBinarySocketCount',{URLSearchParams,location:{search:'?wssockets='+count},navigator:{hardwareConcurrency:2}})(128*1024*1024),count);
+assert(source.includes('binaryOwnerIDs') && source.includes('binaryOwnersSnapshot') && source.includes('joinBinary'));
+assert(script.includes('metrics.activeSockets=openedSockets') && script.includes('metrics.acknowledgedBytes=window.acked'));
+assert(script.includes('if(!binaryExperimental&&!parallel&&!fallbackReason)'));
+assert(source.includes('"submittedBytes":payloadReceived') && source.includes('"acknowledgedBytes":binaryNeedsVerification ? binaryContiguous : received'));
 const controllerCode=script.slice(script.indexOf('function binaryWindowController('),script.indexOf('class BinaryWindow {'));
 const makeWindow=vm.runInNewContext(controllerCode+';binaryWindowController');
 const wsCtrl=makeWindow(128*1048576,4194304);assert.equal(wsCtrl.target,8*1048576);
@@ -634,6 +642,27 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
   const hash=await upload(file,session,n=>updates.push(n),metrics,chunk);
   assert(finished);assert.equal(frames,3);assert.equal(updates.at(-1),data.length);assert.equal(hash,crypto.createHash('sha256').update(data).digest('hex'));assert.equal(metrics.inFlightBytes,0);assert(metrics.peakInFlightBytes<=metrics.maxWindowBytes);
   console.log('PASS: actual JS binary sender with 8 MiB frames, CACK, whole-file SHA-256 and bounded window against mock receiver');
+ })().catch(e=>{console.error(e);process.exitCode=1});
+
+ // Exercise four real sender sockets sharing one cumulative session ACK stream.
+ (async()=>{
+  const start=script.indexOf('async function binarySegmentFrame('),end=script.indexOf('function selectTransferTransport(',start);
+  const multiData=crypto.randomBytes(17*1048576+123),multiFile=new Blob([multiData]),multiChunk=8388608,multiSession='12345678-1234-1234-1234-123456789012';
+  let received=0,frames=0,finished=false;const chunks=new Map(),sockets=[];
+  const cumulative=()=>{let cursor=0;while(chunks.has(cursor))cursor+=chunks.get(cursor).length;return cursor};
+  class MultiSocket {
+   constructor(url,protocols){assert.equal(url.pathname,'/upload-ws/'+multiSession);assert.equal(protocols.join(','),'ocp-file-v3,test-token');this.protocol='ocp-file-v3';this.readyState=1;this.bufferedAmount=0;sockets.push(this);setTimeout(()=>this.onopen?.(),0)}
+   send(frame){
+    if(typeof frame==='string'){setTimeout(()=>{assert.equal(frame,'finish:'+crypto.createHash('sha256').update(multiData).digest('hex'));assert.equal(cumulative(),multiData.length);finished=true;for(const socket of sockets)socket.onmessage?.({data:'complete:'+multiSession+':'+received})},0);return}
+    frame.arrayBuffer().then(raw=>{const bytes=Buffer.from(raw),offset=Number(bytes.readBigUInt64BE(0)),payload=bytes.subarray(44);setTimeout(()=>{chunks.set(offset,payload);received=cumulative();frames++;for(const socket of sockets)socket.onmessage?.({data:'cack:'+multiSession+':'+received})},offset===0?12:1)})
+   }
+   close(){this.readyState=3}
+  }
+  const context={Blob,Uint8Array,Uint32Array,DataView,URL,URLSearchParams,location:{href:'http://192.168.1.1/',search:'?wssockets=4'},key:'test-token',WebSocket:MultiSocket,navigator:{deviceMemory:8,hardwareConcurrency:16},performance,setTimeout,clearTimeout,setInterval,clearInterval,checkUploadCancelled(){},internetUploadProfile:()=>false,segmentSHA256:async value=>crypto.createHash('sha256').update(Buffer.from(value)).digest('hex')};
+  const upload=vm.runInNewContext(script.slice(start,end)+';binaryUpload',context),metrics={};
+  const hash=await upload(multiFile,multiSession,()=>{},metrics,multiChunk);
+  assert(finished);assert.equal(frames,3);assert.equal(metrics.sockets,4);assert.equal(hash,crypto.createHash('sha256').update(multiData).digest('hex'));assert.equal(metrics.inFlightBytes,0);
+  console.log('PASS: four concurrent WebSockets share one out-of-order session and cumulative ACK');
  })().catch(e=>{console.error(e);process.exitCode=1});
 
 (async()=>{
