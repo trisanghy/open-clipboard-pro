@@ -1595,6 +1595,20 @@ async function zipPickedFolders(files){
  for(const file of files){checkUploadCancelled();const path=file.webkitRelativePath;if(!path)throw Error(tr("Trình duyệt không cung cấp đường dẫn thư mục.","Browser did not provide a folder path."));const names=path.split("/");names.forEach(zipName);if(names.length<2)throw Error("Invalid folder path");const root=names[0];if(!groups.has(root))groups.set(root,[]);groups.get(root).push({path,file})}
  const result=[];for(const [root,entries] of groups)result.push(await zipFolder(root,entries));return result;
 }
+async function segmentSHA256(data){
+ if(globalThis.crypto?.subtle)return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),b=>b.toString(16).padStart(2,"0")).join("");
+ const k=new Uint32Array(64),h=new Uint32Array(8);let n=0;
+ for(let p=2;n<64;p++){let prime=true;for(let d=2;d*d<=p;d++)if(p%d===0){prime=false;break}if(!prime)continue;if(n<8)h[n]=(Math.sqrt(p)%1)*4294967296;k[n++]=(Math.cbrt(p)%1)*4294967296}
+ const input=new Uint8Array(data),len=input.length,total=Math.ceil((len+9)/64)*64,w=new Uint32Array(64),rr=(x,n)=>(x>>>n)|(x<<(32-n));
+ for(let pos=0;pos<total;pos+=64){
+  for(let i=0;i<16;i++){let v=0;for(let j=0;j<4;j++){const t=pos+i*4+j;let b=t<len?input[t]:t===len?128:0;if(t>=total-8)b=Math.floor(len*8/Math.pow(256,total-1-t))%256;v=(v<<8)|b}w[i]=v}
+  for(let i=16;i<64;i++){const a=w[i-15],b=w[i-2];w[i]=w[i-16]+(rr(a,7)^rr(a,18)^(a>>>3))+w[i-7]+(rr(b,17)^rr(b,19)^(b>>>10))}
+  let [a,b,c,d,e,f,g,z]=h;
+  for(let i=0;i<64;i++){const t1=(z+(rr(e,6)^rr(e,11)^rr(e,25))+((e&f)^(~e&g))+k[i]+w[i])|0,t2=((rr(a,2)^rr(a,13)^rr(a,22))+((a&b)^(a&c)^(b&c)))|0;z=g;g=f;f=e;e=(d+t1)|0;d=c;c=b;b=a;a=(t1+t2)|0}
+  [a,b,c,d,e,f,g,z].forEach((v,i)=>h[i]+=v);
+ }
+ return Array.from(h,v=>v.toString(16).padStart(8,"0")).join("");
+}
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
@@ -1605,7 +1619,7 @@ async function uploadFiles(prepare){
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false;
-  if(!isIOS&&!isSafari&&f.size>=16*1024*1024&&globalThis.crypto?.subtle){
+  if(!isIOS&&!isSafari&&f.size>=16*1024*1024){
    try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&cap.maxConnections===8}catch{}
   }
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),...(parallel?{"X-OCP-Parallel":"2"}:{})}};
@@ -1627,7 +1641,7 @@ async function uploadFiles(prepare){
    while(cursor<f.size){
     checkUploadCancelled();const begin=performance.now(),batch=[];let failures=0,amount=0;
     for(let i=0;i<lanes&&cursor<f.size;i++){const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;amount+=end-offset;
-     batch.push((async()=>{const data=await f.slice(offset,end).arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),b=>b.toString(16).padStart(2,"0")).join("");
+     batch.push((async()=>{const data=await f.slice(offset,end).arrayBuffer();const hash=await segmentSHA256(data);
       for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");committed+=end-offset;progress(committed);return}catch(e){failures++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
      })());
     }
