@@ -69,8 +69,13 @@ assert(appearance.includes('store.applyCustomAccent(rgb)') && appearance.include
 assert(desktop.includes('Button(action:save)') && desktop.includes('Button(action:onCancel)') && desktop.includes('customThemeRGB'));
 assert(!appearance.includes('frame(width:26,height:26)') && !appearance.includes('SmoothAccentPicker('));
 assert((appearance.match(/OCPThemeGrid\(/g)||[]).length===1 && !appearance.includes('Picker(store.tr("Custom accent")'));
-assert(desktop.includes('freshLabPointer("ocp-lab-arm64")') && desktop.includes('freshLabPointer("ocp-lab-universal")'));assert(desktop.includes('pointerURL(channel)'));
-const pointerLoader=desktop.split('static func freshLabPointer(')[1].split('static func staticVerifiedPreview')[0];assert(!pointerLoader.includes('api.github.com'));assert(desktop.includes('guard warnings.isEmpty else { throw fail'));assert(!desktop.includes('pointerURL("ocp-arm64")') && !desktop.includes('pointerURL("ocp-verified")'));
+assert(desktop.includes('freshLabPointer("ocp-lab-arm64")') && desktop.includes('freshLabPointer("ocp-lab-universal")'));assert(desktop.includes('git/ref/heads/updates/'));
+const pointerLoader=desktop.split('static func freshLabPointer(')[1].split('static func staticVerifiedPreview')[0];assert(pointerLoader.includes('api.github.com') && pointerLoader.includes('ref.object.sha') && pointerLoader.includes('/verified-update.json'));
+assert(pointerLoader.includes('validHash(ref.object.sha,40)') && pointerLoader.includes('UUID().uuidString'));
+assert(!pointerLoader.includes('json(pointerURL(channel)'));
+assert(desktop.includes('URLSessionConfiguration.ephemeral') && desktop.includes('config.urlCache=nil') && desktop.includes('.reloadIgnoringLocalCacheData'));
+assert(desktop.includes('nativeA != nativeB { return nativeA }'));
+assert(desktop.includes('p.sha256==pointer.preview.sha256') && desktop.includes('codesign'));assert(desktop.includes('guard warnings.isEmpty else { throw fail'));assert(!desktop.includes('pointerURL("ocp-arm64")') && !desktop.includes('pointerURL("ocp-verified")'));
 assert(desktop.includes('guard supportsARM64,p.architecture'));
 const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
 assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:320,height:320).padding(12)'));
