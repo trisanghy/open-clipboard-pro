@@ -1957,36 +1957,51 @@ async function binarySegmentFrame(file,offset,end){
  for(let i=0;i<32;i++)header[12+i]=parseInt(hash.slice(i*2,i*2+2),16);
  return new Blob([header,data]);
 }
+class BinaryWindow {
+ constructor(size,limit){this.size=size;this.limit=limit;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
+ reserve(){if(this.cursor>=this.size)return null;const offset=this.cursor,length=Math.min(4194304,this.size-offset);if(this.bytes+length>this.limit)return null;const item={offset,length,sent:false,retries:0,at:0};this.pending.set(offset,item);this.bytes+=length;this.cursor+=length;return item}
+ ack(offset,length){if(!Number.isSafeInteger(offset)||offset<0||offset%4194304||length!==Math.min(4194304,this.size-offset)||length<=0)throw Error("Invalid binary ACK");const item=this.pending.get(offset);if(!item){if(offset<this.cursor)return null;throw Error("Unsent binary ACK")}if(!item.sent)throw Error("Premature binary ACK");this.pending.delete(offset);this.bytes-=length;this.acked+=length;return item}
+}
 async function binaryUpload(file,id,progress,metrics){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
- const ws=new WebSocket(url,["ocp-file-v3",key]);let waiter=null,failure=null;
- const fail=e=>{failure=e;if(waiter)waiter.reject(e)};
- ws.onerror=()=>fail(Error("Binary WebSocket error"));ws.onclose=()=>fail(Error("Binary WebSocket disconnected"));
- ws.onmessage=e=>{if(waiter)waiter.resolve(e.data);else fail(Error("Unexpected binary ACK"))};
- const wait=(action)=>new Promise((resolve,reject)=>{
-  if(failure){reject(failure);return}
-  const timer=setTimeout(()=>finish(Error("Binary WebSocket timeout")),60000);
-  const poll=setInterval(()=>{try{checkUploadCancelled()}catch(e){finish(e)}},100);
-  const finish=(error,value)=>{clearTimeout(timer);clearInterval(poll);waiter=null;error?reject(error):resolve(value)};
-  waiter={resolve:v=>finish(null,v),reject:e=>finish(e)};
-  try{action()}catch(e){finish(e)}
- });
+ const requested=Number(new URLSearchParams(location.search).get("wswindow")||16);
+ const limit=([8,16,32,64,128].includes(requested)?requested:16)*1048576;
+ const window=new BinaryWindow(file.size,limit),session=id.toLowerCase();
+ const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false;
+ const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
+ const fail=e=>{failure=failure||e;notify()};
+ const pause=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve()},ms);wake=()=>{clearTimeout(timer);resolve()}});
+ const check=()=>{checkUploadCancelled();if(failure)throw failure};
+ const started=performance.now();let lastAck=started;
+ Object.assign(metrics,{windowSize:limit,inFlightBytes:0,peakInFlightBytes:0,pendingSegments:0,retries:0,backpressureMs:0,starvationMs:0,ackMs:0,segments:0,submittedBytes:0,peakMBps:0});
+ const report=()=>{metrics.inFlightBytes=window.bytes;metrics.pendingSegments=window.pending.size;metrics.peakInFlightBytes=Math.max(metrics.peakInFlightBytes,window.bytes);metrics.windowUtilization=window.bytes/limit;metrics.sustainedMBps=window.acked/Math.max(1,performance.now()-started)/1000};
+ ws.onopen=()=>{opened=true;notify()};ws.onerror=()=>fail(Error("Binary WebSocket error"));ws.onclose=()=>{if(!complete)fail(Error("Binary WebSocket disconnected"))};
+ ws.onmessage=e=>{try{
+  check();const message=String(e.data);
+  if(message==="complete:"+session+":"+file.size&&finishing&&window.acked===file.size){complete=true;notify();return}
+  const parts=message.split(":");if(parts.length!==4||parts[0]!=="ack"||parts[1]!==session||!/^\d+$/.test(parts[2])||!/^\d+$/.test(parts[3]))throw Error(message);
+  const item=window.ack(Number(parts[2]),Number(parts[3]));if(item){const now=performance.now();metrics.ackMs+=now-item.at;metrics.segments++;metrics.peakMBps=Math.max(metrics.peakMBps,item.length/Math.max(1,now-lastAck)/1000);lastAck=now;report();progress(window.acked)}notify();
+ }catch(e){fail(e)}};
+ const send=async item=>{
+  const frame=await binarySegmentFrame(file,item.offset,item.offset+item.length);check();
+  if(!window.pending.has(item.offset))return;
+  const begin=performance.now();
+  while(ws.bufferedAmount+frame.size>limit+44*32){check();if(performance.now()-begin>60000)throw Error("Binary backpressure timeout");await pause(20);if(!window.pending.has(item.offset))return}
+  metrics.backpressureMs+=performance.now()-begin;item.sent=true;item.at=performance.now();ws.send(frame);metrics.submittedBytes+=item.length;
+ };
  try{
-  await wait(()=>{ws.onopen=()=>waiter?.resolve("open");if(ws.readyState===1)waiter.resolve("open")});
+  const deadline=Date.now()+60000;while(!opened){check();if(Date.now()>deadline)throw Error("Binary handshake timeout");await pause(100)}
   if(ws.protocol!=="ocp-file-v3")throw Error("Invalid binary protocol");
-  const session=id.toLowerCase();
-  for(let offset=0;offset<file.size;){
-   checkUploadCancelled();const end=Math.min(file.size,offset+4194304);
-   const frame=await binarySegmentFrame(file,offset,end);checkUploadCancelled();
-   const deadline=Date.now()+60000;
-   while(ws.bufferedAmount>0){checkUploadCancelled();if(failure)throw failure;if(Date.now()>deadline)throw Error("Binary backpressure timeout");await new Promise(r=>setTimeout(r,20))}
-   const start=performance.now();const ack=await wait(()=>{ws.send(frame);metrics.submittedBytes=(metrics.submittedBytes||0)+end-offset});
-   if(ack!=="ack:"+session+":"+offset+":"+(end-offset))throw Error(String(ack||"Invalid binary ACK"));
-   checkUploadCancelled();metrics.ackMs=(metrics.ackMs||0)+performance.now()-start;metrics.segments=(metrics.segments||0)+1;offset=end;progress(offset);
+  while(window.acked<file.size){
+   check();let item=window.reserve();
+   if(item){report();await send(item);continue}
+   const overdue=Array.from(window.pending.values()).find(x=>x.sent&&performance.now()-x.at>=60000);
+   if(overdue){if(overdue.retries>=2)throw Error("Binary ACK timeout");overdue.retries++;metrics.retries++;await send(overdue);continue}
+   const idle=performance.now();await pause(100);if(window.bytes<limit)metrics.starvationMs+=performance.now()-idle;
   }
-  const complete=await wait(()=>ws.send(new ArrayBuffer(0)));
-  if(complete!=="complete:"+session+":"+file.size)throw Error(String(complete||"Binary completion missing"));
- }finally{ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close()}
+  check();finishing=true;ws.send(new ArrayBuffer(0));const finishDeadline=Date.now()+60000;
+  while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
+ }finally{ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
 }
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
