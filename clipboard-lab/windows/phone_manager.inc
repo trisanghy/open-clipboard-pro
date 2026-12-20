@@ -2,6 +2,7 @@
 // Network workers own sockets and snapshots; they never touch HWNDs or history.
 #include "qr_matrix.h"
 #include <memory>
+#include <new>
 #include <mutex>
 #include <atomic>
 namespace ocpphone {
@@ -64,8 +65,18 @@ static int route(Session& s,const Request& r,std::string& result){
  else if(parseID(r.path,"/delete/",id)){if(id>=s.items.size()||s.items[id].removed||!r.body.empty())return 404;s.items[id].removed=true;}
  else return 404;result=itemsJSON(s);return 200;
 }
+struct ClientWork {std::shared_ptr<Session> session; SOCKET socket;};
+static std::atomic<unsigned> activeClients{0};
+static DWORD WINAPI serveClient(void* context){
+ std::unique_ptr<ClientWork> work(static_cast<ClientWork*>(context));auto s=work->session;SOCKET client=work->socket;
+ Request req;try{if(readRequest(client,*s,req)){if(req.method=="GET"&&req.path=="/"&&req.host==s->host)response(client,*s,200,page,"text/html; charset=utf-8");else{std::string body;int code=route(*s,req,body);response(client,*s,code,code==200?body:"{}");}}}catch(...){}
+ closesocket(client);WSACleanup();activeClients.fetch_sub(1);return 0;
+}
 static DWORD WINAPI serve(void* context){std::unique_ptr<std::shared_ptr<Session>> owner((std::shared_ptr<Session>*)context);auto s=*owner;while(s->active()){
- if(!ready(s->listener,false,*s,s->expires))break;SOCKET client=accept(s->listener,nullptr,nullptr);if(client==INVALID_SOCKET)continue;u_long nb=1;ioctlsocket(client,FIONBIO,&nb);Request req;try{if(readRequest(client,*s,req)){if(req.method=="GET"&&req.path=="/"&&req.host==s->host)response(client,*s,200,page,"text/html; charset=utf-8");else{std::string body;int code=route(*s,req,body);response(client,*s,code,code==200?body:"{}");}}}catch(...){/* Bad or disconnected clients must not terminate OCP. */}closesocket(client);
+ if(!ready(s->listener,false,*s,s->expires))break;SOCKET client=accept(s->listener,nullptr,nullptr);if(client==INVALID_SOCKET)continue;
+ if(activeClients.fetch_add(1)>=16){activeClients.fetch_sub(1);closesocket(client);continue;}
+ u_long nb=1;WSADATA data{};if(ioctlsocket(client,FIONBIO,&nb)!=0||WSAStartup(MAKEWORD(2,2),&data)!=0){closesocket(client);activeClients.fetch_sub(1);continue;}
+ auto work=new(std::nothrow) ClientWork{s,client};if(!work||!QueueUserWorkItem(serveClient,work,WT_EXECUTELONGFUNCTION)){delete work;closesocket(client);WSACleanup();activeClients.fetch_sub(1);}
  }closesocket(s->listener);WSACleanup();s->stop=true;return 0;}
 static std::shared_ptr<Session> start(const std::string& ip,int minutes,std::vector<Item> items,bool testLoopback=false){
  WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data)!=0)return {};SOCKET listener=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(listener==INVALID_SOCKET){WSACleanup();return {};}
