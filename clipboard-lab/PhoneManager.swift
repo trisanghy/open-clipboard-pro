@@ -857,7 +857,7 @@ final class OCPPhoneUpload {
             "pipelineStarvationMs":binaryStarvationNanos/1_000_000
         ]
     }
-    private let segmentBytes:Int64=4*1024*1024
+    let segmentBytes:Int64
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
         guard parallel,!closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
         guard !inFlight.contains(offset),inFlight.count<8 else{completion(409);return}
@@ -885,9 +885,10 @@ final class OCPPhoneUpload {
     private var lastChunkOffset:Int64 = -1
     private var lastChunkHash:SHA256.Digest?
     func acknowledges(_ data:Data,offset:Int64)->Bool{offset==lastChunkOffset && lastChunkHash==SHA256.hash(data:data) && Int64(data.count)==received-offset}
-    init(name:String,size:Int64,root:URL=FileManager.default.temporaryDirectory)throws{
-        guard size>=0 else{throw CocoaError(.fileWriteUnknown)}
-        self.name=OCPPhoneTransfer.safeName(name);self.size=size
+    init(name:String,size:Int64,segmentBytes:Int64=4*1024*1024,root:URL=FileManager.default.temporaryDirectory)throws{
+        let allowed:[Int64]=[256*1024,512*1024,1024*1024,2*1024*1024,4*1024*1024,8*1024*1024,16*1024*1024,32*1024*1024]
+        guard size>=0,allowed.contains(segmentBytes) else{throw CocoaError(.fileWriteUnknown)}
+        self.name=OCPPhoneTransfer.safeName(name);self.size=size;self.segmentBytes=segmentBytes
         let folder=root.appendingPathComponent("ocp-phone-upload-"+UUID().uuidString,isDirectory:true)
         let file=folder.appendingPathComponent("payload")
         self.folder=folder;self.file=file
@@ -1819,7 +1820,7 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="capabilities" {
-                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":32,\"chunkBytes\":4194304,\"binaryWebSocket\":true,\"binaryWebSocketDefault\":false,\"binaryFrameMaxBytes\":33554432,\"receiverBufferBytes\":16777216}".utf8));return
+                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":32,\"chunkBytes\":4194304,\"binaryWebSocket\":true,\"binaryWebSocketDefault\":false,\"binaryChunkBytes\":[262144,524288,1048576,2097152,4194304,8388608,16777216,33554432],\"binaryChunkDefault\":4194304,\"binaryFrameMaxBytes\":33554432,\"receiverBufferBytes\":16777216}".utf8));return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -1829,7 +1830,8 @@ private final class OCPPhoneSession:ObservableObject {
                 if let pending=upload,Date().timeIntervalSince(pending.lastActivity)>300 || headers["x-ocp-restart"]=="1"{upload=nil}
                 guard upload==nil else{problem(c,id,409,"upload_busy");return}
                 do{
-                    let pending=try OCPPhoneUpload(name:name,size:size);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveToDownloads=headers["x-ocp-destination"]=="downloads";upload=pending
+                    let requestedSegment=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 4*1024*1024
+                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveToDownloads=headers["x-ocp-destination"]=="downloads";upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -2249,9 +2251,9 @@ function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,interne
   baseline=rate;baselineRTT=rtt;target=Math.min(max,target+(internet?1:2));return target
  }};
 }
-async function binarySegmentFrame(file,offset,end,pool){
+async function binarySegmentFrame(file,offset,end,pool,chunkBytes=4194304){
  const data=await file.slice(offset,end).arrayBuffer();
- if(!Number.isSafeInteger(offset)||offset<0||data.byteLength!==end-offset||!data.byteLength||data.byteLength>4194304)throw Error("Invalid binary segment");
+ if(!Number.isSafeInteger(offset)||offset<0||data.byteLength!==end-offset||!data.byteLength||data.byteLength>chunkBytes||chunkBytes<262144||chunkBytes>33554432)throw Error("Invalid binary segment");
  const result=pool?await pool.hash(data):{data,hash:await segmentSHA256(data)};
  const hash=result.hash;
  if(!/^[0-9a-f]{64}$/i.test(hash))throw Error("Invalid SHA-256");
@@ -2318,20 +2320,20 @@ async function wholeFileSHA256(file,chunkBytes=4*1024*1024){
  return hasher.digest();
 }
 class BinaryWindow {
- cumulative(offset){if(!Number.isSafeInteger(offset)||offset<0||offset>this.size||offset>this.cursor||(offset!==this.size&&offset%4194304))throw Error("Invalid cumulative ACK");if(offset<=this.acked)return [];const items=[];let pos=this.acked;while(pos<offset){const item=this.pending.get(pos);if(!item||!item.sent||pos+item.length>offset)throw Error("Premature cumulative ACK");items.push(item);pos+=item.length}for(const item of items){this.pending.delete(item.offset);this.bytes-=item.length}this.acked=offset;return items}
- constructor(size,limit){this.size=size;this.limit=limit;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
- reserve(){if(this.cursor>=this.size)return null;const offset=this.cursor,length=Math.min(4194304,this.size-offset);if(this.bytes+length>this.limit)return null;const item={offset,length,sent:false,retries:0,at:0};this.pending.set(offset,item);this.bytes+=length;this.cursor+=length;return item}
- ack(offset,length){if(!Number.isSafeInteger(offset)||offset<0||offset%4194304||length!==Math.min(4194304,this.size-offset)||length<=0)throw Error("Invalid binary ACK");const item=this.pending.get(offset);if(!item){if(offset<this.cursor)return null;throw Error("Unsent binary ACK")}if(!item.sent)throw Error("Premature binary ACK");this.pending.delete(offset);this.bytes-=length;this.acked+=length;return item}
+ cumulative(offset){if(!Number.isSafeInteger(offset)||offset<0||offset>this.size||offset>this.cursor||(offset!==this.size&&offset%this.chunkBytes))throw Error("Invalid cumulative ACK");if(offset<=this.acked)return [];const items=[];let pos=this.acked;while(pos<offset){const item=this.pending.get(pos);if(!item||!item.sent||pos+item.length>offset)throw Error("Premature cumulative ACK");items.push(item);pos+=item.length}for(const item of items){this.pending.delete(item.offset);this.bytes-=item.length}this.acked=offset;return items}
+ constructor(size,limit,chunkBytes=4194304){this.size=size;this.limit=limit;this.chunkBytes=chunkBytes;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
+ reserve(){if(this.cursor>=this.size)return null;const offset=this.cursor,length=Math.min(this.chunkBytes,this.size-offset);if(this.bytes+length>this.limit)return null;const item={offset,length,sent:false,retries:0,at:0};this.pending.set(offset,item);this.bytes+=length;this.cursor+=length;return item}
+ ack(offset,length){if(!Number.isSafeInteger(offset)||offset<0||offset%this.chunkBytes||length!==Math.min(this.chunkBytes,this.size-offset)||length<=0)throw Error("Invalid binary ACK");const item=this.pending.get(offset);if(!item){if(offset<this.cursor)return null;throw Error("Unsent binary ACK")}if(!item.sent)throw Error("Premature binary ACK");this.pending.delete(offset);this.bytes-=length;this.acked+=length;return item}
 }
 function queryParam(name){
  try{return typeof URLSearchParams==="function"&&typeof location!=="undefined"?new URLSearchParams(location.search).get(name):null}catch{return null}
 }
-async function binaryUpload(file,id,progress,metrics){
+async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
  const limit=([8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit);
- const window=new BinaryWindow(file.size,limit),session=id.toLowerCase();
+ const window=new BinaryWindow(file.size,limit,chunkBytes),session=id.toLowerCase();
  const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
  const fail=e=>{failure=failure||e;notify()};
@@ -2349,10 +2351,10 @@ async function binaryUpload(file,id,progress,metrics){
  }catch(e){fail(e)}};
  const requestedWorkers=Number(queryParam("wsworkers")||2);
  const workers=[1,2,4,6,8].includes(requestedWorkers)?requestedWorkers:2;
- const depth=Math.min(workers,Math.max(1,Math.floor(limit/4194304)));
+ const depth=Math.min(workers,Math.max(1,Math.floor(limit/chunkBytes)));
  const pool=new BinaryHashPool(depth),preparing=new Map();
- metrics.workers=pool.slots.length;metrics.pipelineDepth=depth;
- const prepare=item=>{const begin=performance.now();const job=binarySegmentFrame(file,item.offset,item.offset+item.length,pool).then(frame=>({frame}),error=>({error}));preparing.set(item.offset,job);job.then(()=>{metrics.prepareMs=(metrics.prepareMs||0)+performance.now()-begin;notify()});};
+ metrics.workers=pool.slots.length;metrics.pipelineDepth=depth;metrics.chunkBytes=chunkBytes;
+ const prepare=item=>{const begin=performance.now();const job=binarySegmentFrame(file,item.offset,item.offset+item.length,pool,chunkBytes).then(frame=>({frame}),error=>({error}));preparing.set(item.offset,job);job.then(()=>{metrics.prepareMs=(metrics.prepareMs||0)+performance.now()-begin;notify()});};
  const send=async (item,prepared)=>{
   const frame=prepared||await binarySegmentFrame(file,item.offset,item.offset+item.length,pool);check();
   if(!window.pending.has(item.offset))return;
@@ -2379,6 +2381,13 @@ function adaptiveBinaryWindowBytes(fileSize,internet=false){
  const memory=Number(navigator.deviceMemory)||4;
  const targetMiB=internet?16:memory>=16?256:memory>=8?128:memory>=4?64:32;
  return Math.max(8*1048576,Math.min(targetMiB*1048576,Math.max(8*1048576,fileSize)));
+}
+function chooseBinaryChunkBytes(capability,fileSize){
+ const supported=Array.isArray(capability?.binaryChunkBytes)?capability.binaryChunkBytes.filter(Number.isInteger):[4194304];
+ const memory=Number(navigator.deviceMemory)||4;
+ const preferred=memory>=8?8*1048576:4*1048576;
+ const safe=supported.filter(value=>value>=262144&&value<=32*1048576&&value<=Math.max(4*1048576,fileSize));
+ return safe.includes(preferred)?preferred:(safe.includes(4*1048576)?4*1048576:(safe[0]||4*1048576));
 }
 function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,webSocketAvailable=false,override=false}){
  const wsEligible=!internet&&webSocketAvailable&&(isIOS||isSafari)&&fileSize>=16*1048576;
@@ -2411,10 +2420,11 @@ async function uploadFiles(prepare){
   }
   const transportDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:typeof WebSocket==="function",override:transportOverride});
   const binaryExperimental=transportDecision.transport==="binary-websocket";
+  const binaryChunkBytes=chooseBinaryChunkBytes(transportCapability,f.size);
   if(binaryExperimental){parallel=false;fallbackReason=transportDecision.reason}
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{})}};
   const sessionStart=Date.now();
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
@@ -2435,7 +2445,7 @@ async function uploadFiles(prepare){
   if(binaryExperimental){
    transferMode="Binary WebSocket";liveTransfer.lanes=1;
    try{
-    const wholeHash=await binaryUpload(f,upload,progress,liveTransfer);
+    const wholeHash=await binaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes);
     const result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();upload=null;update(result);showTransferMetrics({protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,...liveTransfer});continue;
    }catch(error){
     checkUploadCancelled();fallbackReason="Binary WebSocket fallback: "+String(error.message||error);liveTransfer.fallbackReason=fallbackReason;
