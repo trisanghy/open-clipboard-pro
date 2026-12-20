@@ -1,3 +1,9 @@
+# macOS LAB 0.2.96 — instant finalization and persistent destinations
+- Finalize all three upload transports directly to disk after the ordered in-pipeline SHA-256 check, using atomic rename and no whole-file reread; thumbnails and metadata remain asynchronous.
+- Persist the upload destination in browser localStorage and Mac UserDefaults per stable paired-device ID. Restore Clipboard, Downloads, Desktop, or Documents across QR scans, network/transport changes, and restarts without storing the bearer token.
+- Folder destinations publish a native file URL to the Mac clipboard for immediate paste while retaining direct-to-disk delivery.
+- Keep the maximum-compatible RFC 6455 handshake, authenticated preconnect, Origin/session ownership checks, bounded memory, and duplicate-upload protection.
+
 # macOS LAB 0.2.95 — maximum handshake compatibility
 - Accept RFC 6455 header ordering/casing/list whitespace, fragmented HTTP upgrade reads, optional extensions/subprotocols for ticket-authenticated preconnects, and IPv6 ULA QR addresses.
 - Add QR-session-bound WebSocket preconnect tickets with adaptive timeout/retry, ping/pong handling, and immediate HTTP Parallel fallback when the socket is not ready.
