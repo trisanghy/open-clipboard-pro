@@ -953,7 +953,7 @@ final class OCPPhoneUpload {
         peakReceiveRate=max(peakReceiveRate,rate)
         return rate
     }
-    func transferReport()->[String:Any]{
+    func transferReport(activeConnectionCount:Int?=nil)->[String:Any]{
         let now=ProcessInfo.processInfo.systemUptime
         let rate=receiveRate(now)
         let checksumNanos=binaryChecksumNanos+parallelChecksumNanos
@@ -975,7 +975,11 @@ final class OCPPhoneUpload {
             "receiveMBps":rate,
             "averageReceiveMBps":Double(payloadReceived)/max(0.001,now-(firstPayloadTime ?? now))/1_000_000,
             "peakReceiveMBps":peakReceiveRate,
+            // Distinguish connections currently held by the session from
+            // the total unique payload connections observed during this upload.
             "tcpConnections":payloadConnections.count,
+            "activeTCPConnections":activeConnectionCount ?? payloadConnections.count,
+            "totalTCPConnections":payloadConnections.count,
             "receiverQueueDepth":binaryQueueDepth,
             "bufferedBytes":binaryBufferedBytes+orderedHashPendingBytes,
             "peakBufferedBytes":binaryPeakBufferedBytes,
@@ -2131,7 +2135,7 @@ private final class OCPPhoneSession:ObservableObject {
             guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics" || parts[2]=="resume"),let key=UUID(uuidString:String(parts[1])),
                   let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
             if parts[2]=="resume"{guard let offset=pending.binaryResumeOffset,Date().timeIntervalSince(pending.lastActivity)<45 else{problem(c,id,409,"resume_unavailable");return};reply(c,id,200,"text/plain",Data(String(offset).utf8));return}
-            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport())) ?? Data());return}
+            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport(activeConnectionCount:connections.count))) ?? Data());return}
             reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
         }
         if method=="POST" && path.hasPrefix("/upload/") {
@@ -2666,6 +2670,7 @@ function showTransferMetrics(report){
  summary.hidden=false;details.hidden=false;
  summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
  if(Number.isFinite(report.receiveMBps))summary.textContent+=" · Mac: "+report.receiveMBps.toFixed(1)+" MB/s now / "+report.averageReceiveMBps.toFixed(1)+" avg / "+report.peakReceiveMBps.toFixed(1)+" peak";
+ if(Number.isFinite(report.activeTCPConnections))summary.textContent+=" · TCP: "+report.activeTCPConnections+" active / "+(report.totalTCPConnections||report.activeTCPConnections)+" total";
  if(Number.isFinite(report.receiverQueueDepth))summary.textContent+=" · RX queue: "+report.receiverQueueDepth+" · buffer: "+Math.round((report.bufferedBytes||0)/1048576)+" MiB";
  if(Number.isFinite(report.checksumMBps))summary.textContent+=" · SHA: "+report.checksumMBps.toFixed(1)+" MB/s · disk: "+(report.diskWriteMBps||0).toFixed(1)+" MB/s";
  if(Array.isArray(report.results))summary.textContent+=" · "+report.results.map(r=>(r.transport||"HTTP")+" "+r.lanes+": "+r.mbps.toFixed(1)+" MB/s").join(" / ");
