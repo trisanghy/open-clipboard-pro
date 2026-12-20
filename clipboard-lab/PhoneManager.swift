@@ -1155,7 +1155,7 @@ private final class OCPPhoneSession:ObservableObject {
                     }
                 }
                 if streaming {
-                    guard transfer == nil,let streamID=streamID,
+                    guard headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty,transfer == nil,let streamID=streamID,
                           let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,!pending.parallel,
                           Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
                     pending.streamOwner=id
@@ -1648,12 +1648,12 @@ async function uploadFiles(prepare){
     }
     const hashFor=async(data,worker)=>{
      if(!worker)return {hash:await segmentSHA256(data),data};
-     return new Promise((resolve,reject)=>{worker.onmessage=e=>e.data.error?reject(Error(e.data.error)):resolve(e.data);worker.onerror=()=>reject(Error("SHA worker failed"));worker.postMessage(data,[data])});
+     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{worker.terminate();reject(Error("SHA worker timeout"))},30000);const finish=(error,result)=>{clearTimeout(timer);worker.onmessage=null;worker.onerror=null;error?reject(error):resolve(result)};worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);worker.onerror=()=>finish(Error("SHA worker failed"));try{worker.postMessage(data,[data])}catch(e){finish(e)}});
     };
     const lane=async(worker)=>{
      while(!stopped&&cursor<f.size){
       checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
-      let data=await f.slice(offset,end).arrayBuffer();let hash;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}
+      let data=await f.slice(offset,end).arrayBuffer();let hash;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{if(worker){worker.terminate();worker=null}if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}
       for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");committed+=end-offset;progress(committed);break}catch(e){if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
      }
     };
