@@ -38,7 +38,7 @@ if [[ "$mode" == --ci ]]; then
     local channel="$1" pointer_branch folder revision raw result
     if [[ "$channel" == arm64 ]]; then pointer_branch=updates/ocp-lab-arm64; folder=macos-arm64
     else pointer_branch=updates/ocp-lab-universal; folder=macos; fi
-    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/$pointer_branch/verified-update.json" -o "$work/$channel-pointer.json" || return 1
+    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/$pointer_branch/verified-update.json?refresh=$(date +%s)-$-$RANDOM" -o "$work/$channel-pointer.json" || { echo "LAB $channel pointer unavailable; cannot verify latest build." >&2; return 1; }
     revision=$(osascript -l JavaScript - "$work/$channel-pointer.json" <<'JXA'
 ObjC.import('Foundation');
 function run(a){const p=JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],$.NSUTF8StringEncoding,null)));if(p.schema!==1||!/^[a-f0-9]{40}$/.test(p.revision)||!p.preview)throw Error('Invalid verified pointer');return p.revision;}
@@ -46,7 +46,7 @@ JXA
     ) || return 1
     [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || return 1
     raw="https://raw.githubusercontent.com/$repo/$revision/$folder"
-    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "$raw/latest.json" -o "$work/$channel-preview.json" || return 1
+    curl -fsSL --connect-timeout 5 --max-time 15 --proto '=https' --proto-redir '=https' "$raw/latest.json" -o "$work/$channel-preview.json" || { echo "LAB $channel immutable manifest unavailable." >&2; return 1; }
     result=$(osascript -l JavaScript - "$work/$channel-preview.json" "$work/$channel-pointer.json" "$channel" <<'JXA'
 ObjC.import('Foundation');
 function run(a){const read=f=>JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f,$.NSUTF8StringEncoding,null)));const p=read(a[0]),q=read(a[1]).preview;const wanted=a[2];if(wanted==='arm64'?(p.architecture!=='arm64'||q.architecture!=='arm64'):(p.architecture!==undefined&&p.architecture!=='universal'||q.architecture!==undefined&&q.architecture!=='universal'))throw Error('Architecture mismatch');if(!/^\d+\.\d+\.\d+$/.test(p.version)||!/^[a-f0-9]{64}$/.test(p.sha256)||!/^[a-f0-9]{40}$/.test(p.source_sha)||![p.build,p.run_id,p.run_attempt].every(n=>Number.isSafeInteger(n)&&n>0)||!['version','sha256','source_sha','build','run_id','run_attempt'].every(k=>p[k]===q[k]))throw Error('Invalid or mismatched verified CI metadata');return [p.version,p.sha256,p.source_sha,p.build,p.run_attempt].join('\n');}
@@ -57,8 +57,10 @@ JXA
   }
   candidate universal & universal_pid=$!
   if [[ "$native" == arm64 && "$force_universal" == 0 ]]; then candidate arm64 & arm_pid=$!; else arm_pid=""; fi
-  wait "$universal_pid" || true
-  if [[ -n "$arm_pid" ]]; then wait "$arm_pid" || true; fi
+  failed=0
+  wait "$universal_pid" || failed=1
+  if [[ -n "$arm_pid" ]]; then wait "$arm_pid" || failed=1; fi
+  if [[ "$failed" == 1 ]]; then echo "Cannot establish latest verified LAB build; refusing older fallback. Retry later." >&2; exit 1; fi
   # Numeric version/build comparison; on equal builds choose smaller native ARM64.
   channel=$(osascript -l JavaScript - "$work" <<'JXA'
 ObjC.import('Foundation');
@@ -84,7 +86,7 @@ JXA
   source=$(sed -n '3p' "$result")
   build=$(sed -n '4p' "$result")
   url=$(sed -n '6p' "$result")
-  echo "Selected $channel: verified CI $tag build $build"
+  echo "Latest verified LAB / downloading $channel: $tag build $build commit $source"
 
 else
 # Use the public API by default. CI may supply an optional GitHub token.
