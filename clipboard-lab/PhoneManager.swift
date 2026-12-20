@@ -535,6 +535,7 @@ final class OCPBinarySegmentWriter {
     private let handle:FileHandle
     private let size:Int64
     private let lock=NSLock()
+    private var closed=false
     init(file:URL,size:Int64)throws {
         guard size>=0 else{throw CocoaError(.fileWriteUnknown)}
         self.size=size
@@ -546,10 +547,12 @@ final class OCPBinarySegmentWriter {
               SHA256.hash(data:data).elementsEqual(sha256) else{throw CocoaError(.fileWriteUnknown)}
 
         lock.lock();defer{lock.unlock()}
+        guard !closed else{throw CocoaError(.fileWriteUnknown)}
         try handle.seek(toOffset:UInt64(offset))
         try handle.write(contentsOf:data)
     }
-    deinit{try? handle.close()}
+    func close(){lock.lock();defer{lock.unlock()};guard !closed else{return};closed=true;try? handle.close()}
+    deinit{close()}
 }
 
 // One upload at a time, sequential chunks, private temporary storage, atomic import.
@@ -568,6 +571,34 @@ final class OCPPhoneUpload {
     private(set) var binaryOwner:UUID?
     private var binaryWriter:OCPBinarySegmentWriter?
     private var binarySegments:[Int64:Data]=[:]
+    private let binaryIO=DispatchQueue(label:"ocp.phone.binary.io",qos:.userInitiated)
+    private var binaryWriting=false
+    // Session state is confined to the main queue; cancellation invalidates ownership before waiting for disk I/O.
+    @discardableResult func cancelBinary(_ owner:UUID)->Bool {
+        guard binaryOwner==owner else{return false}
+        closed=true
+        binaryIO.sync {binaryWriter?.close()}
+        binaryWriter=nil;binarySegments.removeAll();try? handle.close()
+        try? FileManager.default.removeItem(at:folder)
+        binaryOwner=nil;return true
+    }
+    func acceptBinaryAsync(_ owner:UUID,offset:Int64,payload:Data,sha256:Data,completion:@escaping (String)->Void){
+        guard binaryOwner==owner,!closed,!binaryWriting,let writer=binaryWriter else{completion("invalid_session");return}
+        guard offset>=0,offset<size,offset%segmentBytes==0,Int64(payload.count)==min(segmentBytes,size-offset) else{completion("invalid_offset");return}
+        if let old=binarySegments[offset]{completion(old==sha256 && SHA256.hash(data:payload).elementsEqual(sha256) ? "ack":"invalid_overlap");return}
+        binaryWriting=true
+        binaryIO.async { [self] in
+            let result:String
+            if sha256.count != 32 || !SHA256.hash(data:payload).elementsEqual(sha256){result="invalid_checksum"}
+            else{do{try writer.write(payload,offset:offset,sha256:sha256);result="ack"}catch{result="upload_storage"}}
+            DispatchQueue.main.async { [self] in
+                binaryWriting=false
+                guard binaryOwner==owner,!closed else{completion("invalid_session");return}
+                if result=="ack"{binarySegments[offset]=sha256;received+=Int64(payload.count);lastActivity=Date()}
+                completion(result)
+            }
+        }
+    }
     func beginBinary(_ owner:UUID)throws {
         guard binaryOwner==nil,streamOwner==nil,!closed,!streamWriting,inFlight.isEmpty,received==0 else{throw CocoaError(.fileWriteUnknown)}
         binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwner=owner
@@ -581,8 +612,8 @@ final class OCPPhoneUpload {
         binarySegments[offset]=sha256;received+=Int64(payload.count);lastActivity=Date();return "ack"
     }
     func endBinary(_ owner:UUID)->Bool {
-        guard binaryOwner==owner,received==size else{return false}
-        binaryWriter=nil;binaryOwner=nil;parallel=false;return true
+        guard binaryOwner==owner,!closed,!binaryWriting,received==size else{return false}
+        binaryWriter?.close();binaryWriter=nil;binarySegments.removeAll();binaryOwner=nil;parallel=false;return true
     }
     var parallel=false
     var saveToDownloads=false
@@ -1141,6 +1172,7 @@ private final class OCPPhoneSession:ObservableObject {
         listener?.cancel();listener=nil
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
+        if let pending=upload,let owner=pending.binaryOwner{pending.cancelBinary(owner)}
         connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
@@ -1154,7 +1186,7 @@ private final class OCPPhoneSession:ObservableObject {
         } else if let directory=tunnelDirectory {try? FileManager.default.removeItem(at:directory)}
         tunnel=nil;tunnelDirectory=nil
     }
-    private func close(_ id:UUID) { if upload?.streamOwner==id || upload?.binaryOwner==id {upload=nil};continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
+    private func close(_ id:UUID) { if let pending=upload,pending.binaryOwner==id {pending.cancelBinary(id);upload=nil};if upload?.streamOwner==id {upload=nil};continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connections.removeValue(forKey:id)?.cancel() }
     private func checkIdle(_ id:UUID){
         DispatchQueue.main.asyncAfter(deadline:.now()+30){[weak self] in
             guard let self,let last=self.lastActivity[id],self.connections[id] != nil else{return}
@@ -1319,11 +1351,14 @@ private final class OCPPhoneSession:ObservableObject {
                         send("complete"){self.close(id)};return
                     }
                     guard let segment=Self.parseBinaryFileSegment(payload,fileSize:pending.size) else{
+                        pending.cancelBinary(id);if self.upload === pending{self.upload=nil}
                         send("error:invalid_segment_or_checksum"){self.close(id)};return
                     }
-                    let result=pending.acceptBinary(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256)
-                    if result=="ack"{send("ack:"+String(segment.offset)){consume(b)}}
-                    else{send("error:"+result){self.close(id)}}
+                    pending.acceptBinaryAsync(id,offset:segment.offset,payload:segment.payload,sha256:segment.sha256){result in
+                        guard self.active,self.isUnexpired,self.upload === pending,pending.binaryOwner==id,self.connections[id] != nil else{self.close(id);return}
+                        if result=="ack"{send("ack:"+String(segment.offset)){consume(b)}}
+                        else{pending.cancelBinary(id);if self.upload === pending{self.upload=nil};send("error:"+result){self.close(id)}}
+                    }
                     return
                 }
             }
@@ -1503,7 +1538,10 @@ private final class OCPPhoneSession:ObservableObject {
                 // Idempotent finish: send the current shared list again without importing twice.
             } else {
             guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
-            if pending.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
+            if let owner=pending.binaryOwner {
+                if parts[2]=="cancel"{close(owner);reply(c,id,200,"text/plain",Data());return}
+                problem(c,id,409,"upload_busy");return
+            }
             if parts[2]=="cancel" {upload=nil;reply(c,id,200,"text/plain",Data());return}
             if let owner=pending.streamOwner,owner != id {problem(c,id,409,"upload_busy");return}
             if parts[2]=="finish" {
