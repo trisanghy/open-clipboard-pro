@@ -63,10 +63,17 @@ foreach ($arch in @('i686','x86_64')) {
   $env:OCP_CI_DATA_DIR = Join-Path $env:RUNNER_TEMP ('ocp-' + $arch + '-' + [Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $env:OCP_CI_DATA_DIR | Out-Null
   $exe=(Resolve-Path "dist/OpenClipboardPro-$arch.exe").Path
-  $test=Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
+  Write-Host "BEGIN $arch self-test"
+  $test=Start-Process -FilePath $exe -ArgumentList '--self-test' -PassThru
+  if (!$test.WaitForExit(30000)) {
+    Stop-Process -Id $test.Id -Force -ErrorAction SilentlyContinue
+    throw "Serialization/DPAPI test timed out for $arch"
+  }
   if ($test.ExitCode -ne 0) { throw "Serialization/DPAPI test failed for $arch : $($test.ExitCode)" }
+  Write-Host "PASS $arch self-test"
   $p=$null
   try {
+    Write-Host "BEGIN $arch UI launch"
     $p=Start-Process -FilePath $exe -PassThru
     Wait-For { !$p.HasExited -and [OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value) -ne [IntPtr]::Zero } "launch $arch"
     $h=[OCPTest]::FindWindow('OpenClipboardProWin32',[NullString]::Value)
