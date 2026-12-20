@@ -4,8 +4,9 @@ on:
     branches: [main]
     paths:
       - 'clipboard-lab/**'
+      - '!clipboard-lab/windows/**'
       - 'tools/ci/**'
-      - '.github/workflows/clipboard-windows.yml'
+      - '!tools/ci/windows-*'
       - '.github/workflows/clipboard-lab.yml'
       - '.github/workflows/verified-update-pointer.yml'
   workflow_dispatch:
