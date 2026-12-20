@@ -604,7 +604,7 @@ final class OCPPhoneUpload {
     // bounded so a fast network cannot turn the receiver into an unbounded allocator.
     private var binaryQueue:[BinaryQueuedSegment]=[]
     private var binaryPending:[Int64:Data]=[:]
-    private var binaryCompletions:[Int64:(String)->Void]=[:]
+    private var binaryCompletions:[Int64:[(String)->Void]]=[:]
     private var binaryBufferedBytes:Int64=0
     private var binaryActive=0
     static let binaryReceiverBufferLimit:Int64 = {
@@ -705,7 +705,7 @@ final class OCPPhoneUpload {
         for item in queued {
             binaryBufferedBytes=max(0,binaryBufferedBytes-Int64(item.payload.count))
             binaryPending.removeValue(forKey:item.offset)
-            if let callback=binaryCompletions.removeValue(forKey:item.offset){callbacks.append(callback)}
+            if let waiting=binaryCompletions.removeValue(forKey:item.offset){callbacks.append(contentsOf:waiting)}
         }
         binarySegments.removeAll(keepingCapacity:true)
         resetOrderedWholeHash()
@@ -719,7 +719,7 @@ final class OCPPhoneUpload {
         binaryActive=max(0,binaryActive-1)
         binaryBufferedBytes=max(0,binaryBufferedBytes-Int64(item.payload.count))
         binaryPending.removeValue(forKey:item.offset)
-        let callback=binaryCompletions.removeValue(forKey:item.offset)
+        let callbacks=binaryCompletions.removeValue(forKey:item.offset) ?? []
         let finalResult: String
         if result=="ack",!closed,!binaryOwnerIDs.isEmpty {
             binarySegments[item.offset]=item.sha256
@@ -733,7 +733,7 @@ final class OCPPhoneUpload {
         } else {
             finalResult=result
         }
-        callback?(finalResult)
+        for callback in callbacks {callback(finalResult)}
         maybeCleanupBinary()
         pumpBinary()
     }
@@ -783,17 +783,22 @@ final class OCPPhoneUpload {
             completion("invalid_offset");return true
         }
         if let old=binarySegments[offset] {
-            completion(old==sha256 ? "ack":"invalid_overlap");return true
+            guard old==sha256 else{completion("invalid_overlap");return true}
+            guard Data(SHA256.hash(data:payload))==sha256 else{completion("invalid_checksum");return true}
+            lastActivity=Date();completion("ack");return true
         }
         if let pending=binaryPending[offset] {
-            if pending != sha256 {completion("invalid_overlap")}
-            return true // identical duplicate is already owned by the first queued frame
+            guard pending==sha256 else{completion("invalid_overlap");return true}
+            guard Data(SHA256.hash(data:payload))==sha256 else{completion("invalid_checksum");return true}
+            guard (binaryCompletions[offset]?.count ?? 0)<32 else{return false}
+            binaryCompletions[offset,default:[]].append(completion)
+            return true
         }
         guard binaryCanAccept(owner,bytes:payload.count) else{return false}
         recordPayload(payload.count,connection:owner)
         let item=BinaryQueuedSegment(offset:offset,payload:payload,sha256:sha256,queuedAt:ProcessInfo.processInfo.systemUptime)
         binaryPending[offset]=sha256
-        binaryCompletions[offset]=completion
+        binaryCompletions[offset]=[completion]
         binaryQueue.append(item)
         binaryBufferedBytes+=Int64(payload.count)
         noteBinaryPipelineActivity()
@@ -845,8 +850,9 @@ final class OCPPhoneUpload {
     func acceptBinary(_ owner:UUID,offset:Int64,payload:Data,sha256:Data)->String {
         guard ownsBinary(owner),let writer=binaryWriter else{return "invalid_session"}
         guard offset>=0,offset<size,offset%segmentBytes==0,Int64(payload.count)==min(segmentBytes,size-offset) else{return "invalid_offset"}
-        if let old=binarySegments[offset]{return old==sha256 ? "ack":"invalid_overlap"}
         guard sha256.count==32,Data(SHA256.hash(data:payload)).elementsEqual(sha256) else{return "invalid_checksum"}
+        if let old=binarySegments[offset]{return old==sha256 ? "ack":"invalid_overlap"}
+        if let pending=binaryPending[offset]{return pending==sha256 ? "upload_busy":"invalid_overlap"}
         do{try writer.writeVerified(payload,offset:offset)}catch{return "upload_storage"}
         binarySegments[offset]=sha256;recordOrderedWholeHash(offset,payload);received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
     }
