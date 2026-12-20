@@ -172,10 +172,10 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
   return {status:200,text:String(active.received)}
  }
  class FakeXHR {
-  constructor(){this.status=0;this.upload={}}
+  constructor(){this.status=0;this.upload={};this.headers={}}
   open(method,path){this.path=path}
-  setRequestHeader(){}
-  send(buffer){if(this.path.startsWith('/upload-stream/')){streams++;assert(buffer instanceof Blob);buffer.arrayBuffer().then(raw=>{if(streamFail){active.received=1024;active.chunks=[Buffer.from(raw).subarray(0,1024)];this.onerror();return}assert.equal(raw.byteLength,active.size);completed.push({name:active.name,data:Buffer.from(raw)});active=null;this.status=200;this.responseText=JSON.stringify({items:[]});this.onload()});return}const res=handle(this.path,buffer);queueMicrotask(()=>{if(res.abort)this.onabort();else if(res.error)this.onerror();else{this.status=res.status;this.responseText=res.text;this.onload()}})}
+  setRequestHeader(key,value){this.headers[key]=value}
+  send(buffer){if(this.path.startsWith('/upload-stream/')){streams++;assert(buffer instanceof Blob);buffer.arrayBuffer().then(raw=>{if(streamFail){active.received=1024;active.chunks=[Buffer.from(raw).subarray(0,1024)];this.onerror();return}assert.equal(raw.byteLength,active.size);assert.equal(this.headers["X-OCP-SHA256"],crypto.createHash("sha256").update(Buffer.from(raw)).digest("hex"));completed.push({name:active.name,data:Buffer.from(raw)});active=null;this.status=200;this.responseText=JSON.stringify({items:[]});this.onload()});return}const res=handle(this.path,buffer);queueMicrotask(()=>{if(res.abort)this.onabort();else if(res.error)this.onerror();else{this.status=res.status;this.responseText=res.text;this.onload()}})}
   abort(){this.onabort()}
  }
  const fetch=async(path,opts)=>{const res=handle(path,opts.body);if(res.error||res.abort)throw Error('connection lost');return {status:res.status,ok:true,text:async()=>res.text}};
@@ -195,7 +195,7 @@ function harness({ua,platform='',touch=0,expectedChunk,failures=0,dropAfterCommi
   if(path.endsWith('/cancel')){cancels++;active=null;return response('')}
   if(path.endsWith('/finish')){
    finishAttempts++;
-   if(active){if(active.received!==active.size){const e=Error('incomplete');e.code='incomplete_file';e.http=409;throw e}completed.push({name:active.name,data:Buffer.concat(active.parallel?[...active.segments.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]):active.chunks)});active=null;}
+   if(active){if(active.received!==active.size){const e=Error('incomplete');e.code='incomplete_file';e.http=409;throw e}const contents=Buffer.concat(active.parallel?[...active.segments.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]):active.chunks);assert.equal(opts.headers["X-OCP-SHA256"],crypto.createHash("sha256").update(contents).digest("hex"));completed.push({name:active.name,data:contents});active=null;}
    if(dropFinish&&!finishDropped){finishDropped=true;throw Error('lost finish response')}
    return response('',{items:[]});
   }
@@ -431,6 +431,22 @@ const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstalle
  precondition(upload.acceptBinary(owner,offset:1,payload:Data([9]),sha256:Data(SHA256.hash(data:Data([9]))))=="invalid_offset")
  let actual=try Data(contentsOf:upload.file);precondition(actual==bytes)
  precondition(upload.endBinary(owner));try upload.finish()
+ let integrity=try OCPPhoneUpload(name:"require-digest",size:8)
+ integrity.requireWholeFileVerification=true
+ try integrity.append(bytes,offset:0)
+ do {try integrity.finish();fatalError("unverified HTTP published")} catch {}
+ var validity:Bool?
+ integrity.verifyWholeFileAsync(String(repeating:"0",count:64)){validity=$0}
+ let verifyDeadline=Date().addingTimeInterval(5)
+ while validity==nil && Date()<verifyDeadline{RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(validity==false && integrity.verifiedWholeHash==nil)
+ validity=nil
+ integrity.verifyWholeFileAsync(hash.map{String(format:"%02x",$0)}.joined()){validity=$0}
+ let correctDeadline=Date().addingTimeInterval(5)
+ while validity==nil && Date()<correctDeadline{RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+ precondition(validity==true && integrity.verifiedWholeHash != nil)
+ try integrity.finish()
+ print("PASS: HTTP whole-file SHA-256 required before publication")
  let failing=try OCPPhoneUpload(name:"fail",size:8)
  try failing.beginBinary(owner);try failing.failForTest()
  precondition(failing.acceptBinary(owner,offset:0,payload:bytes,sha256:hash)=="upload_storage")

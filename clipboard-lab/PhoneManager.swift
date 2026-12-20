@@ -797,14 +797,20 @@ final class OCPPhoneUpload {
         binarySegments[offset]=sha256;received+=Int64(payload.count);advanceBinaryContiguous();lastActivity=Date();return "ack"
     }
 
+    var requireWholeFileVerification=false
+    private(set) var verifiedWholeHash:String?
+    private(set) var wholeVerificationInProgress=false
     func verifyWholeFileAsync(_ expected:String,completion:@escaping (Bool)->Void){
         let normalized=expected.lowercased()
-        guard normalized.count==64,normalized.allSatisfy({$0.isNumber || ("a"..."f").contains($0)}) else{completion(false);return}
+        guard normalized.utf8.count==64,normalized.utf8.allSatisfy({(48...57).contains($0) || (97...102).contains($0)}),!closed,!streamWriting,inFlight.isEmpty,binaryPipelineIdle,received==size else{completion(false);return}
+        if let verifiedWholeHash{completion(verifiedWholeHash==normalized);return}
+        guard !wholeVerificationInProgress else{completion(false);return}
+        wholeVerificationInProgress=true
         binaryIO.async { [weak self] in
             guard let self else{return}
             var valid=false
             do{
-                try? self.handle.synchronize()
+                try self.handle.synchronize()
                 let reader=try FileHandle(forReadingFrom:self.file)
                 var hasher=SHA256()
                 while true {
@@ -816,7 +822,12 @@ final class OCPPhoneUpload {
                 let actual=Data(hasher.finalize()).map{String(format:"%02x",$0)}.joined()
                 valid=actual==normalized
             }catch{valid=false}
-            DispatchQueue.main.async{completion(valid)}
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.wholeVerificationInProgress=false
+                if valid{self.verifiedWholeHash=normalized}
+                completion(valid)
+            }
         }
     }
 
@@ -877,7 +888,7 @@ final class OCPPhoneUpload {
     }
     let segmentBytes:Int64
     func appendSegment(_ data:Data,offset:Int64,hash:String,completion:@escaping (Int)->Void){
-        guard parallel,!closed,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
+        guard parallel,!closed,!wholeVerificationInProgress,verifiedWholeHash==nil,offset>=0,offset<size,offset%segmentBytes==0,Int64(data.count)==min(segmentBytes,size-offset),hash.count==64 else{completion(400);return}
         guard !inFlight.contains(offset),inFlight.count<8 else{completion(409);return}
         inFlight.insert(offset);lastActivity=Date()
         Self.segmentHashQueue.async { [self] in
@@ -918,12 +929,12 @@ final class OCPPhoneUpload {
         }catch{try? fm.removeItem(at:folder);throw error}
     }
     func append(_ data:Data,offset:Int64,streaming:Bool=false)throws {
-        guard !closed,!binaryNeedsVerification,!streamWriting,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,verifiedWholeHash==nil,!streamWriting,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
         try handle.write(contentsOf:data);lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
     }
     // Keep file I/O off the session queue; publish committed offsets only on main.
     func appendStream(_ data:Data,completion:@escaping (Error?)->Void){
-        guard !closed,!binaryNeedsVerification,!streamWriting,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{completion(CocoaError(.fileWriteUnknown));return}
+        guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,verifiedWholeHash==nil,!streamWriting,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{completion(CocoaError(.fileWriteUnknown));return}
         recordPayload(data.count,connection:streamOwner)
         streamWriting=true
         streamIO.async { [self] in
@@ -937,7 +948,7 @@ final class OCPPhoneUpload {
         }
     }
     func finish()throws {
-        guard !closed,!binaryNeedsVerification,!streamWriting,inFlight.isEmpty,received==size else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,(!requireWholeFileVerification||verifiedWholeHash != nil),!streamWriting,inFlight.isEmpty,received==size else{throw CocoaError(.fileWriteUnknown)}
         try handle.synchronize();try handle.close();closed=true
     }
     deinit{try? handle.close();try? FileManager.default.removeItem(at:folder)}
@@ -1869,7 +1880,7 @@ private final class OCPPhoneSession:ObservableObject {
                 do{
                     let requestedSegment=Int64(headers["x-ocp-segment-bytes"] ?? "") ?? 4*1024*1024
                     guard requestedSegment<=OCPPhoneUpload.binaryReceiverBufferLimit else{problem(c,id,400,"invalid_segment");return}
-                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment);pending.parallel=headers["x-ocp-parallel"]=="2";pending.saveToDownloads=headers["x-ocp-destination"]=="downloads";upload=pending
+                    let pending=try OCPPhoneUpload(name:name,size:size,segmentBytes:requestedSegment);pending.parallel=headers["x-ocp-parallel"]=="2";pending.requireWholeFileVerification=headers["x-ocp-verify-whole"]=="1";pending.saveToDownloads=headers["x-ocp-destination"]=="downloads";upload=pending
                     reply(c,id,200,"text/plain",Data(pending.id.uuidString.utf8))
                 }catch{reply(c,id,507,"text/plain",Data())};return
             }
@@ -1888,6 +1899,20 @@ private final class OCPPhoneSession:ObservableObject {
             if parts[2]=="finish" {
                 if !pending.saveToDownloads,let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard body.isEmpty,pending.received==pending.size else{problem(c,id,409,"incomplete_file");return}
+                if pending.requireWholeFileVerification || headers["x-ocp-sha256"] != nil {
+                    guard let expected=headers["x-ocp-sha256"]?.lowercased(),expected.utf8.count==64,expected.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)}) else{problem(c,id,422,"whole_checksum_required");return}
+                    if let verified=pending.verifiedWholeHash {
+                        guard verified==expected else{problem(c,id,422,"whole_checksum_mismatch");return}
+                    }else{
+                        guard !pending.wholeVerificationInProgress else{problem(c,id,409,"paste_busy");return}
+                        pending.verifyWholeFileAsync(expected){[weak self] valid in
+                            guard let self,self.active,self.isUnexpired,self.upload === pending else{return}
+                            guard valid else{self.upload=nil;self.problem(c,id,422,"whole_checksum_mismatch");return}
+                            guard self.connections[id] != nil else{return}
+                            self.route(c,id,method,path,headers,body)
+                        };return
+                    }
+                }
                 do{
                     try pending.finish()
                     if pending.saveToDownloads {
@@ -2369,6 +2394,23 @@ async function wholeFileSHA256(file,chunkBytes=4*1024*1024){
  }
  return hasher.digest();
 }
+async function verifiedFileSHA256(file){
+ if(typeof Worker!=="function"||typeof URL==="undefined"||typeof URL.createObjectURL!=="function"||!(file instanceof Blob))return wholeFileSHA256(file);
+ let worker,url;
+ try{
+  url=URL.createObjectURL(new Blob([IncrementalSHA256.toString()+';onmessage=async e=>{try{const f=e.data,h=new IncrementalSHA256();for(let p=0;p<f.size;p+=4194304){h.update(new Uint8Array(await f.slice(p,Math.min(f.size,p+4194304)).arrayBuffer()));postMessage({progress:p})}postMessage({hash:h.digest()})}catch(e){postMessage({error:String(e)})}}'],{type:"text/javascript"}));
+  worker=new Worker(url);
+  return await new Promise((resolve,reject)=>{
+   let last=Date.now(),done=false;
+   const finish=(error,hash)=>{if(done)return;done=true;clearInterval(timer);error?reject(error):resolve(hash)};
+   const timer=setInterval(()=>{try{checkUploadCancelled();if(Date.now()-last>30000)throw Error("Whole-file hash worker timeout")}catch(e){finish(e)}},250);
+   worker.onmessage=e=>{last=Date.now();if(e.data.error)finish(Error(e.data.error));else if(e.data.hash)finish(null,e.data.hash)};
+   worker.onerror=()=>finish(Error("Whole-file hash worker failed"));
+   try{worker.postMessage(file)}catch(e){finish(e)}
+  })
+ }catch(e){checkUploadCancelled();return wholeFileSHA256(file)}
+ finally{if(worker)worker.terminate();if(url)URL.revokeObjectURL(url)}
+}
 function binaryRateGuard(reference=31.55){
  let slow=0;
  return {observe(bytes,elapsedMs){if(elapsedMs<2000||bytes<=0)return false;const rate=bytes/elapsedMs/1000;slow=rate<reference*.8?slow+1:0;return slow>=3}};
@@ -2442,7 +2484,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024,resu
    if(overdue){if(overdue.retries>=2)throw Error("Binary ACK timeout");overdue.retries++;metrics.retries++;window.limit=controller.observe(0,0,true);await send(overdue);continue}
    const idle=performance.now();await pause(100);if(window.bytes<window.limit)metrics.starvationMs+=performance.now()-idle;
   }
-  check();const hashStarted=performance.now();wholeHash=await wholeFileSHA256(file);metrics.wholeFileSHA256=wholeHash;metrics.hashMs=(metrics.hashMs||0)+performance.now()-hashStarted;finishing=true;ws.send("finish:"+wholeHash);const finishDeadline=Date.now()+60000;
+  check();const hashStarted=performance.now();wholeHash=await verifiedFileSHA256(file);metrics.wholeFileSHA256=wholeHash;metrics.hashMs=(metrics.hashMs||0)+performance.now()-hashStarted;finishing=true;ws.send("finish:"+wholeHash);const finishDeadline=Date.now()+60000;
   while(!complete){check();if(Date.now()>finishDeadline)throw Error("Binary completion timeout");await pause(100)}
   return wholeHash;
  }finally{pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
@@ -2518,7 +2560,7 @@ async function uploadFiles(prepare){
   if(binaryExperimental){parallel=false;fallbackReason=""}
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
-  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{})}};
+  const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Verify-Whole":"1","X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{}),...(binaryExperimental?{"X-OCP-Segment-Bytes":String(binaryChunkBytes)}:{})}};
   const sessionStart=Date.now();
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
@@ -2527,7 +2569,7 @@ async function uploadFiles(prepare){
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
   let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
   let transferMode=binaryExperimental?"Binary WebSocket":parallel?"HTTP Parallel":ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
-  let liveTransfer={},receiverMetrics={},metricsPending=false,lastMetricsPoll=0;
+  let liveTransfer={},receiverMetrics={},metricsPending=false,lastMetricsPoll=0,expectedWholeHash=null,completedTransferMetrics={};
   let activeTransport=binaryExperimental?"binary-websocket":parallel?"http-parallel":"legacy-compatibility",fallbackLevel=binaryExperimental?1:parallel?2:3,peakMBps=0,rateAt=Date.now(),rateBytes=0;
   const diagnostics=(report={})=>({...report,requestedTransport,activeTransport,transport:activeTransport,fallbackLevel,fallbackReason,sustainedMBps:(report.acknowledgedBytes??report.bytes??0)/Math.max(1,report.elapsedMs??Date.now()-started)/1000,peakMBps:Math.max(peakMBps,report.peakMBps||0),retryCount:report.retries||0,resumeOffset:report.resumedBytes||0});
   const resetRate=()=>{lastPaint=0;lastMetricsPoll=0;peakMBps=0;rateAt=Date.now();rateBytes=0;firstSendMs=null};
@@ -2625,14 +2667,15 @@ async function uploadFiles(prepare){
     }catch(e){stopped=true;failure=failure||e}finally{clearInterval(timer);await Promise.allSettled(Array.from(running));ring.fill(undefined)}
     if(failure)throw failure;
    }catch(error){checkUploadCancelled();if(error.http===403)throw error;try{await request(path+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}delete options.headers["X-OCP-Parallel"];delete options.headers["X-OCP-Segment-Bytes"];upload=await (await request("/upload/start",options)).text();if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");path="/upload/"+upload;parallel=false;transportHealth.parallelFailure="HTTP Parallel fallback: "+String(error.message||error);fallbackReason=[fallbackReason,transportHealth.parallelFailure].filter(Boolean).join(" → ");activeTransport="legacy-compatibility";fallbackLevel=3;transferMode="Legacy Compatibility";liveTransfer={};receiverMetrics={};started=Date.now();resetRate();progress(0);
-   }finally{workers.forEach(w=>w.terminate());if(parallel){const report=diagnostics({...receiverMetrics,...liveTransfer,...metrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:internet?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,elapsedMs:Date.now()-started});console.info("OCP transfer metrics",report);showTransferMetrics(report)}}
+   }finally{workers.forEach(w=>w.terminate());if(parallel){const report=diagnostics({...receiverMetrics,...liveTransfer,...metrics,acknowledgedBytes:metrics.bytes,protocol:transferMode,lanes:internet?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,elapsedMs:Date.now()-started});completedTransferMetrics=report;console.info("OCP transfer metrics",report);showTransferMetrics(report)}}
   }
   if(!parallel&&!transportHealth.parallelFailure&&!transportHealth.binaryFailure&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0){
    transferMode="Streaming";activeTransport="http-stream";started=Date.now();resetRate();progress(0);
    try{
+    expectedWholeHash=await verifiedFileSHA256(f);
     const result=await new Promise((resolve,reject)=>{
      const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST","/upload-stream/"+upload,true);
-     xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
+     xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");xhr.setRequestHeader("X-OCP-SHA256",expectedWholeHash);
      const done=()=>{if(currentXHR===xhr)currentXHR=null};
      xhr.upload.onprogress=e=>progress(Math.min(f.size,e.loaded));
      xhr.onload=()=>{done();if(xhr.status===403)endSession();if(xhr.status!==200){reject(uploadHTTPError(xhr.status));return}try{resolve(JSON.parse(xhr.responseText))}catch(e){reject(e)}};
@@ -2643,7 +2686,7 @@ async function uploadFiles(prepare){
    }catch(e){
     checkUploadCancelled();
     // Finish may already have committed despite a lost streaming response.
-    try{const result=await (await request("/upload/"+upload+"/finish",{method:"POST",timeoutMs:120000})).json();upload=null;update(result);continue}
+    try{const result=await (await request("/upload/"+upload+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":expectedWholeHash}})).json();upload=null;update(result);continue}
     catch(finishError){checkUploadCancelled();if(finishError.http!==404&&finishError.code!=="incomplete_file")throw finishError}
     // Cancel the partial stream before starting a fresh bounded transfer.
     try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
@@ -2683,14 +2726,16 @@ async function uploadFiles(prepare){
   checkUploadCancelled();
   msg(tr("Đang xác minh và lưu tệp trên Mac: ","Verifying and saving file on Mac: ")+f.name);
   if(!parallel)showTransferMetrics(diagnostics({protocol:transferMode,firstSendMs,bytes:f.size,acknowledgedBytes:f.size,chunkBytes:chunk,elapsedMs:Date.now()-started}));
+  // Verify all bytes before atomic publication; hashing is measured separately from the network.
+  const transferElapsedMs=Date.now()-started,checksumStarted=Date.now();expectedWholeHash=expectedWholeHash||await verifiedFileSHA256(f);const wholeFileHashMs=Date.now()-checksumStarted;
   // Finish is idempotent on the server, so a dropped response is safe to retry.
   let result;
   for(let attempt=0;attempt<3;attempt++){
    checkUploadCancelled();
-   try{result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000})).json();break}
+   try{result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":expectedWholeHash}})).json();break}
    catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
   }
-  upload=null;update(result)
+  upload=null;update(result);showTransferMetrics(diagnostics({...receiverMetrics,...liveTransfer,...completedTransferMetrics,protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,transferElapsedMs,transferSustainedMBps:f.size/Math.max(1,transferElapsedMs)/1000,wholeFileHashMs,wholeFileSHA256:expectedWholeHash,verified:true}));
  }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
  finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
