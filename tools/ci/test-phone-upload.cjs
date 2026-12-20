@@ -66,7 +66,7 @@ assert(desktop.includes('Button(action:save)') && desktop.includes('Button(actio
 assert(!appearance.includes('frame(width:26,height:26)') && !appearance.includes('SmoothAccentPicker('));
 assert((appearance.match(/OCPThemeGrid\(/g)||[]).length===1 && !appearance.includes('Picker(store.tr("Custom accent")'));
 assert(desktop.includes('freshLabPointer("ocp-lab-arm64")') && desktop.includes('freshLabPointer("ocp-lab-universal")'));assert(desktop.includes('pointerURL(channel)'));
-const pointerLoader=desktop.split('static func freshLabPointer(')[1].split('static func staticVerifiedPreview')[0];assert(!pointerLoader.includes('api.github.com'));assert(desktop.includes('warnings.isEmpty || (!isInstalled(first) && !isDowngrade(first))'));assert(!desktop.includes('pointerURL("ocp-arm64")') && !desktop.includes('pointerURL("ocp-verified")'));
+const pointerLoader=desktop.split('static func freshLabPointer(')[1].split('static func staticVerifiedPreview')[0];assert(!pointerLoader.includes('api.github.com'));assert(desktop.includes('guard warnings.isEmpty else { throw fail'));assert(!desktop.includes('pointerURL("ocp-arm64")') && !desktop.includes('pointerURL("ocp-verified")'));
 assert(desktop.includes('guard supportsARM64,p.architecture'));
 const activePanel=source.split('private var activePanel:some View')[1].split('var body:some View')[0];
 assert(activePanel.includes('VStack(spacing:10)') && activePanel.includes('.frame(width:320,height:320).padding(12)'));
@@ -235,3 +235,5 @@ assert(page.includes('id="dropzone"') && page.includes('webkitdirectory') && scr
  await assert.rejects(()=>benchmark(async()=>({json:async()=>({bytes:1,connectionID:'x'})}),()=>++tick),/Benchmark byte mismatch/);
  console.log('PASS: network benchmark concurrency sweep, byte accounting and invalid ACK rejection');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+const labInstaller=fs.readFileSync("install/macos.sh","utf8");assert(labInstaller.includes("refusing older fallback") && labInstaller.includes("verified-update.json?refresh="));assert(desktop.includes("Cannot establish latest verified LAB build; refusing older fallback"));
