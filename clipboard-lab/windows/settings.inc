@@ -130,7 +130,7 @@ static void buildSettings(HWND h){
   label(L"Open Clipboard Pro v" OCP_VERSION,100);label(L"Build " OCP_BUILD,134);row(S_RELEASES,local(L"Mở trang Stable đã xác minh",L"Open verified Stable releases"),180);row(S_UPDATE_CHECK,local(L"Kiểm tra bản mới ngay",L"Check for updates now"),222);row(S_AUTO_UPDATE,toggled(local(L"Tự động kiểm tra khi ứng dụng đang chạy nền",L"Automatically check while the app is in the background"),automaticUpdates),264);
   label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum trước khi thay thế.",L"Install only after confirmation. Downloads use install/windows.ps1 and verify the checksum before replacing the app."),310,84);
  }else{
-  label(L"Open Clipboard Pro",108,26);label(L"Trisanghy · MIT · Native Win32 / C++",142);label(L"v" OCP_VERSION L" · build " OCP_BUILD,175);
+  label(L"Open Clipboard Pro",108,26);label(L"Trisanghy · MIT · Swift · SwiftUI · AppKit · C++ / Win32",142);label(L"v" OCP_VERSION L" · build " OCP_BUILD,175);
   pair(S_REPO,L"GitHub",S_LICENSE,local(L"Giấy phép",L"License"),215);
   label(local(L"Ứng dụng trong hệ sinh thái",L"Ecosystem apps"),270,26);
   for(size_t j=0;j<sizeof(ocpDiscoverApps)/sizeof(ocpDiscoverApps[0]);j++)row(2300+(int)j,ocpDiscoverApps[j].name,303+(int)j*40);
