@@ -23,11 +23,10 @@ ctl=adaptiveUploadController(32,100,4*mib,false,48*mib,32);
 assert.equal(ctl.max,12);ctl.observe(30,50,0);assert.equal(ctl.observe(30,50,0),12);assert.equal(ctl.observe(29,50,0),8);
 assert.equal(adaptiveUploadController(32,1,4*mib).target,1);
 console.log('PASS: HTTP adaptive 8→12→16→24→32; reject non-improving probes and congestion; bounded memory');
-// Exercise the actual shared pool scheduler with more lanes than workers.
-const poolCode=script.slice(script.indexOf('const idleWorkers=workers.slice()'),script.indexOf('const hashFor=async'));
-assert(poolCode.includes('hashWaiters'));
-(async()=>{const workers=[{terminate(){}},{terminate(){}}];const pool=vm.runInNewContext('(()=>{'+poolCode+';return {acquireWorker,releaseWorker}})()',{workers,Promise});const a=await pool.acquireWorker(),b=await pool.acquireWorker();let assigned=false;const c=pool.acquireWorker().then(w=>{assigned=true;return w});await Promise.resolve();assert(!assigned);pool.releaseWorker(a,true);assert.strictEqual(await c,a);const d=pool.acquireWorker();pool.releaseWorker(b,false);pool.releaseWorker(a,false);assert.strictEqual(await d,null)})().catch(e=>{console.error(e);process.exitCode=1});
-
+const uploadPath=script.slice(script.indexOf('async function uploadFiles('),script.indexOf('async function benchmarkNetwork('));
+assert(!/workerSHA256|segmentSHA256|acquireWorker|X-OCP-SHA256/.test(uploadPath));
+assert(uploadPath.includes('serverMax=Math.min(8,'));
+assert.equal(adaptiveUploadController(8,100,4*mib,false,128*mib,32).max,8);
 // Verify parser remainder ownership and cleanup on every connection lifecycle.
 assert(source.includes('let end=boundary.upperBound+length'));
 assert(source.includes('if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}'));
@@ -119,11 +118,10 @@ assert(source.includes('readAsArrayBuffer(piece)') && source.includes('await rea
 assert(source.includes('completedUploads.contains(key)') && source.includes('completedUploads.append(pending.id)'));
 assert(source.includes('parts[2]=="status"') && source.includes('String(pending.received)'));
 assert(script.includes('if(uploading||ended)return;while(previewActive<1') && script.includes('if(!ready||ended||uploading)return'));
-assert(script.includes('worker.postMessage(data)') && script.includes('const data=await e.data.arrayBuffer()') && script.includes('await workerSHA256(data)') && script.includes('workerSHA256.toString()'));
-assert(script.includes('const data=f.slice(offset,end)') && script.includes('SHA worker timeout'));
+assert(script.includes('const data=f.slice(offset,end)'));
 assert(script.includes('hashQueueDepth') && script.includes('readyQueueDepth'));
 assert(source.includes('guard sameSelection || newerSelection') && source.includes('seenUploadRequests.contains(requestKey)'));
-assert(source.includes('Self.segmentHashQueue.async') && source.includes('attributes:.concurrent'));
+assert(!source.includes('Self.segmentHashQueue.async'));
 assert(source.includes('Darwin.pwrite(handle.fileDescriptor') && source.includes('parallelWriter?.close()'));
 
 assert(source.includes('activeTCPConnections') && source.includes('totalTCPConnections'));
@@ -153,7 +151,7 @@ function harness({ua,parallel=true,dropStart=false,dropAck=false,dropFinish=fals
  const digest=data=>crypto.createHash('sha256').update(data).digest('hex');
  class Reader{readAsArrayBuffer(blob){blob.arrayBuffer().then(v=>{this.result=v;this.onload()},e=>{this.error=e;this.onerror()})}abort(){this.onabort()}}
  const request=async(path,opts={})=>{
-  if(path==='/upload/capabilities')return response('',{version:2,parallelSegments:parallel,segmentIntegrity:true,maxConnections:32,chunkBytes:4*mib,receiverBufferBytes:128*mib});
+  if(path==='/upload/capabilities')return response('',{version:2,parallelSegments:parallel,segmentIntegrity:false,maxConnections:32,chunkBytes:4*mib,receiverBufferBytes:128*mib});
   if(path==='/upload/start'){
    const h=opts.headers;assert(h['X-OCP-Request-ID']);assert(!h['X-OCP-Verify-Whole']);
    if(active?.requestID===h['X-OCP-Request-ID'])return response(active.id);
@@ -167,7 +165,7 @@ function harness({ua,parallel=true,dropStart=false,dropAck=false,dropFinish=fals
   if(operation==='cancel'){assert.equal(active?.id,sid);active=null;cancels++;return response('')}
   if(operation==='finish'){
    finishes++;assert(!opts.headers?.['X-OCP-SHA256']);
-   if(active?.id===sid){assert.equal(active.received,active.size);const data=Buffer.concat([...active.segments].sort((a,b)=>a[0]-b[0]).map(x=>x[1]));completed.push(data);final.set(sid,{active:false,receivedBytes:data.length,writtenBytes:data.length,acknowledgedBytes:data.length,diskWriteBytes:data.length,checksumBytes:data.length});active=null}
+   if(active?.id===sid){assert.equal(active.received,active.size);const data=Buffer.concat([...active.segments].sort((a,b)=>a[0]-b[0]).map(x=>x[1]));completed.push(data);final.set(sid,{active:false,receivedBytes:data.length,writtenBytes:data.length,acknowledgedBytes:data.length,diskWriteBytes:data.length,checksumBytes:0});active=null}
    else assert(final.has(sid),'finish retry uses the same ID');
    if(dropFinish){dropFinish=false;throw Error('network lost finish response')}
    return response('',{items:[]});
@@ -175,9 +173,9 @@ function harness({ua,parallel=true,dropStart=false,dropAck=false,dropFinish=fals
   assert.equal(sid,active?.id);
   if(operation==='status')return response(String(active.received));
   const session=active,offset=Number(operation),data=Buffer.from(opts.body instanceof Blob?await opts.body.arrayBuffer():opts.body);
-  assert.equal(opts.headers['X-OCP-SHA256'],digest(data));assert.equal(offset% (4*mib),0);assert.equal(data.length,Math.min(4*mib,session.size-offset));
+  assert(!opts.headers['X-OCP-SHA256']);assert.equal(offset% (4*mib),0);assert.equal(data.length,Math.min(4*mib,session.size-offset));
   if(cancel){ctx.uploadCancelled=true;throw Error('network cancelled')}
-  if(badChecksum)throw error(422,'invalid_checksum');
+  if(badChecksum)throw error(400,'invalid_segment');
   if(session.parallel&&failParallel)throw error(503,'network');
   if(!session.parallel)assert(offset<=session.received);
   concurrent++;peak=Math.max(peak,concurrent);await new Promise(r=>setTimeout(r,offset%(8*mib)===0?12:1));concurrent--;
@@ -202,7 +200,7 @@ const {ctx}=harness({ua:iphone});
  const fallback=harness({ua:android,failParallel:true});fallback.nodes.files.files=[file('file.bin',data)];await fallback.nodes.files.onchange();assert.equal(fallback.stats().starts,2);assert(fallback.completed[0].equals(data));assert.equal(fallback.reports.at(-1).activeTransport,'legacy-compatibility');
  const cancelled=harness({ua:iphone,cancel:true});cancelled.nodes.files.files=[file('file.bin',data)];await cancelled.nodes.files.onchange();assert.equal(cancelled.completed.length,0);assert.equal(cancelled.stats().cancels,1);
  const corrupt=harness({ua:android,badChecksum:true});corrupt.nodes.files.files=[file('file.bin',data)];await corrupt.nodes.files.onchange();assert.equal(corrupt.completed.length,0);assert.equal(corrupt.stats().starts,1);assert.equal(corrupt.stats().cancels,1);
- console.log('PASS: real browser pipeline with iOS/Android UA, exact bytes, lost start/segment/finish ACK, scoped fallback, cancellation and checksum failure');
+ console.log('PASS: real browser pipeline with iOS/Android UA, exact bytes, lost start/segment/finish ACK, scoped fallback, cancellation and invalid segment rejection');
 })().catch(e=>{console.error(e);process.exitCode=1});
 const copyScript=script.slice(script.indexOf('let toastTimer;'),script.indexOf('function editCard('));
 let selectionCount=0, clipboardText='', notices=[], commandWorks=true;
@@ -258,13 +256,14 @@ if(process.platform==='darwin'){
  upload.appendSegment(other,offset:4194304,hash:hash(other)){high=$0}
  upload.appendSegment(bytes,offset:0,hash:hash(bytes)){low=$0}
  upload.appendSegment(bytes,offset:0,hash:hash(bytes)){dup=$0}
- upload.appendSegment(other,offset:0,hash:hash(bytes)){bad=$0}
+ upload.appendSegment(other,offset:1,hash:""){bad=$0}
  wait{high != nil && low != nil && dup != nil && bad != nil}
- precondition(high==200 && low==200 && dup==200 && bad==422 && upload.received==8388608)
+ precondition(high==200 && low==200 && dup==200 && bad==400 && upload.received==8388608)
  try upload.finish()
  let actual=try Data(contentsOf:upload.file);precondition(actual==bytes+other)
  let report=upload.transferReport(activeConnectionCount:0)
  precondition((report["diskWriteBytes"] as? Int64)==8388608)
+ precondition((report["checksumBytes"] as? Int64)==0)
  precondition((report["activeTCPConnections"] as? Int)==0)
  let legacy=try OCPPhoneUpload(name:"legacy",size:8388608)
  var reject:Int?,first:Int?,repeatAck:Int?,second:Int?
@@ -286,7 +285,7 @@ if(process.platform==='darwin'){
  do{try big.finish();fatalError("gap accepted")}catch{}
  let handle=try FileHandle(forReadingFrom:big.file);try handle.seek(toOffset:4294967296);let end=try handle.read(upToCount:1);try handle.close();precondition(end==last)
  big.abandonForReplacement()
- print("PASS: actual Swift HTTP positional writes, duplicate hash checking, legacy order, cancellation, size verification and >4 GiB offsets")
+ print("PASS: actual Swift HTTP positional writes, duplicate offset checking, legacy order, cancellation, size verification and >4 GiB offsets")
  `;
  const file=path.join(dir,'main.swift');fs.writeFileSync(file,swift);cp.execFileSync('swift',[file],{stdio:'inherit'});
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
