@@ -1819,7 +1819,7 @@ private final class OCPPhoneSession:ObservableObject {
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
             if parts.count==2 && parts[1]=="capabilities" {
-                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":32,\"chunkBytes\":4194304}".utf8));return
+                reply(c,id,200,"application/json",Data("{\"version\":2,\"parallelSegments\":true,\"maxConnections\":32,\"chunkBytes\":4194304,\"binaryWebSocket\":true,\"binaryWebSocketDefault\":false,\"binaryFrameMaxBytes\":33554432,\"receiverBufferBytes\":16777216}".utf8));return
             }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
@@ -2323,8 +2323,9 @@ class BinaryWindow {
 }
 async function binaryUpload(file,id,progress,metrics){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
- const requested=Number(new URLSearchParams(location.search).get("wswindow")||16);
- const limit=([8,16,32,64,128].includes(requested)?requested:16)*1048576;
+ const requested=Number(new URLSearchParams(location.search).get("wswindow")||0);
+ const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
+ const limit=([8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit);
  const window=new BinaryWindow(file.size,limit),session=id.toLowerCase();
  const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
@@ -2369,6 +2370,21 @@ async function binaryUpload(file,id,progress,metrics){
   return wholeHash;
  }finally{pool.close();preparing.clear();ws.onopen=ws.onmessage=ws.onerror=ws.onclose=null;ws.close();window.pending.clear();window.bytes=0;report()}
 }
+function adaptiveBinaryWindowBytes(fileSize,internet=false){
+ const memory=Number(navigator.deviceMemory)||4;
+ const targetMiB=internet?16:memory>=16?256:memory>=8?128:memory>=4?64:32;
+ return Math.max(8*1048576,Math.min(targetMiB*1048576,Math.max(8*1048576,fileSize)));
+}
+function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,webSocketAvailable=false,override=false}){
+ const wsEligible=!internet&&webSocketAvailable&&(isIOS||isSafari)&&fileSize>=16*1048576;
+ if(wsEligible&&capability?.binaryWebSocket===true&&(capability.binaryWebSocketDefault===true||override)){
+  return {transport:"binary-websocket",reason:capability.binaryWebSocketDefault===true?"capability-default":"explicit-override"};
+ }
+ if(capability?.parallelSegments===true&&capability?.version===2&&Number(capability.chunkBytes)===4194304){
+  return {transport:"http-parallel",reason:"bounded-parallel-capability"};
+ }
+ return {transport:"http-stream",reason:internet?"internet-safe-fallback":"binary-capability-unavailable"};
+}
 async function uploadFiles(prepare){
  if(busy||!ready||ended)return;
  uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
@@ -2380,13 +2396,17 @@ async function uploadFiles(prepare){
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false, fallbackReason="",serverMax=8;
   const internet=internetUploadProfile(),adaptive=internet;
-  const binaryExperimental=!internet&&typeof WebSocket==="function"&&new URLSearchParams(location.search).get("binaryws")==="1";
+  let transportCapability=null;
+  const transportOverride=new URLSearchParams(location.search).get("binaryws")==="1";
   const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof Blob!=="undefined"&&typeof Blob.prototype.arrayBuffer==="function"&&(typeof Worker==="function"||!!globalThis.crypto?.subtle);
-  if(!binaryExperimental&&(!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
+  if((!isIOS&&!isSafari||experimentalWebKit||transportOverride)&&f.size>=16*1024*1024){
    msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
-   try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(32,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
+   try{transportCapability=await uploadCapabilities();parallel=transportCapability.version===2&&transportCapability.parallelSegments===true&&transportCapability.chunkBytes===4194304&&Number.isInteger(transportCapability.maxConnections)&&transportCapability.maxConnections>0;if(parallel)serverMax=Math.min(32,transportCapability.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
+  const transportDecision=selectTransferTransport({internet,isIOS,isSafari,fileSize:f.size,capability:transportCapability,webSocketAvailable:typeof WebSocket==="function",override:transportOverride});
+  const binaryExperimental=transportDecision.transport==="binary-websocket";
+  if(binaryExperimental){parallel=false;fallbackReason=transportDecision.reason}
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
