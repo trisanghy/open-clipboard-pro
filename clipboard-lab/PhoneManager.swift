@@ -1231,8 +1231,8 @@ private final class OCPPhoneSession:ObservableObject {
         connected=true
         if method=="POST",path=="/benchmark/network" {
             guard !body.isEmpty,body.count<=4*1024*1024 else{reply(c,id,400,"text/plain",Data());return}
-            let report=["bytes":body.count,"tcpConnections":connections.count]
-            reply(c,id,200,"application/json",(try? JSONEncoder().encode(report)) ?? Data());return
+            let report:[String:Any]=["bytes":body.count,"tcpConnections":connections.count,"connectionID":String(describing:id)]
+            reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:report)) ?? Data());return
         }
         if method=="GET",path=="/session" {
             guard let data=try? JSONEncoder().encode(SessionStatus(seconds:remainingSeconds,minutes:String(durationMinutes))) else{reply(c,id,500,"text/plain",Data());return}
@@ -1866,7 +1866,25 @@ async function uploadFiles(prepare){
  }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
  finally{uploading=false;currentXHR=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
-if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const payload=new Uint8Array(4194304),start=performance.now();let total=0,peak=0;for(let i=0;i<8;i++){const r=await (await request("/benchmark/network",{method:"POST",body:payload,timeoutMs:30000})).json();if(r.bytes!==payload.byteLength)throw Error("Benchmark byte mismatch");total+=r.bytes;peak=Math.max(peak,r.tcpConnections)}showTransferMetrics({protocol:"HTTP network only",bytes:total,elapsedMs:performance.now()-start,chunkBytes:payload.byteLength,tcpConnections:peak})}catch(e){msg(e.message,true)}finally{setBusy(false)}};
+async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
+ const payload=new Uint8Array(4194304),results=[];
+ for(const lanes of [1,2,4,8,16,32]){
+  const start=clock(),connections=new Set();let total=0,peak=0,failure=null;
+  const run=async()=>{for(let i=0;i<Math.max(2,8/lanes);i++){
+   if(failure)return;
+   try{const r=await (await requestFn("/benchmark/network",{method:"POST",body:payload,timeoutMs:30000})).json();
+    if(r.bytes!==payload.byteLength||typeof r.connectionID!=="string")throw Error("Benchmark byte mismatch or missing connection ID");
+    total+=r.bytes;connections.add(r.connectionID);peak=Math.max(peak,r.tcpConnections);
+   }catch(e){failure=e;return}
+  }};
+  await Promise.all(Array.from({length:lanes},run));
+  if(failure)throw failure;
+  const elapsedMs=Math.max(1,clock()-start);
+  results.push({lanes,bytes:total,elapsedMs,mbps:total/elapsedMs/1000,observedConnections:connections.size,serverPeakConnections:peak});
+ }
+ return results;
+}
+if($("networkbenchmark"))$("networkbenchmark").onclick=async()=>{if(busy||!ready||ended)return;setBusy(true);try{const results=await benchmarkNetwork(request),best=results.reduce((a,b)=>a.mbps>=b.mbps?a:b);showTransferMetrics({protocol:"HTTP network only (best)",bytes:best.bytes,elapsedMs:best.elapsedMs,lanes:best.lanes,chunkBytes:4194304,tcpConnections:best.observedConnections,results})}catch(e){msg(e.message,true)}finally{setBusy(false)}};
 $("files").onchange=()=>uploadFiles(async()=>Array.from($("files").files));
 $("folders").onchange=()=>uploadFiles(async()=>zipPickedFolders(Array.from($("folders").files)));
 setInterval(()=>{if(ended||!ready)return;if(deadline===null){$("timer").textContent="∞";return}const sec=Math.max(0,Math.ceil((deadline-Date.now())/1000));$("timer").textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")},1000);
