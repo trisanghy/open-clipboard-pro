@@ -3609,8 +3609,8 @@ enum OCPUpdater {
         guard let choice = previewChoice(p,revision:revision), let id = p.run_id, id > 0,
               let attempt = p.run_attempt, attempt > 0 else { throw fail("Invalid CI metadata") }
         let run = try await json(URL(string:"https://api.github.com/repos/\(repo)/actions/runs/\(id)")!,as:CIRun.self)
-        guard run.path == ".github/workflows/clipboard-lab.yml",run.head_sha == p.source_sha,
-              run.head_branch == "main",run.status == "completed",run.conclusion == "success",
+        guard run.path == ".github/workflows/ocp-experimental-transfer.yml",run.head_sha == p.source_sha,
+              run.head_branch == "experiment/ocp-double-buffering",run.status == "completed",run.conclusion == "success",
               run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
         return choice
     }
@@ -3637,7 +3637,7 @@ enum OCPUpdater {
         throw fail("Update verification failed")
     }
     static func loadVerifiedPreview() async throws -> OCPUpdateChoice {
-        let pointer = try await json(pointerURL("ocp-verified"),as:VerifiedPointer.self)
+        let pointer = try await json(pointerURL("ocp-lab-universal"),as:VerifiedPointer.self)
         guard pointer.schema==1, validHash(pointer.revision,40),
               let choice=previewChoice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else {throw fail("Invalid verified update pointer")}
@@ -3667,7 +3667,7 @@ enum OCPUpdater {
         try await retryVerified { try await loadVerifiedARM64() }
     }
     static func loadVerifiedARM64() async throws -> OCPUpdateChoice {
-        let pointer=try await json(pointerURL("ocp-arm64"),as:VerifiedPointer.self)
+        let pointer=try await json(pointerURL("ocp-lab-arm64"),as:VerifiedPointer.self)
         guard pointer.schema==1,let choice=arm64Choice(pointer.preview,revision:pointer.revision),
               let run=pointer.preview.run_id,run>0,let attempt=pointer.preview.run_attempt,attempt>0 else{throw fail("Invalid ARM64 update pointer")}
         let p=try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(pointer.revision)/macos-arm64/latest.json")!,as:Preview.self)
@@ -3719,7 +3719,7 @@ enum OCPUpdater {
         if let first=normalizedCatalog(candidates).first { return UpdateScan(choice:first,warnings:warnings) }
         // Fallback is still verified, but it cannot prove that a failed channel is current.
         do {
-            let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/preview-builds")!,as:Branch.self)
+            let branch = try await json(URL(string:"https://api.github.com/repos/\(repo)/branches/lab-preview-builds")!,as:Branch.self)
             candidates.append(try await verifiedPreview(branch.commit.sha))
         } catch {
             warnings.append(error.localizedDescription)
@@ -3750,7 +3750,7 @@ enum OCPUpdater {
         var result:[OCPUpdateChoice]=[],errors:[String]=[]
         if supportsARM64,let arm=try? await staticVerifiedARM64(){result.append(arm)}
         do {
-            let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=preview-builds&path=macos%2Flatest.json&per_page=\(max(1,min(limit,20)))")!,as:[Revision].self)
+            let revisions=try await json(URL(string:"https://api.github.com/repos/\(repo)/commits?sha=lab-preview-builds&path=macos%2Flatest.json&per_page=\(max(1,min(limit,20)))")!,as:[Revision].self)
             let verified = await withTaskGroup(of: OCPUpdateChoice?.self, returning: [OCPUpdateChoice].self) { group in
                 for revision in revisions where validHash(revision.sha,40) {
                     group.addTask { try? await verifiedPreview(revision.sha) }
@@ -5063,7 +5063,7 @@ func runStorageSelfTest() throws {
     } else {
         try verify(OCPUpdater.arm64Choice(armPreview,revision:String(repeating:"c",count:40))==nil,"Intel rejects ARM64 update")
     }
-    try verify(OCPUpdater.pointerURL("ocp-arm64").path.hasSuffix("/updates/ocp-arm64/verified-update.json"),"native verified pointer path")
+    try verify(OCPUpdater.pointerURL("ocp-lab-arm64").path.hasSuffix("/updates/ocp-lab-arm64/verified-update.json"),"native verified pointer path")
     try verify(OCPUpdater.arm64Choice(updatePreview,revision:String(repeating:"c",count:40))==nil,"ARM64 channel rejects missing architecture")
     let screen=NSRect(x:0,y:0,width:1440,height:900)
     try verify(Controller.hasUsableScreenArea(NSRect(x:50,y:50,width:560,height:460),screens:[screen]), "visible utility window")
