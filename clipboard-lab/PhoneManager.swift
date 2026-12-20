@@ -662,13 +662,18 @@ final class OCPPhoneUpload {
         orderedHashPending.removeAll(keepingCapacity:true)
         orderedWholeHasher=SHA256();orderedWholeHashOffset=0;orderedWholeHashFinal=nil;orderedHashPendingBytes=0
     }
+    private var orderedChecksumNanos:Double=0
+    private var orderedChecksumBytes:Int64=0
     private func recordOrderedWholeHash(_ offset:Int64,_ payload:Data){
         guard orderedWholeHashFinal==nil,orderedHashPending[offset]==nil else{return}
         orderedHashPending[offset]=payload
         orderedHashPendingBytes+=Int64(payload.count)
         binaryPeakBufferedBytes=max(binaryPeakBufferedBytes,binaryBufferedBytes+orderedHashPendingBytes)
         while let next=orderedHashPending[orderedWholeHashOffset] {
+            let hashStart=ProcessInfo.processInfo.systemUptime
             orderedWholeHasher.update(data:next)
+            orderedChecksumNanos+=(ProcessInfo.processInfo.systemUptime-hashStart)*1_000_000_000
+            orderedChecksumBytes+=Int64(next.count)
             orderedHashPending.removeValue(forKey:orderedWholeHashOffset)
             orderedHashPendingBytes-=Int64(next.count)
             orderedWholeHashOffset+=Int64(next.count)
@@ -758,7 +763,7 @@ final class OCPPhoneUpload {
         binaryCompletions.removeAll(keepingCapacity:true);binarySegments.removeAll(keepingCapacity:true)
         inFlight.removeAll();segmentPendingHashes.removeAll();segmentCompletions.removeAll()
         resetOrderedWholeHash()
-        try? handle.close()
+        streamIO.sync {try? handle.close()}
         try? FileManager.default.removeItem(at:folder)
     }
 
@@ -891,7 +896,7 @@ final class OCPPhoneUpload {
         binaryPeakBufferedBytes=0;binaryChecksumNanos=0;binaryDiskWriteNanos=0
         binaryChecksumBytes=0;binaryDiskWriteBytes=0;binaryBackpressureNanos=0
         binaryBackpressureSince=nil;binaryCleanupRequested=false;binaryStarvationSince=nil;binaryStarvationNanos=0
-        binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwnerIDs=[owner];binaryOwner=owner;binaryNeedsVerification=true
+        binaryWriter=try OCPBinarySegmentWriter(file:file,size:size);binaryOwnerIDs=[owner];binaryOwner=owner;binaryNeedsVerification=true;usedBinary=true
     }
 
     func acceptBinary(_ owner:UUID,offset:Int64,payload:Data,sha256:Data)->String {
@@ -911,7 +916,37 @@ final class OCPPhoneUpload {
         let normalized=expected.lowercased()
         guard normalized.utf8.count==64,normalized.utf8.allSatisfy({(48...57).contains($0) || (97...102).contains($0)}),!closed,!streamWriting,inFlight.isEmpty,binaryPipelineIdle,received==size else{completion(false);return}
         if let verifiedWholeHash{completion(verifiedWholeHash==normalized);return}
-        guard !wholeVerificationInProgress,let actual=orderedWholeHash(),actual==normalized else{completion(false);return}
+        guard !wholeVerificationInProgress else{completion(false);return}
+        if parallel {
+            // Read committed positional writes in bounded blocks, off the main queue.
+            // Never keep out-of-order HTTP payloads in RAM waiting for a missing lane.
+            wholeVerificationInProgress=true
+            streamIO.async { [self] in
+                let start=ProcessInfo.processInfo.systemUptime
+                var count:Int64=0
+                var actual:String?
+                do {
+                    let reader=try FileHandle(forReadingFrom:file)
+                    defer{try? reader.close()}
+                    var hasher=SHA256()
+                    while count<size {
+                        guard let data=try reader.read(upToCount:Int(min(4*1024*1024,size-count))),!data.isEmpty else{break}
+                        hasher.update(data:data);count+=Int64(data.count)
+                    }
+                    if count==size {actual=hasher.finalize().map{String(format:"%02x",$0)}.joined()}
+                }catch{}
+                let elapsed=ProcessInfo.processInfo.systemUptime-start
+                let bytes=count,valid=actual==normalized
+                DispatchQueue.main.async { [self] in
+                    wholeVerificationInProgress=false
+                    orderedChecksumBytes+=bytes;orderedChecksumNanos+=elapsed*1_000_000_000
+                    guard !closed,valid else{completion(false);return}
+                    verifiedWholeHash=normalized;completion(true)
+                }
+            }
+            return
+        }
+        guard let actual=orderedWholeHash(),actual==normalized else{completion(false);return}
         verifiedWholeHash=normalized
         completion(true)
     }
@@ -935,6 +970,10 @@ final class OCPPhoneUpload {
     private var parallelDiskWriteBytes:Int64=0
     private var parallelWriter:OCPBinarySegmentWriter?
     private var payloadConnections=Set<UUID>()
+    private var usedBinary=false
+    private var usedStreaming=false
+    func markStreaming(){usedStreaming=true}
+    func activePayloadConnectionCount(_ live:Set<UUID>)->Int {payloadConnections.intersection(live).count}
     private var speedSamples:[(TimeInterval,Int64)]=[]
     private var firstPayloadTime:TimeInterval?
     private var peakReceiveRate:Double=0
@@ -956,14 +995,15 @@ final class OCPPhoneUpload {
     func transferReport(activeConnectionCount:Int?=nil)->[String:Any]{
         let now=ProcessInfo.processInfo.systemUptime
         let rate=receiveRate(now)
-        let checksumNanos=binaryChecksumNanos+parallelChecksumNanos
-        let checksumBytes=binaryChecksumBytes+parallelChecksumBytes
+        let checksumNanos=binaryChecksumNanos+parallelChecksumNanos+orderedChecksumNanos
+        let checksumBytes=binaryChecksumBytes+parallelChecksumBytes+orderedChecksumBytes
         let checksumSeconds=max(0.000001,checksumNanos/1_000_000_000)
         let diskNanos=binaryDiskWriteNanos+parallelDiskWriteNanos
         let diskBytes=binaryDiskWriteBytes+parallelDiskWriteBytes
         let diskSeconds=max(0.000001,diskNanos/1_000_000_000)
         return [
-            "transport":binaryOwner != nil || binaryNeedsVerification ? "binary-websocket":parallel ? "http-parallel":streamOwner != nil ? "http-stream":"legacy-compatibility",
+            "transport":usedBinary ? "binary-websocket":parallel ? "http-parallel":usedStreaming ? "http-stream":"legacy-compatibility",
+            "active":!closed,
             // Keep all four counters in one receiver snapshot. `submitted` is
             // bytes accepted from the network, `received` is verified payload,
             // `written` is durable disk data and `acknowledged` is the session
@@ -1036,7 +1076,7 @@ final class OCPPhoneUpload {
                     let diskElapsed=ProcessInfo.processInfo.systemUptime-diskStarted
                     DispatchQueue.main.async { [self] in
                         if ok {parallelDiskWriteNanos += diskElapsed*1_000_000_000;parallelDiskWriteBytes += Int64(data.count)}
-                        if ok && !closed {segments[offset]=digest;recordOrderedWholeHash(offset,data);received+=Int64(data.count);lastActivity=Date()}
+                        if ok && !closed {segments[offset]=digest;received+=Int64(data.count);lastActivity=Date()}
                         complete(ok && !closed ? 200:507)
                     }
                 }
@@ -1064,7 +1104,10 @@ final class OCPPhoneUpload {
     }
     func append(_ data:Data,offset:Int64,streaming:Bool=false)throws {
         guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,verifiedWholeHash==nil,!streamWriting,offset==received,!data.isEmpty,data.count<=OCPPhoneTransfer.chunkSize,Int64(data.count)<=size-received else{throw CocoaError(.fileWriteUnknown)}
-        try handle.write(contentsOf:data);recordOrderedWholeHash(offset,data);lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
+        let diskStart=ProcessInfo.processInfo.systemUptime
+        try handle.write(contentsOf:data)
+        parallelDiskWriteNanos+=(ProcessInfo.processInfo.systemUptime-diskStart)*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count)
+        recordOrderedWholeHash(offset,data);lastChunkOffset=streaming ? -1 : offset;lastChunkHash=streaming ? nil : SHA256.hash(data:data);received+=Int64(data.count);lastActivity=Date()
     }
     // Keep file I/O off the session queue; publish committed offsets only on main.
     func appendStream(_ data:Data,completion:@escaping (Error?)->Void){
@@ -1073,16 +1116,18 @@ final class OCPPhoneUpload {
         streamWriting=true
         streamIO.async { [self] in
             let failure:Error?
+            let diskStart=ProcessInfo.processInfo.systemUptime
             do {try handle.write(contentsOf:data);failure=nil} catch {failure=error}
+            let diskElapsed=ProcessInfo.processInfo.systemUptime-diskStart
             DispatchQueue.main.async { [self] in
                 streamWriting=false
-                if failure == nil {recordOrderedWholeHash(self.received,data);received+=Int64(data.count);lastChunkOffset = -1;lastChunkHash=nil;lastActivity=Date()}
+                if failure == nil && !closed {parallelDiskWriteNanos+=diskElapsed*1_000_000_000;parallelDiskWriteBytes+=Int64(data.count);recordOrderedWholeHash(self.received,data);received+=Int64(data.count);lastChunkOffset = -1;lastChunkHash=nil;lastActivity=Date()}
                 completion(failure)
             }
         }
     }
     func finish()throws {
-        guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,(!requireWholeFileVerification||verifiedWholeHash != nil),!streamWriting,inFlight.isEmpty,received==size,orderedWholeHashOffset==size else{throw CocoaError(.fileWriteUnknown)}
+        guard !closed,!binaryNeedsVerification,!wholeVerificationInProgress,(!requireWholeFileVerification||verifiedWholeHash != nil),!streamWriting,inFlight.isEmpty,received==size,(parallel ? verifiedWholeHash != nil : orderedWholeHashOffset==size) else{throw CocoaError(.fileWriteUnknown)}
         parallelWriter?.close();parallelWriter=nil
         try handle.synchronize();try handle.close();closed=true
     }
@@ -1174,6 +1219,14 @@ private final class OCPPhoneSession:ObservableObject {
     private var upload:OCPPhoneUpload?
     // Retain recent successful upload IDs so a lost finish response cannot import a file twice.
     private var completedUploads:[UUID]=[]
+    private var completedUploadReports:[UUID:(owner:String?,report:[String:Any])]=[:]
+    private func rememberCompletedUpload(_ pending:OCPPhoneUpload){
+        completedUploads.append(pending.id)
+        var report=pending.transferReport(activeConnectionCount:0)
+        report["active"]=false
+        completedUploadReports[pending.id]=(pending.ownerDeviceID,report)
+        if completedUploads.count>64 {completedUploadReports.removeValue(forKey:completedUploads.removeFirst())}
+    }
     // Persist only the destination, keyed by a stable browser/device identifier. The QR
     // bearer token is intentionally never stored in UserDefaults.
     private let destinationPreferenceKey="ocp.phone.destination.preferences"
@@ -1602,7 +1655,7 @@ private final class OCPPhoneSession:ObservableObject {
         for connection in connections.values {connection.cancel()}
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         if let pending=upload,let owner=pending.binaryOwner{pending.cancelBinary(owner)}
-        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();webSocketTickets.removeAll();preparedWebSockets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
+        connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();webSocketTickets.removeAll();preparedWebSockets.removeAll();thumbnailCache.removeAllObjects();upload=nil;completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
         connected=false
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
@@ -1627,7 +1680,7 @@ private final class OCPPhoneSession:ObservableObject {
             }else if pending.binaryOwnerCount<=1 {pending.cancelBinary(id);upload=nil}
             else {_=pending.suspendBinary(id)}
         }
-        if upload?.streamOwner==id {upload=nil}
+        if let pending=upload,pending.streamOwner==id {pending.abandonForReplacement();upload=nil}
         preparedWebSockets=preparedWebSockets.filter{$0.value.id != id}
         continuedRequests.remove(id);pendingHTTPBytes.removeValue(forKey:id);lastActivity.removeValue(forKey:id);connection.cancel()
     }
@@ -2027,9 +2080,9 @@ private final class OCPPhoneSession:ObservableObject {
                 }
                 if streaming {
                     guard headers["authorization"]=="Bearer "+self.token,!self.token.isEmpty,transfer == nil,let streamID=streamID,
-                          let pending=self.upload,pending.id==streamID,pending.received==0,pending.streamOwner==nil,pending.binaryOwnerCount==0,!pending.binaryNeedsVerification,!pending.parallel,
+                          let pending=self.upload,pending.id==streamID,(pending.ownerDeviceID==nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"]))),pending.received==0,pending.streamOwner==nil,pending.binaryOwnerCount==0,!pending.binaryNeedsVerification,!pending.parallel,
                           Int64(length)==pending.size,all.count-boundary.upperBound<=length else{self.problem(c,id,400,"invalid_framing");return}
-                    pending.streamOwner=id
+                    pending.streamOwner=id;pending.markStreaming()
                     self.streamUpload(c,id,streamID,headers,Data(all[boundary.upperBound...]),length);return
                 }
                 if transfer=="chunked"{
@@ -2047,9 +2100,30 @@ private final class OCPPhoneSession:ObservableObject {
                     let body=Data(all[boundary.upperBound..<end])
                     if end<all.endIndex {self.pendingHTTPBytes[id]=Data(all[end...])}
                     self.route(c,id,String(request[0]),String(request[1]),headers,body);return
+                }else{
+                    guard !ended else{self.close(id);return}
+                    self.receiveFixedHTTPBody(c,id,String(request[0]),String(request[1]),headers,Data(all[boundary.upperBound...]),length);return
                 }
             } else if all.count>16384 {self.reply(c,id,400,"text/plain",Data());return}
             if ended {self.close(id)} else {self.receiveHTTP(c,id,all)}
+    }
+    // Header parsing is complete. Accumulate exactly the advertised body; TCP
+    // bytes for a subsequent keep-alive request stay in Network.framework.
+    private func receiveFixedHTTPBody(_ c:NWConnection,_ id:UUID,_ method:String,_ path:String,_ headers:[String:String],_ first:Data,_ length:Int){
+        var body=first
+        func pump(){
+            guard self.connections[id] != nil,self.active,self.isUnexpired else{self.close(id);return}
+            let left=length-body.count
+            if left==0 {self.route(c,id,method,path,headers,body);return}
+            c.receive(minimumIncompleteLength:min(left,256*1024),maximumLength:min(left,4*1024*1024)){[weak self] chunk,_,done,error in
+                guard let self,self.connections[id] != nil else{return}
+                if let chunk{body.append(chunk);self.lastActivity[id]=Date()}
+                if body.count==length{self.route(c,id,method,path,headers,body);return}
+                guard !done,error==nil,body.count<length else{self.close(id);return}
+                pump()
+            }
+        }
+        pump()
     }
     private func list(_ store:Store)->[Item] {
         store.clips.compactMap{clip in
@@ -2132,10 +2206,16 @@ private final class OCPPhoneSession:ObservableObject {
         }
         if method=="GET" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
-            guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics" || parts[2]=="resume"),let key=UUID(uuidString:String(parts[1])),
-                  let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            guard parts.count==3,(parts[2]=="status" || parts[2]=="metrics" || parts[2]=="resume"),let key=UUID(uuidString:String(parts[1])) else{reply(c,id,404,"text/plain",Data());return}
+            let device=Self.validDeviceIdentifier(headers["x-ocp-device-id"])
+            if parts[2]=="metrics",let completed=completedUploadReports[key] {
+                guard completed.owner==nil || completed.owner==device else{problem(c,id,409,"session_conflict");return}
+                reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:completed.report)) ?? Data());return
+            }
+            guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            guard pending.ownerDeviceID==nil || pending.belongsToDevice(device) else{problem(c,id,409,"session_conflict");return}
             if parts[2]=="resume"{guard let offset=pending.binaryResumeOffset,Date().timeIntervalSince(pending.lastActivity)<45 else{problem(c,id,409,"resume_unavailable");return};reply(c,id,200,"text/plain",Data(String(offset).utf8));return}
-            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport(activeConnectionCount:connections.count))) ?? Data());return}
+            if parts[2]=="metrics"{reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:pending.transferReport(activeConnectionCount:pending.activePayloadConnectionCount(Set(connections.keys))))) ?? Data());return}
             reply(c,id,200,"text/plain",Data(String(pending.received).utf8));return
         }
         if method=="POST" && path.hasPrefix("/upload/") {
@@ -2151,7 +2231,7 @@ private final class OCPPhoneSession:ObservableObject {
                 let lan=effectiveMode != .internet
                 let capacity=OCPPhoneUpload.binaryReceiverBufferLimit
                 let chunks=[256,512,1,2,4,8,16,32].map{$0*1024*1024}.filter{Int64($0)<=capacity}
-                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":32,"chunkBytes":4194304,
+                let capability:[String:Any]=["version":2,"parallelSegments":true,"maxConnections":8,"chunkBytes":4194304,
                     "binaryWebSocket":true,"binaryWebSocketDefault":true,"binaryPreconnect":true,"binaryResume":true,"binaryChunkBytes":chunks,"binaryChunkDefault":4194304,
                     "binaryFrameMaxBytes":chunks.last ?? 4194304,"receiverBufferBytes":capacity]
                 reply(c,id,200,"application/json",(try? JSONSerialization.data(withJSONObject:capability)) ?? Data());return
@@ -2182,8 +2262,10 @@ private final class OCPPhoneSession:ObservableObject {
                 if let pending=upload,headers["x-ocp-restart"] != "1",
                    pending.belongsToDevice(requestDeviceID) {
                     let oldOwners=pending.binaryOwnersSnapshot
+                    let oldStream=pending.streamOwner
                     pending.abandonForReplacement();upload=nil
                     for owner in oldOwners {close(owner)}
+                    if let oldStream{close(oldStream)}
                 }
                 if upload?.binaryOwner != nil {problem(c,id,409,"upload_busy");return}
                 var prepared:PreparedWebSocket?
@@ -2209,9 +2291,11 @@ private final class OCPPhoneSession:ObservableObject {
             }
             guard parts.count==3,let key=UUID(uuidString:String(parts[1])) else{reply(c,id,404,"text/plain",Data());return}
             if parts[2]=="finish",body.isEmpty,completedUploads.contains(key) {
-                // Idempotent finish: send the current shared list again without importing twice.
+                // Idempotent finish: only the original device may retrieve its result.
+                if let owner=completedUploadReports[key]?.owner,owner != Self.validDeviceIdentifier(headers["x-ocp-device-id"]){problem(c,id,409,"session_conflict");return}
             } else {
             guard let pending=upload,pending.id==key else{reply(c,id,404,"text/plain",Data());return}
+            guard pending.ownerDeviceID==nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"])) else{problem(c,id,409,"session_conflict");return}
             if let owner=pending.binaryOwner {
                 if parts[2]=="cancel"{
                     guard pending.ownerDeviceID == nil || pending.belongsToDevice(Self.validDeviceIdentifier(headers["x-ocp-device-id"])) else{problem(c,id,409,"session_conflict");return}
@@ -2231,7 +2315,7 @@ private final class OCPPhoneSession:ObservableObject {
             if parts[2]=="finish" {
                 if pending.saveDestination=="clipboard",let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard body.isEmpty,pending.received==pending.size else{problem(c,id,409,"incomplete_file");return}
-                if pending.requireWholeFileVerification || headers["x-ocp-sha256"] != nil {
+                if pending.parallel || pending.requireWholeFileVerification || headers["x-ocp-sha256"] != nil {
                     guard let expected=headers["x-ocp-sha256"]?.lowercased(),expected.utf8.count==64,expected.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)}) else{problem(c,id,422,"whole_checksum_required");return}
                     if let verified=pending.verifiedWholeHash {
                         guard verified==expected else{problem(c,id,422,"whole_checksum_mismatch");return}
@@ -2263,13 +2347,11 @@ private final class OCPPhoneSession:ObservableObject {
                         // Keep folder delivery direct-to-disk while exposing a native file URL
                         // in the Mac clipboard so Finder/apps can paste it immediately.
                         publishSavedFileURL(destination)
-                        completedUploads.append(pending.id)
-                        if completedUploads.count>64 {completedUploads.removeFirst()}
+                        rememberCompletedUpload(pending)
                         upload=nil
                     } else {
                     guard let key=store.addPhoneFile(pending.name,staged:pending.file),let clip=store.clips.first(where:{$0.id==key}) else{upload=nil;reply(c,id,507,"text/plain",Data());return}
-                    completedUploads.append(pending.id)
-                    if completedUploads.count>64 {completedUploads.removeFirst()}
+                    rememberCompletedUpload(pending)
                     upload=nil;scope.insert(key);capture(clip)
                     }
                 }catch{upload=nil;reply(c,id,409,"text/plain",Data());return}
@@ -2461,7 +2543,7 @@ function theme(t){vi=t.language==="vi";renderIOSGuide();document.documentElement
 $("sessiontitle").textContent=tr("Thời gian chia sẻ","Sharing duration");$("duration").textContent=tr("Áp dụng","Apply");$("unlimited").textContent=tr("Không giới hạn","Unlimited");$("stop").textContent=tr("Dừng phiên","Stop session");$("subtitle").textContent=tr("Clipboard trên điện thoại","Mobile clipboard");$("addtitle").textContent=tr("Thêm vào Mac","Add to Mac");$("limit").textContent=tr("Không giới hạn dung lượng tệp","No file size limit");$("add").textContent=tr("＋ Thêm văn bản","＋ Add text");$("upload").textContent=tr("↑ Tải tệp lên","↑ Upload files");$("folderupload").textContent=tr("Chọn thư mục","Choose folder");$("networkbenchmark").textContent=tr("Kiểm tra tốc độ mạng","Network Speed Test");$("drophint").textContent=tr("Kéo thả tệp hoặc thư mục vào đây · Thư mục tự đóng ZIP","Drop files or folders here · Folders are automatically zipped");$("refresh").textContent=tr("↻ Làm mới","↻ Refresh");$("shared").textContent=tr("Đã chia sẻ","Shared items");$("search").placeholder=tr("Tìm nội dung…","Search…");input.placeholder=tr("Nhập hoặc dán văn bản","Type or paste text");const destinationOptions=$("uploaddestination")?.options;if(destinationOptions){destinationOptions[0].text=tr("Clipboard","Clipboard");destinationOptions[1].text=tr("Downloads trên Mac","Downloads on Mac");destinationOptions[2].text=tr("Desktop trên Mac","Desktop on Mac");destinationOptions[3].text=tr("Documents trên Mac","Documents on Mac");destinationOptions[4].text=tr("Movies trên Mac","Movies on Mac");destinationOptions[5].text=tr("Music trên Mac","Music on Mac");destinationOptions[6].text=tr("Pictures trên Mac","Pictures on Mac")}}
 function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","networkbenchmark","refresh","duration","unlimited","stop"])$(id).disabled=ended||!ready||(v&&!(uploading&&["duration","unlimited","stop","upload","folderupload"].includes(id)));$("cancelupload").hidden=!uploading;$("cancelupload").disabled=ended||uploadCancelled}
 $("cancelupload").onclick=()=>{uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};setBusy(true)};
-async function request(path,opts={}){const {timeoutMs=45000,signal:providedSignal,...fetchOpts}=opts;const headers={...fetchOpts.headers,Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID};const controller=new AbortController();const sourceSignal=providedSignal||((uploading&&currentUploadAbort)?currentUploadAbort.signal:null);if(sourceSignal){if(sourceSignal.aborted)controller.abort();else sourceSignal.addEventListener("abort",()=>controller.abort(),{once:true})}const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
+async function request(path,opts={}){const {timeoutMs=45000,signal:providedSignal,...fetchOpts}=opts;const headers={...fetchOpts.headers,Authorization:"Bearer "+key,"X-OCP-Device-ID":deviceID};const controller=new AbortController();const sourceSignal=providedSignal||((uploading&&currentUploadAbort&&!path.endsWith("/cancel"))?currentUploadAbort.signal:null);const relayAbort=()=>controller.abort();if(sourceSignal){if(sourceSignal.aborted)controller.abort();else sourceSignal.addEventListener("abort",relayAbort,{once:true})}const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout);sourceSignal?.removeEventListener("abort",relayAbort)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
 async function beginBinaryPreconnect(){
  if(ended||!ready||typeof WebSocket!=="function"||binaryPreconnect||binaryPreconnectPending)return binaryPreconnect;
  binaryPreconnectPending=(async()=>{
@@ -2554,7 +2636,7 @@ function uploadAck(value){const text=String(value).trim();if(!/^\d+$/.test(text)
 function uploadHTTPError(status){const err=Error(tr("Tải tệp lỗi HTTP ","Upload HTTP error ")+status);err.http=status;err.retryable=status===0||status===408||status===429||status>=500;return err}
 function uploadChunk(path,buffer,timeout){return new Promise((resolve,reject)=>{
  const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST",path,true);xhr.timeout=timeout;
- xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");
+ xhr.setRequestHeader("Authorization","Bearer "+key);if(typeof deviceID==="string")xhr.setRequestHeader("X-OCP-Device-ID",deviceID);xhr.setRequestHeader("Content-Type","application/octet-stream");
  const done=()=>{if(currentXHR===xhr)currentXHR=null};
  xhr.onload=()=>{done();if(xhr.status===200){try{resolve(uploadAck(xhr.responseText))}catch(e){reject(e)}return}if(xhr.status===403)endSession();reject(uploadHTTPError(xhr.status))};
  xhr.onerror=xhr.ontimeout=()=>{done();const err=Error(tr("Kết nối tải lên bị gián đoạn.","Upload connection interrupted."));err.retryable=true;reject(err)};
@@ -2565,7 +2647,7 @@ async function uploadFetchChunk(path,buffer,timeout){
  const controller=new AbortController(),operation={abort:()=>controller.abort()};currentXHR=operation;
  const timer=setTimeout(()=>controller.abort(),timeout);
  try{
-  const response=await fetch(path,{method:"POST",headers:{Authorization:"Bearer "+key,"Content-Type":"application/octet-stream"},cache:"no-store",signal:controller.signal,body:buffer});
+  const response=await fetch(path,{method:"POST",headers:{Authorization:"Bearer "+key,...(typeof deviceID==="string"?{"X-OCP-Device-ID":deviceID}:{}),"Content-Type":"application/octet-stream"},cache:"no-store",signal:controller.signal,body:buffer});
   if(response.status===403)endSession();
   if(!response.ok)throw uploadHTTPError(response.status);
   return uploadAck(await response.text());
@@ -2653,11 +2735,12 @@ async function segmentSHA256(data){
  for(let p=2;n<64;p++){let prime=true;for(let d=2;d*d<=p;d++)if(p%d===0){prime=false;break}if(!prime)continue;if(n<8)h[n]=(Math.sqrt(p)%1)*4294967296;k[n++]=(Math.cbrt(p)%1)*4294967296}
  const input=new Uint8Array(data),len=input.length,total=Math.ceil((len+9)/64)*64,w=new Uint32Array(64),rr=(x,n)=>(x>>>n)|(x<<(32-n));
  for(let pos=0;pos<total;pos+=64){
-  for(let i=0;i<16;i++){let v=0;for(let j=0;j<4;j++){const t=pos+i*4+j;let b=t<len?input[t]:t===len?128:0;if(t>=total-8)b=Math.floor(len*8/Math.pow(256,total-1-t))%256;v=(v<<8)|b}w[i]=v}
+  if(pos+64<=len){for(let i=0;i<16;i++){const t=pos+i*4;w[i]=(input[t]<<24)|(input[t+1]<<16)|(input[t+2]<<8)|input[t+3]}}
+  else for(let i=0;i<16;i++){let v=0;for(let j=0;j<4;j++){const t=pos+i*4+j;let b=t<len?input[t]:t===len?128:0;if(t>=total-8)b=Math.floor(len*8/Math.pow(256,total-1-t))%256;v=(v<<8)|b}w[i]=v}
   for(let i=16;i<64;i++){const a=w[i-15],b=w[i-2];w[i]=w[i-16]+(rr(a,7)^rr(a,18)^(a>>>3))+w[i-7]+(rr(b,17)^rr(b,19)^(b>>>10))}
-  let [a,b,c,d,e,f,g,z]=h;
+  let a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],z=h[7];
   for(let i=0;i<64;i++){const t1=(z+(rr(e,6)^rr(e,11)^rr(e,25))+((e&f)^(~e&g))+k[i]+w[i])|0,t2=((rr(a,2)^rr(a,13)^rr(a,22))+((a&b)^(a&c)^(b&c)))|0;z=g;g=f;f=e;e=(d+t1)|0;d=c;c=b;b=a;a=(t1+t2)|0}
-  [a,b,c,d,e,f,g,z].forEach((v,i)=>h[i]+=v);
+  h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=z;
  }
  return Array.from(h,v=>v.toString(16).padStart(8,"0")).join("");
 }
@@ -2668,9 +2751,9 @@ function showTransferMetrics(report){
  const raw=JSON.stringify(report,round,2);panel.textContent=raw;
  const summary=$("metricssummary"),details=$("metricsdetails");if(!summary||!details)return;
  summary.hidden=false;details.hidden=false;
- summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retries||0)].join(" · ");
+ summary.textContent=[report.protocol||"Parallel",((report.bytes||0)/Math.max(1,report.elapsedMs)/1000).toFixed(1)+" MB/s avg",tr("Luồng","Lanes")+": "+(report.lanes||1),tr("Worker","Workers")+": "+(report.workers||0),(report.chunkBytes/1048576)+" MiB", "Retry: "+(report.retryCount||0)].join(" · ");
  if(Number.isFinite(report.receiveMBps))summary.textContent+=" · Mac: "+report.receiveMBps.toFixed(1)+" MB/s now / "+report.averageReceiveMBps.toFixed(1)+" avg / "+report.peakReceiveMBps.toFixed(1)+" peak";
- if(Number.isFinite(report.activeTCPConnections))summary.textContent+=" · TCP: "+report.activeTCPConnections+" active / "+(report.totalTCPConnections||report.activeTCPConnections)+" total";
+ if(Number.isFinite(report.activeTCPConnections))summary.textContent+=" · TCP: "+report.activeTCPConnections+" active / "+(report.totalTCPConnections??report.activeTCPConnections)+" total";
  if(Number.isFinite(report.receiverQueueDepth))summary.textContent+=" · RX queue: "+report.receiverQueueDepth+" · buffer: "+Math.round((report.bufferedBytes||0)/1048576)+" MiB";
  if(Number.isFinite(report.checksumMBps))summary.textContent+=" · SHA: "+report.checksumMBps.toFixed(1)+" MB/s · disk: "+(report.diskWriteMBps||0).toFixed(1)+" MB/s";
  if(Array.isArray(report.results))summary.textContent+=" · "+report.results.map(r=>(r.transport||"HTTP")+" "+r.lanes+": "+r.mbps.toFixed(1)+" MB/s").join(" / ");
@@ -2691,7 +2774,7 @@ let benchmarkLaneHint=0;
 // A downgrade is sticky for this page/session. Reopening the QR permits a fresh probe.
 const transportHealth={binaryFailure:"",parallelFailure:""};
 function fastPathProfile(isWebKit,internet,serverMax,segments,memoryGiB){
- const measuredCap=[1,2,4,6,8,12,16,24,32].includes(benchmarkLaneHint)?benchmarkLaneHint:8;
+ const measuredCap=8;
  const lanes=Math.max(1,Math.min(serverMax,segments,measuredCap));
  const budget=internet?33554432:isWebKit?Math.max(4194304*(lanes+2),33554432):memoryGiB>=8?134217728:memoryGiB>=4?67108864:33554432;
  return {budget,lanes,initial:internet?1:isWebKit?lanes:Math.min(lanes,benchmarkLaneHint||2)};
@@ -2953,14 +3036,16 @@ function selectTransferTransport({internet,isIOS,isSafari,fileSize,capability,we
  }
  return {transport:"http-stream",reason:internet?"internet-safe-fallback":"binary-capability-unavailable"};
 }
+let uploadSelectionGeneration=0;
 async function uploadFiles(prepare){
  if(!ready||ended)return;
+ const selection=++uploadSelectionGeneration;
  if(uploading){uploadCancelled=true;currentUploadAbort?.abort();if(currentXHR)try{currentXHR.abort()}catch{};while(uploading)await new Promise(resolve=>setTimeout(resolve,25))}
- if(busy)return;
+ if(selection!==uploadSelectionGeneration||busy||ended)return;
  // Diagnostics and transport downgrade state belong to one file transfer.
  // Never carry a previous failure/fallback into the next upload.
  transportHealth.binaryFailure="";transportHealth.parallelFailure="";
- uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null;
+ uploading=true;uploadCancelled=false;$("cancelupload").textContent=tr("Hủy tải","Cancel upload");setBusy(true);let upload=null,lastReport=null;
  const uploadAbortController=new AbortController();currentUploadAbort=uploadAbortController;
  try{const files=await prepare();checkUploadCancelled();for(const f of files){
   checkUploadCancelled();
@@ -2973,9 +3058,10 @@ async function uploadFiles(prepare){
   let transportCapability=null;
   const transportOverride=queryParam("binaryws")==="1",transportDisabled=queryParam("binaryws")==="0";
   const availableAt=Date.now();
-  // Hash the source in parallel with transmission. The server independently
-  // hashes durable bytes in order, so completion never triggers a full reread.
-  const wholeHashPromise=verifiedFileSHA256(f);
+  // HTTP has its own bounded read/hash/send pipeline. Do not compete for File API
+  // and CPU with a simultaneous second full-file pass on mobile browsers.
+  let wholeHashPromise=null;
+  const getWholeHash=()=>wholeHashPromise||(wholeHashPromise=verifiedFileSHA256(f));
   const experimentalWebKit=(isIOS||isSafari)&&typeof Blob!=="undefined"&&typeof Blob.prototype.arrayBuffer==="function"&&(typeof Worker==="function"||!!globalThis.crypto?.subtle);
   if((!isIOS&&!isSafari||experimentalWebKit||transportOverride)&&f.size>=16*1024*1024){
    msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
@@ -3021,9 +3107,21 @@ async function uploadFiles(prepare){
   let transferMode=binaryExperimental?"Binary WebSocket":parallel?"HTTP Parallel":ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null,finalized=false;
   let liveTransfer={},receiverMetrics={},metricsPending=false,lastMetricsPoll=0,expectedWholeHash=null,completedTransferMetrics={};
   let activeTransport=binaryExperimental?"binary-websocket":parallel?"http-parallel":"legacy-compatibility",fallbackLevel=binaryExperimental?1:parallel?2:3,peakMBps=0,rateAt=Date.now(),rateBytes=0;
-  const diagnostics=(report={})=>{const submittedBytes=Number(report.submittedBytes??report.bytes??0),receivedBytes=Number(report.receivedBytes??report.acknowledgedBytes??report.bytes??0),writtenBytes=Number(report.writtenBytes??report.receivedBytes??report.acknowledgedBytes??report.bytes??0),acknowledgedBytes=Number(report.acknowledgedBytes??report.bytes??0);return {...report,requestedTransport,activeTransport,transport:activeTransport,fallbackLevel,fallbackReason,submittedBytes,receivedBytes,writtenBytes,acknowledgedBytes,sustainedMBps:acknowledgedBytes/Math.max(1,report.elapsedMs??Date.now()-started)/1000,peakMBps:Math.max(peakMBps,report.peakMBps||0),retryCount:report.retries||0,resumeOffset:report.resumedBytes||0}};
+  const diagnostics=(report={})=>{
+   const clientAcknowledgedBytes=Number(report.clientAcknowledgedBytes??report.acknowledgedBytes??0);
+   const clientSubmittedBytes=Number(report.clientSubmittedBytes??report.submittedBytes??0);
+   const receiverFields=["submittedBytes","receivedBytes","writtenBytes","acknowledgedBytes","checksumBytes","diskWriteBytes","receiveMBps","averageReceiveMBps","peakReceiveMBps","activeTCPConnections","totalTCPConnections","tcpConnections","checksumMBps","diskWriteMBps","checksumProcessingMs","diskWriteLatencyMs","receiverQueueDepth","bufferedBytes","peakBufferedBytes","bufferLimitBytes","backpressureMs","pipelineStarvationMs"];
+   const output={...report,requestedTransport,activeTransport,transport:activeTransport,fallbackLevel,fallbackReason,clientAcknowledgedBytes,clientSubmittedBytes,receiverSnapshotAt:receiverMetrics.snapshotAt??null,receiverMetricsAvailable:receiverMetrics.snapshotAt!=null,sustainedMBps:clientAcknowledgedBytes/Math.max(1,report.elapsedMs??Date.now()-started)/1000,peakMBps:Math.max(peakMBps,report.peakMBps||0),retryCount:report.retries||0,resumeOffset:report.resumedBytes||0};
+   for(const field of receiverFields){output[field]=receiverMetrics[field]??null}
+   lastReport=output;return output
+  };
   const resetRate=()=>{lastPaint=0;lastMetricsPoll=0;peakMBps=0;rateAt=Date.now();rateBytes=0;firstSendMs=null};
-  const progress=n=>{const now=Date.now(),shown=!finalized&&n>=f.size&&f.size>0?f.size-1:n;if(shown!==0&&shown!==f.size&&now-lastPaint<200)return;lastPaint=now;if(now-rateAt>=500){peakMBps=Math.max(peakMBps,Math.max(0,shown-rateBytes)/(now-rateAt)/1000);rateAt=now;rateBytes=shown}const sessionPath=path;if(!metricsPending&&now-lastMetricsPoll>=1000){metricsPending=true;lastMetricsPoll=now;request(sessionPath+"/metrics",{timeoutMs:3000}).then(r=>r.json()).then(r=>{if(path===sessionPath)receiverMetrics=r}).catch(()=>{}).finally(()=>{metricsPending=false})}showTransferMetrics(diagnostics({...receiverMetrics,...liveTransfer,protocol:transferMode,bytes:shown,acknowledgedBytes:n,elapsedMs:now-started,chunkBytes:activeTransport==="binary-websocket"?binaryChunkBytes:parallel?4194304:chunk,active:!finalized}));msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(shown)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(shown/f.size*100):100)+"% · "+transferMode+" · "+(shown/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
+  const pollMetrics=async(sessionPath)=>{try{const r=await (await request(sessionPath+"/metrics",{timeoutMs:3000})).json();if(path===sessionPath&&r&&(!finalized||r.active===false))receiverMetrics={...r,snapshotAt:Date.now()}}catch{}};
+  const progress=(n,submittedOnly=false)=>{const now=Date.now(),shown=!finalized&&n>=f.size&&f.size>0?f.size-1:n;if(shown!==0&&shown!==f.size&&now-lastPaint<200)return;lastPaint=now;if(now-rateAt>=500){peakMBps=Math.max(peakMBps,Math.max(0,shown-rateBytes)/(now-rateAt)/1000);rateAt=now;rateBytes=shown}const sessionPath=path;if(!finalized&&!metricsPending&&now-lastMetricsPoll>=1000){metricsPending=true;lastMetricsPoll=now;pollMetrics(sessionPath).finally(()=>{metricsPending=false})}showTransferMetrics(diagnostics({...liveTransfer,protocol:transferMode,bytes:shown,clientAcknowledgedBytes:submittedOnly?0:n,clientSubmittedBytes:Math.max(n,liveTransfer.submittedBytes||0),elapsedMs:now-started,chunkBytes:activeTransport==="binary-websocket"?binaryChunkBytes:parallel?4194304:chunk,active:!finalized}));msg(tr(submittedOnly?"Đã gửi: ":"Đã nhận: ",submittedOnly?"Sent: ":"Received: ")+f.name+" · "+bytes(shown)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(shown/f.size*100):100)+"% · "+transferMode+" · "+(shown/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
+  const completeTransfer=async(result,extra={})=>{
+   finalized=true;upload=null;receiverMetrics={};await pollMetrics(path);progress(f.size);update(result);
+   showTransferMetrics(diagnostics({...liveTransfer,...completedTransferMetrics,...extra,protocol:transferMode,bytes:f.size,clientAcknowledgedBytes:f.size,clientSubmittedBytes:Math.max(f.size,liveTransfer.submittedBytes||0),chunkBytes:activeTransport==="binary-websocket"?binaryChunkBytes:parallel?4194304:chunk,elapsedMs:Date.now()-started,active:false,verified:true}));
+  };
   if(!binaryExperimental&&!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
   progress(0);
   msg(tr("Đang chuẩn bị phân đoạn đầu tiên: ","Preparing first segment: ")+f.name);
@@ -3035,7 +3133,7 @@ async function uploadFiles(prepare){
    transferMode="Binary WebSocket";liveTransfer.lanes=1;
    let wholeHash;
    try{
-    wholeHash=await reconnectBinaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes,transportCapability?.binaryResume===true,preparedBinary,wholeHashPromise);
+    wholeHash=await reconnectBinaryUpload(f,upload,progress,liveTransfer,binaryChunkBytes,transportCapability?.binaryResume===true,preparedBinary,getWholeHash());
    }catch(error){
     checkUploadCancelled();if(!recoverableTransportError(error))throw error;
     fallbackReason="Binary WebSocket fallback: "+String(error.message||error);transportHealth.binaryFailure=fallbackReason;
@@ -3058,7 +3156,7 @@ async function uploadFiles(prepare){
      try{result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":wholeHash}})).json();break}
      catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
     }
-    finalized=true;progress(f.size);upload=null;update(result);showTransferMetrics(diagnostics({...receiverMetrics,...liveTransfer,protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started}));continue;
+    await completeTransfer(result);continue;
    }
   }
   if(parallel){
@@ -3086,12 +3184,12 @@ async function uploadFiles(prepare){
     const running=new Set();
     const launch=(fn,done)=>{const task=Promise.resolve().then(fn).catch(e=>{stopped=true;failure=failure||e}).finally(()=>{done();running.delete(task)});running.add(task)};
     const prepare=async(offset,end)=>{
-      checkUploadCancelled();const readStart=performance.now();let data=await readUploadSlice(f,offset,end,ios);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
+      checkUploadCancelled();const readStart=performance.now();let data=await readUploadSlice(f,offset,end,false);metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
 
       checkUploadCancelled();return {offset,end,data,hash};
     };
     const send=async({offset,end,data,hash})=>{
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.byteLength;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;liveTransfer.receivedBytes=committed;liveTransfer.writtenBytes=committed;liveTransfer.acknowledgedBytes=committed;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();liveTransfer.submittedBytes=(liveTransfer.submittedBytes||0)+data.byteLength;if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:45000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;Object.assign(liveTransfer,{readMs:metrics.readMs,hashMs:metrics.hashMs,ackMs:metrics.ackMs,waitMs:metrics.waitMs,retries:metrics.retries,clientAcknowledgedBytes:committed});progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||(e.http!=null&&!recoverableTransportError(e)))throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
     };
     metrics.workers=workers.length;
     const target=()=>internet?controller.target:count;
@@ -3099,11 +3197,11 @@ async function uploadFiles(prepare){
      if(stopped)return;
      checkUploadCancelled();
      while(ready&&activeLanes<target()){
-      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=activeLanes;liveTransfer.workers=liveWorkers;
-      launch(()=>send(item),()=>{activeLanes--;liveTransfer.lanes=activeLanes;reserved--});
+      const item=ring[head];ring[head]=undefined;head=(head+1)%capacity;ready--;activeLanes++;liveTransfer.lanes=target();liveTransfer.activeLanes=activeLanes;liveTransfer.workers=liveWorkers;
+      launch(()=>send(item),()=>{activeLanes--;liveTransfer.activeLanes=activeLanes;reserved--});
      }
      const budget=Math.min(capacity,target()+2);
-     while(cursor<f.size&&reserved<budget&&preparing<Math.min(4,Math.max(2,workers.length||2))){
+     while(cursor<f.size&&reserved<budget&&preparing<Math.min(target(),Math.max(2,workers.length||2))){
       const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;reserved++;preparing++;
       launch(async()=>{const item=await prepare(offset,end);if(!stopped){ring[tail]=item;tail=(tail+1)%capacity;ready++}},()=>{preparing--});
      }
@@ -3123,21 +3221,21 @@ async function uploadFiles(prepare){
   if(!parallel&&!transportHealth.parallelFailure&&!transportHealth.binaryFailure&&(!ios&&!safari||experimentalWebKit&&f.size>=16777216)&&f.size>0){
    transferMode="Streaming";activeTransport="http-stream";started=Date.now();resetRate();progress(0);
    try{
-    expectedWholeHash=await wholeHashPromise;
+    expectedWholeHash=await getWholeHash();
     const result=await new Promise((resolve,reject)=>{
      const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST","/upload-stream/"+upload,true);
-     xhr.setRequestHeader("Authorization","Bearer "+key);xhr.setRequestHeader("Content-Type","application/octet-stream");xhr.setRequestHeader("X-OCP-SHA256",expectedWholeHash);
+     xhr.setRequestHeader("Authorization","Bearer "+key);if(typeof deviceID==="string")xhr.setRequestHeader("X-OCP-Device-ID",deviceID);xhr.setRequestHeader("Content-Type","application/octet-stream");xhr.setRequestHeader("X-OCP-SHA256",expectedWholeHash);xhr.timeout=120000;
      const done=()=>{if(currentXHR===xhr)currentXHR=null};
-     xhr.upload.onprogress=e=>progress(Math.min(f.size,e.loaded));
+     xhr.upload.onprogress=e=>progress(Math.min(f.size,e.loaded),true);
      xhr.onload=()=>{done();if(xhr.status===403)endSession();if(xhr.status!==200){reject(uploadHTTPError(xhr.status));return}try{resolve(JSON.parse(xhr.responseText))}catch(e){reject(e)}};
      xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{done();reject(Error("Direct upload interrupted"))};
      try{xhr.send(f instanceof Blob?f:f.slice(0,f.size))}catch(e){done();reject(e)}
     });
-    finalized=true;progress(f.size);upload=null;update(result);msg(f.name+" · Streaming · "+(f.size/Math.max(1,Date.now()-started)/1000).toFixed(1)+" MB/s");continue;
+    await completeTransfer(result);msg(f.name+" · Streaming · "+(f.size/Math.max(1,Date.now()-started)/1000).toFixed(1)+" MB/s");continue;
    }catch(e){
     checkUploadCancelled();
     // Finish may already have committed despite a lost streaming response.
-    try{const result=await (await request("/upload/"+upload+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":expectedWholeHash}})).json();finalized=true;progress(f.size);upload=null;update(result);continue}
+    try{const result=await (await request("/upload/"+upload+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":expectedWholeHash}})).json();await completeTransfer(result);continue}
     catch(finishError){checkUploadCancelled();if(finishError.http!==404&&finishError.code!=="incomplete_file")throw finishError}
     // Cancel the partial stream before starting a fresh bounded transfer.
     try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch(cancelError){if(cancelError.http!==404)throw cancelError}
@@ -3178,7 +3276,7 @@ async function uploadFiles(prepare){
   msg(tr("Đang xác minh và lưu tệp trên Mac: ","Verifying and saving file on Mac: ")+f.name);
   if(!parallel)showTransferMetrics(diagnostics({protocol:transferMode,firstSendMs,bytes:f.size,acknowledgedBytes:f.size,chunkBytes:chunk,elapsedMs:Date.now()-started}));
   // Verify all bytes before atomic publication; hashing is measured separately from the network.
-  const transferElapsedMs=Date.now()-started,checksumStarted=Date.now();expectedWholeHash=expectedWholeHash||await wholeHashPromise;const wholeFileHashMs=Date.now()-checksumStarted;
+  const transferElapsedMs=Date.now()-started,checksumStarted=Date.now();expectedWholeHash=expectedWholeHash||await getWholeHash();const wholeFileHashMs=Date.now()-checksumStarted;
   // Finish is idempotent on the server, so a dropped response is safe to retry.
   let result;
   for(let attempt=0;attempt<3;attempt++){
@@ -3186,8 +3284,8 @@ async function uploadFiles(prepare){
    try{result=await (await request(path+"/finish",{method:"POST",timeoutMs:120000,headers:{"X-OCP-SHA256":expectedWholeHash}})).json();break}
    catch(e){checkUploadCancelled();if(attempt===2||(e.http!=null&&!e.retryable&&e.code!=="paste_busy"&&e.code!=="updating"))throw e;await new Promise(r=>setTimeout(r,750*(attempt+1)))}
   }
-  finalized=true;progress(f.size);upload=null;update(result);showTransferMetrics(diagnostics({...receiverMetrics,...liveTransfer,...completedTransferMetrics,protocol:transferMode,bytes:f.size,acknowledgedBytes:f.size,elapsedMs:Date.now()-started,transferElapsedMs,transferSustainedMBps:f.size/Math.max(1,transferElapsedMs)/1000,wholeFileHashMs,wholeFileSHA256:expectedWholeHash,verified:true}));
- }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended)msg(e.message,true)}
+  await completeTransfer(result,{transferElapsedMs,transferSustainedMBps:f.size/Math.max(1,transferElapsedMs)/1000,wholeFileHashMs,wholeFileSHA256:expectedWholeHash});
+ }}catch(e){if(upload&&!ended&&/^[0-9a-f-]{36}$/i.test(upload)){try{await request("/upload/"+upload+"/cancel",{method:"POST"})}catch{}}if(!ended){if(lastReport)showTransferMetrics({...lastReport,active:false,error:String(e.message||e),httpStatus:e.http??null,errorCode:e.code??null});msg(e.message,true)}}
  finally{uploading=false;currentXHR=null;if(currentUploadAbort===uploadAbortController)currentUploadAbort=null;$("files").value="";$("folders").value="";setBusy(false);pumpPreviews()}
 }
 async function benchmarkNetwork(requestFn,clock=()=>performance.now()){
