@@ -582,7 +582,7 @@ final class OCPPhoneUpload {
     }
     func endBinary(_ owner:UUID)->Bool {
         guard binaryOwner==owner,received==size else{return false}
-        binaryWriter=nil;binaryOwner=nil;return true
+        binaryWriter=nil;binaryOwner=nil;parallel=false;return true
     }
     var parallel=false
     var saveToDownloads=false
