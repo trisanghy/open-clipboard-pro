@@ -3610,7 +3610,12 @@ enum OCPUpdater {
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         request.setValue("no-cache, no-store, max-age=0",forHTTPHeaderField:"Cache-Control")
         request.setValue("no-cache",forHTTPHeaderField:"Pragma")
-        let (data,response)=try await URLSession.shared.data(for:request)
+        let config=URLSessionConfiguration.ephemeral
+        config.urlCache=nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session=URLSession(configuration:config)
+        defer {session.finishTasksAndInvalidate()}
+        let (data,response)=try await session.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200 else{throw fail("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0): \(url.host ?? "")")}
         return try JSONDecoder().decode(type,from:data)
     }
@@ -3671,8 +3676,14 @@ enum OCPUpdater {
         return url.url!
     }
     static func freshLabPointer(_ channel:String) async throws -> VerifiedPointer {
-        // The verified pointer pins an immutable manifest; no REST lookup is required.
-        return try await json(pointerURL(channel),as:VerifiedPointer.self)
+        // Resolve the moving branch through GitHub REST, then read the immutable commit.
+        // Raw branch URLs may remain stale at the CDN even with a random query.
+        var endpoint=URLComponents(string:"https://api.github.com/repos/\(repo)/git/ref/heads/updates/\(channel)")!
+        endpoint.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
+        struct RefObject:Decodable { let object:Revision }
+        let ref=try await json(endpoint.url!,as:RefObject.self)
+        guard validHash(ref.object.sha,40) else {throw fail("Invalid LAB pointer revision")}
+        return try await json(URL(string:"https://raw.githubusercontent.com/\(repo)/\(ref.object.sha)/verified-update.json")!,as:VerifiedPointer.self)
     }
     static func staticVerifiedPreview() async throws -> OCPUpdateChoice {
         try await retryVerified { try await loadVerifiedPreview() }
