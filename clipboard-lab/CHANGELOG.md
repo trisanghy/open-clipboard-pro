@@ -1,3 +1,10 @@
+## LAB V26 — HTTP engine candidate (device benchmark pending)
+
+- Restore a fixed 4 MiB HTTP segment pipeline, starting at 8 logical lanes; cautiously probe 12/16/24/32 within memory and receiver limits.
+- Remove QR file WebSocket transport, preconnect/tickets and whole-file hashing. Verify every HTTP segment including retransmissions, close and size-check the staging file, then move within its destination volume.
+- Use scoped, device-bound restart and idempotent request IDs/finish acknowledgements; Legacy HTTP sends verified segments sequentially.
+- Keep destination preferences, progress, ETA, and final receiver snapshot. Actual mobile throughput and macOS artifact verification remain release gates.
+
 # macOS LAB 0.2.97 — multi-WebSocket extreme transfer
 
 - Added real 1/2/4/6/8-lane Binary WebSocket uploads sharing one session, offset writer, bounded hash/disk pipeline and cumulative ACKs.
