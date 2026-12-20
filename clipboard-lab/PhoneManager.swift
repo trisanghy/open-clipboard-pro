@@ -1476,7 +1476,7 @@ function setBusy(v){busy=v;for(const id of ["add","upload","folderupload","refre
 $("cancelupload").onclick=()=>{uploadCancelled=true;if(currentXHR)currentXHR.abort();setBusy(true)};
 async function request(path,opts={}){const {timeoutMs=45000,...fetchOpts}=opts;const headers={Authorization:"Bearer "+key,...fetchOpts.headers};const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),timeoutMs);let r;try{r=await fetch(path,{...fetchOpts,headers,cache:"no-store",signal:controller.signal})}finally{clearTimeout(timeout)};if(r.status===403){endSession();throw Error(tr("Phiên hết hạn hoặc mã QR không hợp lệ.","Session expired or invalid QR."))}if(!r.ok){let code="";if((r.headers.get("content-type")||"").includes("application/json")){try{code=(await r.json()).code}catch{}}const labels={history_unavailable:tr("Không đọc được lịch sử trên Mac.","Mac history is unavailable."),updating:tr("Mac đang cập nhật ứng dụng. Thử lại khi hoàn tất.","Mac is updating. Retry when finished."),paste_busy:tr("Mac đang dán nội dung. Thử lại.","Mac is pasting. Retry."),upload_busy:tr("Đang có lượt tải tệp khác.","Another upload is active."),invalid_file:tr("Thông tin tệp không hợp lệ.","Invalid file metadata."),incomplete_file:tr("Tệp chưa tải đủ.","File upload is incomplete."),invalid_offset:tr("Dữ liệu tải lên không đúng vị trí.","Incorrect upload offset."),invalid_text:tr("Nhập văn bản hợp lệ (tối đa 64 KiB UTF-8).","Enter valid text (up to 64 KiB UTF-8)."),stale_item:tr("Nội dung đã thay đổi trên Mac. Bấm Làm mới.","Item changed on Mac. Refresh."),save_failed:tr("Không lưu được văn bản trên Mac.","Could not save text on Mac."),invalid_framing:tr("Mac không nhận được định dạng dữ liệu HTTP hợp lệ.","Invalid HTTP upload framing.")};const error=Error(labels[code]||(r.status===403?tr("Phiên hết hạn. Quét QR mới.","Session expired. Scan a new QR."):r.status===507?tr("Không thể ghi tệp. Kiểm tra dung lượng đĩa.","Cannot write file. Check available disk space."):tr("Không thể truyền dữ liệu (HTTP "+r.status+").","Transfer failed (HTTP "+r.status+").")));error.code=code;error.http=r.status;error.retryable=r.status===408||r.status===429||r.status>=500;throw error}return r}
 function sessionStatus(data){deadline=data.seconds==null?null:Date.now()+data.seconds*1000;if(document.activeElement!==$("minutes"))$("minutes").value=data.minutes;}
-function update(data){theme(data.theme);ready=true;list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
+function update(data){theme(data.theme);ready=true;if(internetUploadProfile()&&!uploadCapabilityCache)uploadCapabilities().catch(()=>{});list=data.items;sessionStatus(data);render();msg(list.length+tr(" mục đã chia sẻ"," shared items"))}
 function endSession(){clearSessionKey();ended=true;if(uploading){uploadCancelled=true;if(currentXHR)currentXHR.abort();}ready=false;list=[];render();$("timer").textContent="—";msg(tr("Đã kết thúc phiên. Quét QR mới để kết nối.","Session ended. Scan a new QR."));setBusy(false)}
 async function run(change){if(ended)return;if(uploading&&change&&["duration","stop"].includes(change.action)){try{const data=await (await request("/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)})).json();if(change.action==="stop"){uploadCancelled=true;if(currentXHR)currentXHR.abort();endSession()}else sessionStatus(data)}catch(e){msg(e.message,true)}return}if(busy)return;setBusy(true);msg(tr("Đang xử lý…","Working…"));try{const opts=change?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)}:{};const data=await (await request("/api",opts)).json();if(change&&change.action==="stop"){endSession();return}update(data);if(change&&change.action==="add")input.value="";if(change&&change.action==="duration"){$("minutes").blur();$("minutes").value=data.minutes}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
 async function transfer(item,asset,preview,container){if(busy)return;setBusy(true);msg(tr("Đang tải…","Downloading…"));try{const path="/asset/"+item.id+"/"+asset.index;if(preview){const r=await request(path);const u=URL.createObjectURL(new Blob([await r.arrayBuffer()],{type:asset.mime}));const im=node("img",undefined,"preview");im.alt=asset.name;im.src=u;container.replaceChildren(im);urls.push(u);msg(tr("Đã tải ảnh","Image loaded"))}else{const ticket=await (await request(path,{method:"POST"})).text();if(!/^[0-9a-f-]{36}$/i.test(ticket))throw Error("Invalid download ticket");const a=node("a");a.href="/download/"+ticket;a.download=asset.name;document.body.append(a);a.click();a.remove();msg(tr("Đã chuyển sang trình tải tệp","Download handed to browser"))}}catch(e){msg(e.message,true)}finally{setBusy(false)}}
@@ -1666,14 +1666,23 @@ function showTransferMetrics(report){
  $("metricscopy").textContent=tr("Sao chép báo cáo","Copy report");
  $("metricscopy").onclick=async()=>{try{await navigator.clipboard.writeText(raw)}catch{const area=node("textarea");area.value=raw;document.body.append(area);area.select();try{document.execCommand("copy")}finally{area.remove()}}};
 }
-function adaptiveUploadController(maxConnections,segmentCount,chunkBytes){
+function internetUploadProfile(){
+ return typeof location!=="undefined"&&location.protocol==="https:"&&!/^(localhost|127\\.|192\\.168\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|\\[::1\\])/.test(location.hostname);
+}
+let uploadCapabilityCache=null,uploadCapabilityPending=null;
+async function uploadCapabilities(){
+ if(uploadCapabilityCache&&Date.now()-uploadCapabilityCache.at<60000)return uploadCapabilityCache.value;
+ if(!uploadCapabilityPending)uploadCapabilityPending=(async()=>{try{const value=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();uploadCapabilityCache={at:Date.now(),value};return value}finally{uploadCapabilityPending=null}})();
+ return uploadCapabilityPending;
+}
+function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,internet=false){
  const max=Math.max(1,Math.min(maxConnections,segmentCount,Math.floor(32*1024*1024/chunkBytes)));
- let target=Math.min(2,max),baseline=0,baselineRTT=0,cooldown=0;
+ let target=Math.min(internet?1:2,max),baseline=0,baselineRTT=0,cooldown=0;
  return {get target(){return target},max,observe(rate,rtt,retries){
   if(retries||baselineRTT&&rtt>baselineRTT*2.5){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
   if(cooldown){cooldown--;return target}
   if(baseline&&rate<baseline*.85){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
-  baseline=rate;baselineRTT=rtt;target=Math.min(max,target+2);return target
+  baseline=rate;baselineRTT=rtt;target=Math.min(max,target+(internet?1:2));return target
  }};
 }
 async function uploadFiles(prepare){
@@ -1686,14 +1695,17 @@ async function uploadFiles(prepare){
   const isIOS=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   const isSafari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   let parallel=false, fallbackReason="",serverMax=8;
+  const internet=internetUploadProfile(),adaptive=internet;
   const availableAt=Date.now();
   const experimentalWebKit=(isIOS||isSafari)&&typeof document!=="undefined"&&document.getElementById("webkitparallel")?.checked===true&&typeof Worker==="function"&&typeof Blob.prototype.arrayBuffer==="function";
   if((!isIOS&&!isSafari||experimentalWebKit)&&f.size>=16*1024*1024){
-   try{const cap=await (await request("/upload/capabilities",{method:"POST",timeoutMs:8000})).json();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(8,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
+   msg(tr("Đang thương lượng giao thức: ","Negotiating protocol: ")+f.name);
+   try{const cap=await uploadCapabilities();parallel=cap.version===2&&cap.parallelSegments===true&&cap.chunkBytes===4194304&&Number.isInteger(cap.maxConnections)&&cap.maxConnections>0;if(parallel)serverMax=Math.min(8,cap.maxConnections);if(!parallel)fallbackReason="Server capability mismatch"}catch{fallbackReason="Capability request failed"}
   }
   if(!parallel&&!fallbackReason)fallbackReason=f.size<16*1024*1024?"File below parallel threshold":"Experimental mode disabled or browser capability unavailable";
   msg(tr("Đang kết nối: ","Connecting: ")+f.name);
   const options={method:"POST",headers:{"X-OCP-Filename":encodeURIComponent(f.name),"X-OCP-Size":String(f.size),"X-OCP-Destination":typeof document!=="undefined"&&document.getElementById("uploaddestination")?.value==="downloads"?"downloads":"clipboard",...(parallel?{"X-OCP-Parallel":"2"}:{})}};
+  const sessionStart=Date.now();
   try{upload=await (await request("/upload/start",options)).text()}catch(e){if(e.code!=="upload_busy"||!confirm(tr("Hủy lượt tải cũ và tải lại tệp này?","Cancel previous upload and upload this file?")))throw e;upload=await (await request("/upload/start",{...options,headers:{...options.headers,"X-OCP-Restart":"1"}})).text()}
   if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
   // All iOS browsers use WebKit on most devices; iPad may advertise macOS.
@@ -1703,14 +1715,14 @@ async function uploadFiles(prepare){
   let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0,firstSendMs=null;
   const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
   if(!parallel&&(ios||isSafari))transferMode+=" ("+fallbackReason+")";
-  progress(0);
+  msg(tr("Đang chuẩn bị phân đoạn đầu tiên: ","Preparing first segment: ")+f.name);
   // Capability discovery is optional: older servers retain the existing transfer path.
   // Parallel transfer remains disabled until both endpoints implement segment integrity.
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
-   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304),count=controller.max,workers=[];
+   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304,internet),count=controller.max,workers=[];
    let stopped=false;
    const metrics={readMs:0,waitMs:0,hashMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
    try{
@@ -1728,14 +1740,14 @@ async function uploadFiles(prepare){
     let activeLanes=0,windowStart=performance.now(),windowBytes=0,windowAck=0,windowSegments=0,windowRetries=0;
     const lane=async()=>{
      while(!stopped&&cursor<f.size){
-      if(experimentalWebKit&&activeLanes>controller.target)return;
+      if((experimentalWebKit||adaptive)&&activeLanes>controller.target)return;
       checkUploadCancelled();const offset=cursor,end=Math.min(f.size,offset+4194304);cursor=end;
       const readStart=performance.now();let data=await f.slice(offset,end).arrayBuffer();metrics.readMs+=performance.now()-readStart;let hash;const waitStart=performance.now();const worker=await acquireWorker();metrics.waitMs+=performance.now()-waitStart;const hashStart=performance.now();let healthy=true;try{const result=await hashFor(data,worker);data=result.data;hash=result.hash}catch{healthy=false;if(data.byteLength!==end-offset)data=await f.slice(offset,end).arrayBuffer();hash=await segmentSHA256(data)}finally{metrics.hashMs+=performance.now()-hashStart;if(worker)releaseWorker(worker,healthy)}
-      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null)firstSendMs=Date.now()-availableAt;try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
+      for(let attempt=0;attempt<5;attempt++){checkUploadCancelled();const ackStart=performance.now();if(firstSendMs===null){firstSendMs=Date.now()-availableAt;msg(tr("Đang gửi phân đoạn đầu tiên, chờ xác nhận: ","Sending first segment, awaiting acknowledgement: ")+f.name)}try{const response=await request(path+"/"+offset,{method:"POST",headers:{"X-OCP-SHA256":hash,"Content-Type":"application/octet-stream"},body:data,timeoutMs:120000});if(uploadAck(await response.text())!==end)throw Error("Invalid segment acknowledgement");metrics.ackMs+=performance.now()-ackStart;windowAck+=performance.now()-ackStart;windowSegments++;windowBytes+=end-offset;metrics.segments++;metrics.bytes+=end-offset;committed+=end-offset;progress(committed);break}catch(e){metrics.retries++;windowRetries++;if(attempt===4||e.http===403)throw e;await new Promise(r=>setTimeout(r,300*(attempt+1)))}}
      }
     };
     metrics.workers=workers.length;
-    if(!experimentalWebKit){
+    if(!experimentalWebKit&&!adaptive){
      transferMode="Parallel "+count;
      const results=await Promise.allSettled(Array.from({length:count},()=>lane().catch(e=>{stopped=true;throw e})));
      const failed=results.find(x=>x.status==="rejected");if(failed)throw failed.reason;
@@ -1743,10 +1755,10 @@ async function uploadFiles(prepare){
      // Each task owns one segment buffer; no batch barrier.
      const running=new Set();let failure;
      const run=()=>{activeLanes++;const task=lane().catch(e=>{stopped=true;failure=e}).finally(()=>{activeLanes--;running.delete(task)});running.add(task)};
-     const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if(windowSegments>=4&&now-windowStart>=1000){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="Parallel "+controller.target;while(cursor<f.size&&activeLanes<controller.target)run()},250);
-     try{transferMode="Parallel "+controller.target;while(activeLanes<controller.target&&cursor<f.size)run();while(running.size)await Promise.race(running);if(failure)throw failure}finally{clearInterval(timer)}
+     const timer=setInterval(()=>{if(stopped)return;const now=performance.now();if(windowSegments>=(internet?2:4)&&now-windowStart>=(internet?2000:1000)){controller.observe(windowBytes/Math.max(1,now-windowStart),windowAck/windowSegments,windowRetries);windowStart=now;windowBytes=windowAck=windowSegments=windowRetries=0}transferMode="Parallel "+controller.target;while(cursor<f.size&&activeLanes<controller.target)run()},250);
+     try{transferMode="Parallel "+controller.target;while(activeLanes<controller.target&&cursor<f.size)run();while(running.size||(!stopped&&cursor<f.size)){while(!stopped&&cursor<f.size&&activeLanes<controller.target)run();if(running.size)await Promise.race(running)}if(failure)throw failure}finally{clearInterval(timer)}
     }
-   }finally{workers.forEach(w=>w.terminate());const report={...metrics,protocol:transferMode,lanes:experimentalWebKit?controller.target:count,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
+   }finally{workers.forEach(w=>w.terminate());const report={...metrics,protocol:transferMode,lanes:(experimentalWebKit||adaptive)?controller.target:count,internet,sessionInitMs:started-sessionStart,chunkBytes:4194304,experimentalWebKit,firstSendMs,fallbackReason,elapsedMs:Date.now()-started};console.info("OCP transfer metrics",report);showTransferMetrics(report)}
   }
   if(!parallel&&!ios&&!safari&&f.size>0){
    transferMode="Streaming";started=Date.now();progress(0);
