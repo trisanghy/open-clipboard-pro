@@ -1725,9 +1725,9 @@ async function uploadCapabilities(){
  return uploadCapabilityPending;
 }
 let benchmarkLaneHint=0;
-function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,internet=false,budgetBytes=32*1024*1024){
+function adaptiveUploadController(maxConnections,segmentCount,chunkBytes,internet=false,budgetBytes=32*1024*1024,initialLanes=2){
  const max=Math.max(1,Math.min(maxConnections,segmentCount,Math.floor(Math.min(128*1024*1024,budgetBytes)/chunkBytes)));
- let target=Math.min(internet?1:(benchmarkLaneHint||2),max),baseline=0,baselineRTT=0,cooldown=0;
+ let target=Math.min(internet?1:initialLanes,max),baseline=0,baselineRTT=0,cooldown=0;
  return {get target(){return target},max,observe(rate,rtt,retries){
   if(retries||baselineRTT&&rtt>baselineRTT*2.5){target=Math.max(1,target-2);cooldown=2;baseline=0;baselineRTT=0;return target}
   if(cooldown){cooldown--;return target}
@@ -1775,7 +1775,7 @@ async function uploadFiles(prepare){
   if(parallel){
    transferMode="Parallel";let cursor=0,committed=0;
    const memoryGiB=Number(navigator.deviceMemory)||0, budgetBytes=internet?33554432:memoryGiB>=8?134217728:memoryGiB>=4?67108864:33554432;
-   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304,internet,budgetBytes),count=controller.max,workers=[];
+   const controller=adaptiveUploadController(serverMax,Math.ceil(f.size/4194304),4194304,internet,budgetBytes,benchmarkLaneHint||2),count=controller.max,workers=[];
    let stopped=false;
    const metrics={readMs:0,waitMs:0,hashMs:0,ackMs:0,retries:0,segments:0,bytes:0,workers:0};
    try{
