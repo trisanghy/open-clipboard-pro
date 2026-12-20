@@ -14,8 +14,8 @@ assert(desktop.includes('guard !store.floating,!rowMenuTracking else{return}'));
 assert(desktop.includes('controller.trackRowMenu {NSMenu.popUpContextMenu'));
 assert(desktop.includes('!auxiliaryWindows.values.contains(where:{$0.isVisible})'));
 assert(source.includes('let onClose:()->Void') && source.includes('onSizeChange(geo.size)'));
-assert(desktop.includes('Timer.scheduledTimer(withTimeInterval: 900, repeats: true)'));
-assert(desktop.includes('Date().timeIntervalSince(lastAutomaticCheck) >= 900'));
+assert(desktop.includes('Timer.scheduledTimer(withTimeInterval: 60, repeats: true)'));
+assert(desktop.includes('Date().timeIntervalSince(lastAutomaticCheck) >= 60'));
 // Both update channels are scanned independently; errors must remain visible.
 assert(desktop.includes('async let arm = scanNative()') && desktop.includes('async let universal = scanChannel("Universal")') && desktop.includes('UUID().uuidString'));
 assert(desktop.includes('for attempt in 0..<3') && desktop.includes('no-cache, no-store, max-age=0'));
