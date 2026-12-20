@@ -7,6 +7,7 @@ import CryptoKit
 import Security
 import Combine
 import ImageIO
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 import Darwin
 
@@ -278,6 +279,47 @@ final class ClipboardThumbnailCache {
         return image
     }
     func clear() { thumbnails.removeAllObjects(); dimensions.removeAllObjects() }
+}
+
+// File previews are independent of clipboard payload type and are loaded only for visible rows.
+private final class OCPFilePreviewCache {
+    static let shared=OCPFilePreviewCache()
+    private let cache=NSCache<NSString,NSImage>()
+    private let queue=OperationQueue()
+    private init(){cache.countLimit=256;cache.totalCostLimit=24*1024*1024;queue.maxConcurrentOperationCount=2;queue.qualityOfService = .utility}
+    static func raster(_ url:URL)->NSImage? {
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary),
+              let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:128,kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else{return nil}
+        return NSImage(cgImage:cg,size:NSSize(width:CGFloat(cg.width),height:CGFloat(cg.height)))
+    }
+    func load(_ url:URL,completion:@escaping (NSImage?)->Void){
+        queue.addOperation { [self] in
+            guard let attrs=try? FileManager.default.attributesOfItem(atPath:url.path),attrs[.type] as? FileAttributeType == .typeRegular else{DispatchQueue.main.async{completion(nil)};return}
+            let key=(url.path+":"+String(describing:attrs[.modificationDate])+":"+String(describing:attrs[.size])) as NSString
+            if let image=cache.object(forKey:key){DispatchQueue.main.async{completion(image)};return}
+            if let image=Self.raster(url){cache.setObject(image,forKey:key,cost:128*128*4);DispatchQueue.main.async{completion(image)};return}
+            let request=QLThumbnailGenerator.Request(fileAt:url,size:CGSize(width:128,height:128),scale:1,representationTypes:.thumbnail)
+            let done=DispatchSemaphore(value:0)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for:request){ representation,_ in
+                let image=representation?.nsImage
+                if let image{self.cache.setObject(image,forKey:key,cost:128*128*4)}
+                DispatchQueue.main.async{completion(image)}
+                done.signal()
+            }
+            if done.wait(timeout:.now()+15) == .timedOut {QLThumbnailGenerator.shared.cancel(request)}
+        }
+    }
+}
+private struct OCPFilePreviewIcon:View {
+    let url:URL
+    @ClipboardViewState private var image:NSImage?=nil
+    @ClipboardViewState private var generation=UUID()
+    var body:some View {
+        ZStack(alignment:.bottomTrailing){
+            Image(nsImage:image ?? NSWorkspace.shared.icon(forFile:url.path)).resizable().aspectRatio(contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:5))
+            if image != nil,let type=UTType(filenameExtension:url.pathExtension),type.conforms(to:.movie){Image(systemName:"play.circle.fill").font(.system(size:13)).foregroundStyle(.white).shadow(radius:2)}
+        }.onAppear{let token=UUID();generation=token;image=nil;OCPFilePreviewCache.shared.load(url){result in if generation==token{image=result}}}.onDisappear{generation=UUID()}
+    }
 }
 
 struct Clip: Codable, Identifiable, Hashable {
@@ -3315,7 +3357,7 @@ struct ClipRow: View {
     var sourceIcon: NSImage? { guard !clip.bundle.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: clip.bundle) else { return nil }; return NSWorkspace.shared.icon(forFile: url.path) }
     var body: some View {
         HStack(spacing: 11) {
-            Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { Image(nsImage: NSWorkspace.shared.icon(forFile: file.path)).resizable().aspectRatio(contentMode: .fit) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
+            Group { if clip.kind == "Image" { if let image = ClipboardThumbnailCache.shared.thumbnail(clip) { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: "photo").font(.system(size:24)).foregroundStyle(.secondary) } } else if let file = clip.files.first { OCPFilePreviewIcon(url:file).id(file) } else if let icon = sourceIcon { Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit) } else { Image(systemName: clip.kind == "Text" ? "doc.text" : "clipboard").font(.system(size: 24)).foregroundStyle(.secondary) } }.frame(width: 43, height: 43).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) { HStack { Text(kindLabel.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary); if clip.favorite { Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.yellow) }; Spacer(minLength: 0) }; Text(clip.summary).font(.system(size: fontSize)).lineLimit(2).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading); Text(clip.app + (clip.kind == "Text" ? "  •  \(clip.text.count) chars" : "")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
         }.padding(.vertical, 4).frame(minHeight: size).accessibilityElement(children: .combine)
     }
