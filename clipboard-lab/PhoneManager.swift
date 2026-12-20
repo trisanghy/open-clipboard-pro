@@ -1531,11 +1531,13 @@ async function uploadFiles(prepare){
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
   // 4 MiB keeps iOS fast without returning to the 8 MiB Safari stall; retries and offset checks remain enabled.
   let path="/upload/"+upload;const chunk=ios?4*1024*1024:8*1024*1024,attempts=5,timeout=ios?60000:120000;
-  const progress=n=>msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"%");
+  let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0;
+  const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
   progress(0);
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(!ios&&!safari&&f.size>0){
+   transferMode="Streaming";started=Date.now();progress(0);
    try{
     const result=await new Promise((resolve,reject)=>{
      const xhr=new XMLHttpRequest();currentXHR=xhr;xhr.open("POST","/upload-stream/"+upload,true);
@@ -1557,7 +1559,7 @@ async function uploadFiles(prepare){
     upload=await (await request("/upload/start",options)).text();
     if(!/^[0-9a-f-]{36}$/i.test(upload))throw Error("Invalid upload ID");
     path="/upload/"+upload;
-    progress(0);
+    transferMode="8 MiB fallback";started=Date.now();progress(0);
    }
   }
   for(let offset=0;offset<f.size;){
