@@ -1232,6 +1232,9 @@ private final class OCPPhoneSession:ObservableObject {
         }
         if method=="POST" && path.hasPrefix("/upload/") {
             let parts=path.split(separator:"/")
+            if parts.count==2 && parts[1]=="capabilities" {
+                reply(c,id,200,"application/json",Data("{\"version\":1,\"parallelSegments\":false,\"maxConnections\":1,\"chunkBytes\":8388608}".utf8));return
+            }
             if parts.count==2 && parts[1]=="start" {
                 if let issue=store.phoneWriteIssue{problem(c,id,409,issue);return}
                 guard let encoded=headers["x-ocp-filename"],encoded.utf8.count<2048,let name=encoded.removingPercentEncoding,
@@ -1575,6 +1578,8 @@ async function uploadFiles(prepare){
   let transferMode=ios?"Safari / iOS":"8 MiB fallback",started=Date.now(),lastPaint=0;
   const progress=n=>{const now=Date.now();if(n!==0&&n!==f.size&&now-lastPaint<200)return;lastPaint=now;msg(tr("Đã nhận: ","Received: ")+f.name+" · "+bytes(n)+" / "+bytes(f.size)+" · "+(f.size?Math.floor(n/f.size*100):100)+"% · "+transferMode+" · "+(n/Math.max(1,now-started)/1000).toFixed(1)+" MB/s")};
   progress(0);
+  // Capability discovery is optional: older servers retain the existing transfer path.
+  // Parallel transfer remains disabled until both endpoints implement segment integrity.
   // Non-iOS browsers try a direct Blob upload first; bounded chunks are fallback.
   const safari=/Safari/i.test(navigator.userAgent)&&!/Chrome|Chromium|CriOS|Edg|OPR|Android|Firefox|FxiOS/i.test(navigator.userAgent);
   if(!ios&&!safari&&f.size>0){
