@@ -2321,7 +2321,7 @@ async function wholeFileSHA256(file,chunkBytes=4*1024*1024){
 }
 class BinaryWindow {
  cumulative(offset){if(!Number.isSafeInteger(offset)||offset<0||offset>this.size||offset>this.cursor||(offset!==this.size&&offset%this.chunkBytes))throw Error("Invalid cumulative ACK");if(offset<=this.acked)return [];const items=[];let pos=this.acked;while(pos<offset){const item=this.pending.get(pos);if(!item||!item.sent||pos+item.length>offset)throw Error("Premature cumulative ACK");items.push(item);pos+=item.length}for(const item of items){this.pending.delete(item.offset);this.bytes-=item.length}this.acked=offset;return items}
- constructor(size,limit,chunkBytes=4194304){this.size=size;this.limit=limit;this.chunkBytes=chunkBytes;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
+ constructor(size,limit,chunkBytes=4194304){if(!Number.isSafeInteger(chunkBytes)||chunkBytes<262144||chunkBytes>33554432)throw Error('Invalid chunk size');this.size=size;this.limit=Math.max(limit,chunkBytes);this.chunkBytes=chunkBytes;this.pending=new Map();this.bytes=0;this.acked=0;this.cursor=0}
  reserve(){if(this.cursor>=this.size)return null;const offset=this.cursor,length=Math.min(this.chunkBytes,this.size-offset);if(this.bytes+length>this.limit)return null;const item={offset,length,sent:false,retries:0,at:0};this.pending.set(offset,item);this.bytes+=length;this.cursor+=length;return item}
  ack(offset,length){if(!Number.isSafeInteger(offset)||offset<0||offset%this.chunkBytes||length!==Math.min(this.chunkBytes,this.size-offset)||length<=0)throw Error("Invalid binary ACK");const item=this.pending.get(offset);if(!item){if(offset<this.cursor)return null;throw Error("Unsent binary ACK")}if(!item.sent)throw Error("Premature binary ACK");this.pending.delete(offset);this.bytes-=length;this.acked+=length;return item}
 }
@@ -2332,7 +2332,7 @@ async function binaryUpload(file,id,progress,metrics,chunkBytes=4*1024*1024){
  const url=new URL("/upload-ws/"+id,location.href);url.protocol=url.protocol==="https:"?"wss:":"ws:";
  const requested=Number(queryParam("wswindow")||0);
  const adaptiveLimit=adaptiveBinaryWindowBytes(file.size,internetUploadProfile());
- const limit=([8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit);
+ const limit=Math.max(chunkBytes,([8,16,32,64,128,256].includes(requested)?requested*1048576:adaptiveLimit));
  const window=new BinaryWindow(file.size,limit,chunkBytes),session=id.toLowerCase();
  const ws=new WebSocket(url,["ocp-file-v3",key]);let failure=null,opened=false,complete=false,wake=null,finishing=false,wholeHash=null;
  const notify=()=>{if(wake){const fn=wake;wake=null;fn()}};
