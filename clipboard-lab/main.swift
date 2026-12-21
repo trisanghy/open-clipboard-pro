@@ -1532,11 +1532,41 @@ final class Store: ObservableObject {
     init(directory: URL? = nil) {
         dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Open Clipboard Pro", isDirectory: true)
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); if FileManager.default.fileExists(atPath: archiveURL.path) { let a = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archiveURL)); clips = a.clips; tombstones = a.deleted }; if let d=try? Data(contentsOf: liveOutboxURL),let q=try? JSONDecoder().decode([Data].self,from:d) { liveOutbox=Array(q.suffix(32)) } } catch { historyReadable = false; self.error = "Original history retained; could not read local history: \(error.localizedDescription)" }
-        loadNotes(); rebuildIndex(); loadQueues(); prune()
+        loadNotes(); rebuildIndex(); loadQueues(); prune(); cleanupManagedImportFiles(removeStaleTemp: true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in self?.poll() }
         timer?.tolerance = 0.08
         syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.sync() }
         syncTimer?.tolerance = 5
+    }
+    func cleanupManagedImportFiles(removeStaleTemp: Bool = false) {
+        guard historyReadable else { return }
+        let root = dir
+        let referenced = Set(clips.flatMap(\.files).map { $0.standardizedFileURL.path })
+        disk.async { [weak self] in
+            let fm = FileManager.default
+            var removedAny = false
+            for folderName in ["Phone Imports", "LAN Received"] {
+                let base = root.appendingPathComponent(folderName, isDirectory: true)
+                guard let entries = try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+                for entry in entries {
+                    let prefix = entry.standardizedFileURL.path
+                    let inUse = referenced.contains { $0 == prefix || $0.hasPrefix(prefix + "/") }
+                    if !inUse {
+                        if (try? fm.removeItem(at: entry)) != nil { removedAny = true }
+                    }
+                }
+            }
+            if removeStaleTemp, let rootEntries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey], options: []) {
+                let cutoff = Date().addingTimeInterval(-3600)
+                for entry in rootEntries where entry.lastPathComponent.hasPrefix(".ocp-phone-upload-") {
+                    let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    if modified < cutoff, (try? fm.removeItem(at: entry)) != nil { removedAny = true }
+                }
+            }
+            if removedAny {
+                DispatchQueue.main.async { [weak self] in self?.refreshStorageUsage() }
+            }
+        }
     }
     func rebuildIndex() { fingerprints = [:]; for c in clips { fingerprints[c.fingerprint] = c.id } }
     func poll() {
@@ -1566,7 +1596,19 @@ final class Store: ObservableObject {
         if let id = fingerprints[fp], let i = clips.firstIndex(where: { $0.id == id }) { c = clips.remove(at: i); c.date = Date(); c.updated = Date(); c.app = front?.localizedName ?? c.app; c.bundle = bundle }
         clips.insert(c, at: 0); fingerprints[fp] = c.id; prune(); status = "Captured \(c.kind)"; save(); playCue(.copy); offerLive(c)
     }
-    func prune() { if limit > 0 { let queued = protectedQueueIDs.union(phoneSharedIDs); var n = 0; clips = clips.filter { c in if c.favorite || c.isPinned || queued.contains(c.id) { return true }; n += 1; if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }; return true } } }
+    func prune() {
+        if limit > 0 {
+            let before = clips.count
+            let queued = protectedQueueIDs.union(phoneSharedIDs); var n = 0
+            clips = clips.filter { c in
+                if c.favorite || c.isPinned || queued.contains(c.id) { return true }
+                n += 1
+                if n > limit { fingerprints.removeValue(forKey: c.fingerprint); return false }
+                return true
+            }
+            if clips.count < before { cleanupManagedImportFiles() }
+        }
+    }
     func save() {
         guard historyReadable else { return }
         saveGeneration &+= 1
@@ -1663,7 +1705,7 @@ final class Store: ObservableObject {
         rebuildIndex(); save(); status = "Content saved"; return true
     }
     func rename(_ id: UUID, _ title: String) { if let i = clips.firstIndex(where: { $0.id == id }) { clips[i].title = title; clips[i].updated = Date(); save() } }
-    func delete(_ ids: Set<UUID>) { for c in clips where ids.contains(c.id) { tombstones[c.id] = Date(); fingerprints.removeValue(forKey: c.fingerprint) }; clips.removeAll { ids.contains($0.id) }; reconcileQueues(); save() }
+    func delete(_ ids: Set<UUID>) { for c in clips where ids.contains(c.id) { tombstones[c.id] = Date(); fingerprints.removeValue(forKey: c.fingerprint) }; clips.removeAll { ids.contains($0.id) }; reconcileQueues(); save(); cleanupManagedImportFiles() }
     func addQueue(_ ids: [UUID]) {
         guard !queuePastePending,historyReadable else{return}
         let valid = Set(clips.map(\.id))
@@ -1734,7 +1776,7 @@ final class Store: ObservableObject {
             if lhs.favorite != rhs.favorite { return lhs.favorite }
             return lhs.date > rhs.date
         }
-        var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }.sorted { $0.date > $1.date }; rebuildIndex(); reconcileQueues(); prune(); save()
+        var seen = Set<String>(); clips = valid.filter { seen.insert($0.fingerprint).inserted }.sorted { $0.date > $1.date }; rebuildIndex(); reconcileQueues(); prune(); save(); cleanupManagedImportFiles()
     }
     func importArchive() { let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; if panel.runModal() == .OK, let url = panel.url { do { merge(try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url))); status = "Backup imported" } catch { self.error = error.localizedDescription } } }
     func portableKey() {
@@ -4399,6 +4441,31 @@ struct OCPPermissionSettings: View {
 struct OCPGeneralSettings: View {
     @ObservedObject var store: Store
     @ClipboardViewState private var login: Bool? = nil
+    @ClipboardViewState private var customLimitMode = false
+    @ClipboardViewState private var customLimitText = ""
+    private static let limitPresets: [Int] = [50, 100, 250, 500, 1000, 5000, 0]
+    private var limitMenuSelection: Binding<Int> {
+        Binding(
+            get: { (customLimitMode || !Self.limitPresets.contains(store.limit)) ? -1 : store.limit },
+            set: { value in
+                if value == -1 {
+                    customLimitMode = true
+                    customLimitText = store.limit > 0 ? String(store.limit) : "200"
+                } else {
+                    customLimitMode = false
+                    store.limit = value
+                }
+            }
+        )
+    }
+    private func applyCustomLimit() {
+        let trimmed = customLimitText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), value >= 1 else { return }
+        let clamped = min(value, 100_000)
+        store.limit = clamped
+        customLimitText = String(clamped)
+        customLimitMode = !Self.limitPresets.contains(clamped)
+    }
     var body: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 12) {
@@ -4412,7 +4479,18 @@ struct OCPGeneralSettings: View {
                 HStack {
                     Text(store.tr("History limit"))
                     Spacer(minLength: 8)
-                    OCPFlatMenu(title:store.tr("History limit"),selection:$store.limit,options:[(100,"100"),(1000,"1,000"),(5000,"5,000"),(10000,"10,000"),(0,store.tr("Unlimited"))],accent:store.themeAccent).frame(maxWidth:200)
+                    OCPFlatMenu(title:store.tr("History limit"),selection:limitMenuSelection,options:[(50,"50"),(100,"100"),(250,"250"),(500,"500"),(1000,"1,000"),(5000,"5,000"),(0,store.tr("Unlimited")),(-1,store.local("Tùy chọn…","Custom…"))],accent:store.themeAccent).frame(maxWidth:200)
+                }
+                if customLimitMode || !Self.limitPresets.contains(store.limit) {
+                    HStack(spacing: 8) {
+                        Text(store.local("Số lượng tùy chọn","Custom count")).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        TextField("200", text: $customLimitText).ocpField().frame(width: 90).onSubmit { applyCustomLimit() }
+                        Button(store.local("Áp dụng","Apply")) { applyCustomLimit() }
+                            .disabled((Int(customLimitText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) < 1)
+                    }.onAppear {
+                        if customLimitText.isEmpty { customLimitText = store.limit > 0 ? String(store.limit) : "200" }
+                    }
                 }
                 Divider()
                 Toggle(store.tr("Paste text without formatting"), isOn: $store.plain)
