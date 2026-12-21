@@ -2,9 +2,9 @@
 
 # Open Clipboard Pro
 
-### 0.3.0 — Phone Manager, HTTP Parallel 8 fast uploads, and Windows parity
+### 0.3.1 — Automatic import cleanup, custom history limit, and UI polish
 
-Manage your clipboard from a phone via private QR (local Wi-Fi/LAN and HTTPS Quick Tunnel with DoH-resolved IPv4 TLS fallback when system DNS returns `-1003`). High-speed file and auto-zipped folder uploads over HTTP Parallel 8 (4 MiB segments, materialized ArrayBuffer reads on iOS/WebKit, `TCP_NODELAY`) with persistent save destinations (Clipboard, Downloads, Desktop, Documents, Movies, Music, Pictures). Cleaner phone web UI without protocol or advanced diagnostics clutter, automatic upload cancellation when switching sharing mode on Mac, received-file preview thumbnails on macOS, and Windows native QR manager + UI parity. [Latest release](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
+Automatically cleans up orphaned files in `Phone Imports` and `LAN Received` on delete, prune, sync merge, and startup (reclaiming disk space immediately). Updates history limit presets (`50`, `100`, `250`, `500`, `1,000`, `5,000`, `Unlimited`) and adds a **Custom…** numeric limit option. Displays connected device names in the Mac QR panel, replaces web UI symbols with anti-aliased SVGs, makes top buttons translucent when a custom wallpaper is active, and equalizes the 3 top-right header buttons. Retains fast HTTP Parallel 8 / 32 MiB HTTP Streaming transfers and instant OTA discovery via `git info/refs`. [Latest release](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
 
 ## 🌐 Languages / Ngôn ngữ
 

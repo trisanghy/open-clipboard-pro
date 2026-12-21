@@ -2,9 +2,9 @@
 
 # Open Clipboard Pro
 
-### 0.3.0 — Quản lý trên điện thoại, truyền tệp nhanh HTTP Parallel 8 và đồng bộ giao diện Windows
+### 0.3.1 — Tự dọn tệp nhận từ điện thoại/LAN, tùy chọn giới hạn lịch sử và tinh chỉnh giao diện
 
-Quản lý clipboard trên điện thoại qua mã QR (nội bộ Wi-Fi/LAN và HTTPS Quick Tunnel với kiểm tra DNS-over-HTTPS khi hệ thống trả lỗi `-1003`). Tải tệp và thư mục đóng gói ZIP tốc độ cao qua HTTP Parallel 8 (4 MiB/phân đoạn, đọc buffer trực tiếp trên iOS/WebKit, bật `TCP_NODELAY`), hỗ trợ lưu vào Clipboard, Downloads, Desktop, Documents, Movies, Music và Pictures trên Mac. Giao diện web gọn hơn (đã bỏ hiển thị giao thức và chẩn đoán nâng cao); trên ứng dụng Mac tự động hủy lượt tải tệp đang chạy khi chuyển chế độ chia sẻ. Bổ sung ảnh xem trước cho tệp nhận được trên macOS và đồng bộ trình quản lý QR + giao diện native trên Windows. [Bản phát hành mới nhất](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
+Tự động dọn các tệp mồ côi trong `Phone Imports` và `LAN Received` khi xóa mục, cắt lịch sử, đồng bộ hoặc khởi động lại (giải phóng dung lượng đĩa ngay lập tức). Điều chỉnh các mốc giới hạn lịch sử (`50`, `100`, `250`, `500`, `1.000`, `5.000`, `Không giới hạn`) kèm mục **Tùy chọn…** nhập số lượng bất kỳ. Hiển thị danh sách thiết bị đã kết nối trong bảng QR trên Mac, thay biểu tượng web bằng SVG khử răng cưa, làm trong suốt các nút phía trên khi dùng hình nền tùy chỉnh và căn đều 3 nút góc trên phải. Giữ nguyên truyền tệp nhanh HTTP Parallel 8 / HTTP Streaming 32 MiB và phát hiện cập nhật tức thì qua `git info/refs`. [Bản phát hành mới nhất](https://github.com/trisanghy/open-clipboard-pro/releases/latest).
 
 ## 🌐 Languages / Ngôn ngữ
 
