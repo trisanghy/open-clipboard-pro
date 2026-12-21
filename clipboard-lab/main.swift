@@ -2928,6 +2928,7 @@ struct MainView: View {
     var palette: OCPTheme { store.appearancePalette(light: isLight) }
     var backgroundColor: Color { palette.canvas }
     var panelColor: Color { palette.surface }
+    var topSurfaceColor: Color { store.wallpaperImage != nil ? panelColor.opacity(0.68) : panelColor }
     func nav(_ key: String, _ symbol: String, _ count: Int) -> some View {
         Button { tab = key } label: {
             HStack(spacing: 5) { Image(systemName: symbol); Text(store.tr(key)).lineLimit(1); Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
@@ -2948,7 +2949,7 @@ struct MainView: View {
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
-        }.buttonStyle(OCPToolbarButton(accent: accent, surface: panelColor))
+        }.buttonStyle(OCPToolbarButton(accent: accent, surface: topSurfaceColor))
             .help(title).accessibilityLabel(title)
     }
     // Native menus are used by the AppKit click overlay; the rest of the
@@ -2998,12 +2999,12 @@ struct MainView: View {
         let active=selected.first
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "clipboard.fill").font(.system(size: 22, weight: .semibold)).foregroundStyle(accent).frame(width: 42, height: 42).background(panelColor, in: RoundedRectangle(cornerRadius: 13))
+                Image(systemName: "clipboard.fill").font(.system(size: 22, weight: .semibold)).foregroundStyle(accent).frame(width: 42, height: 42).background(topSurfaceColor, in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 2) { Text("Open Clipboard").font(.system(size: 19, weight: .bold)); Text(BuildInfo.label).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary) }
                 Spacer()
-                Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 20)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
-                Button { store.controller?.showNotes() } label: { Image(systemName: "note.text").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Notes"))
-                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)) }.buttonStyle(OCPSoftButton(accent: accent, surface: panelColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
+                Button { store.paused.toggle() } label: { Image(systemName: store.paused ? "play.circle" : "pause.circle").font(.system(size: 19)).frame(width: 22, height: 22) }.buttonStyle(OCPSoftButton(accent: accent, surface: topSurfaceColor)).help(store.tr(store.paused ? "Resume capture" : "Pause capture"))
+                Button { store.controller?.showNotes() } label: { Image(systemName: "note.text").font(.system(size: 19)).frame(width: 22, height: 22) }.buttonStyle(OCPSoftButton(accent: accent, surface: topSurfaceColor)).help(store.tr("Notes"))
+                Button { store.controller?.showSettings() } label: { Image(systemName: "gearshape").font(.system(size: 19)).frame(width: 22, height: 22) }.buttonStyle(OCPSoftButton(accent: accent, surface: topSurfaceColor)).help(store.tr("Settings")).keyboardShortcut(",", modifiers: .command)
             }.padding(.horizontal, 15).padding(.top, 8).padding(.bottom, 10)
             OCPAdaptiveToolbar {
                     action("doc.on.doc", store.tr("Copy"), short: store.local("Sao chép","Copy")) { _=store.copyBatch(selected) }.disabled(active == nil)
@@ -3026,7 +3027,7 @@ struct MainView: View {
             }
             HStack(spacing: 4) { nav("All","tray.full",store.clips.count); nav("Favorites","star",store.clips.filter(\.favorite).count); nav("Queue","list.number",store.queue.count) }.padding(.horizontal, 12).padding(.top, 10)
             if tab == "Queue" { PasteQueueView(store:store) } else {
-            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; flatFilter($filter,options:["All types","Text","Rich text","Image","Files","Other"],title:{store.tr($0)}).frame(width:125) }.padding(10).background(panelColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
+            HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField(store.tr("Search clipboard…"), text: $search).textFieldStyle(.plain).focused($searchFocused).onSubmit { _ = store.copyBatch(selected,direct:true) }; if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless) }; flatFilter($filter,options:["All types","Text","Rich text","Image","Files","Other"],title:{store.tr($0)}).frame(width:125) }.padding(10).background(topSurfaceColor, in: RoundedRectangle(cornerRadius: 13)).padding(14)
             HStack(spacing: 8) {
                 flatFilter($sortOrder,options:["Newest","Oldest","A–Z"],title:{store.tr($0)})
                 flatFilter($sourceFilter,options:[""]+Array(Set(store.clips.map(\.app))).filter{!$0.isEmpty}.sorted(),title:{$0.isEmpty ? store.tr("Any application"):$0})
