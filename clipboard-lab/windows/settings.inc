@@ -514,23 +514,26 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return HTCLIENT;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_PRINTCLIENT:
     case WM_PAINT: {
-      PAINTSTRUCT ps;
-      HDC screenDC = BeginPaint(h, &ps);
+      PAINTSTRUCT ps{};
+      HDC screenDC = (m == WM_PRINTCLIENT) ? (HDC)w : BeginPaint(h, &ps);
       RECT r{};
       GetClientRect(h, &r);
-      DoubleBuf db(screenDC, r);
-      HDC dc = db.dc();
-      solid(dc, r, baseColor());
-      solid(dc, {0, 59, 212, r.bottom - 42}, blendColor(baseColor(), panelColor(), 0.35));
-      solid(dc, {212, 59, 213, r.bottom - 42}, blendColor(baseColor(), inkColor(), 0.10));
-      glyph(dc, 28, 30, 9, accent());
-      textAt(dc, {49, 10, r.right - 130, 49}, tr(L"Settings"), settingsHead, inkColor());
-      solid(dc, {0, 58, r.right, 59}, blendColor(baseColor(), inkColor(), 0.10));
-      solid(dc, {0, r.bottom - 42, r.right, r.bottom - 41}, blendColor(baseColor(), inkColor(), 0.10));
-      textAt(dc, {16, r.bottom - 38, r.right - 16, r.bottom - 8},
-             L"Open Clipboard Pro v" OCP_VERSION L" · build " OCP_BUILD L" • Native Windows", smallFont, muted());
-      EndPaint(h, &ps);
+      {
+        DoubleBuf db(screenDC, r);
+        HDC dc = db.dc();
+        solid(dc, r, baseColor());
+        solid(dc, {0, 59, 212, r.bottom - 42}, blendColor(baseColor(), panelColor(), 0.35));
+        solid(dc, {212, 59, 213, r.bottom - 42}, blendColor(baseColor(), inkColor(), 0.10));
+        glyph(dc, 28, 30, 9, accent());
+        textAt(dc, {49, 10, r.right - 130, 49}, tr(L"Settings"), settingsHead, inkColor());
+        solid(dc, {0, 58, r.right, 59}, blendColor(baseColor(), inkColor(), 0.10));
+        solid(dc, {0, r.bottom - 42, r.right, r.bottom - 41}, blendColor(baseColor(), inkColor(), 0.10));
+        textAt(dc, {16, r.bottom - 38, r.right - 16, r.bottom - 8},
+               L"Open Clipboard Pro v" OCP_VERSION L" · build " OCP_BUILD L" • Native Windows", smallFont, muted());
+      }
+      if (m == WM_PAINT) EndPaint(h, &ps);
       return 0;
     }
     case WM_CTLCOLORSTATIC: {
@@ -850,25 +853,28 @@ static LRESULT CALLBACK nativePreviewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_PRINTCLIENT:
     case WM_PAINT: {
-      PAINTSTRUCT ps;
-      HDC screenDC = BeginPaint(h, &ps);
+      PAINTSTRUCT ps{};
+      HDC screenDC = (m == WM_PRINTCLIENT) ? (HDC)w : BeginPaint(h, &ps);
       RECT r{};
       GetClientRect(h, &r);
-      DoubleBuf db(screenDC, r);
-      HDC dc = db.dc();
-      wstring head = previewSnapshot.title.empty() ? wstring(tr(L"Preview")) : previewSnapshot.title;
-      utilityHeader(h, dc, r, head.c_str(), 3);
-      if (auto p = imagePart(previewSnapshot)) {
-        RECT frame{14, 62, r.right - 14, r.bottom - 54};
-        alphaRect(dc, frame, panelColor(), 255, 12);
-        InflateRect(&frame, -8, -8);
-        drawImage(dc, frame, *p);
+      {
+        DoubleBuf db(screenDC, r);
+        HDC dc = db.dc();
+        wstring head = previewSnapshot.title.empty() ? wstring(tr(L"Preview")) : previewSnapshot.title;
+        utilityHeader(h, dc, r, head.c_str(), 3);
+        if (auto p = imagePart(previewSnapshot)) {
+          RECT frame{14, 62, r.right - 14, r.bottom - 54};
+          alphaRect(dc, frame, panelColor(), 255, 12);
+          InflateRect(&frame, -8, -8);
+          drawImage(dc, frame, *p);
+        }
+        textAt(dc, {216, r.bottom - 40, r.right - 14, r.bottom - 10},
+               previewSnapshot.source + L"  •  " + clipTime(previewSnapshot), smallFont, muted(),
+               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
       }
-      textAt(dc, {216, r.bottom - 40, r.right - 14, r.bottom - 10},
-             previewSnapshot.source + L"  •  " + clipTime(previewSnapshot), smallFont, muted(),
-             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-      EndPaint(h, &ps);
+      if (m == WM_PAINT) EndPaint(h, &ps);
       return 0;
     }
     case WM_DRAWITEM: {
@@ -922,7 +928,9 @@ static void refreshNotesManager(HWND h) {
   }
   if (!notes.empty()) SendMessageW(list, LB_SETCURSEL, 0, 0);
   SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+  ShowWindow(list, notes.empty() ? SW_HIDE : SW_SHOW);
   InvalidateRect(list, nullptr, FALSE);
+  InvalidateRect(h, nullptr, FALSE);
 }
 
 static LRESULT CALLBACK notesManagerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -954,14 +962,26 @@ static LRESULT CALLBACK notesManagerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {400, 280}; return 0;
     case WM_ERASEBKGND: return 1;
+    case WM_PRINTCLIENT:
     case WM_PAINT: {
-      PAINTSTRUCT ps;
-      HDC screenDC = BeginPaint(h, &ps);
+      PAINTSTRUCT ps{};
+      HDC screenDC = (m == WM_PRINTCLIENT) ? (HDC)w : BeginPaint(h, &ps);
       RECT r{};
       GetClientRect(h, &r);
-      DoubleBuf db(screenDC, r);
-      utilityHeader(h, db.dc(), r, tr(L"Notes"), 13);
-      EndPaint(h, &ps);
+      {
+        DoubleBuf db(screenDC, r);
+        HDC dc = db.dc();
+        utilityHeader(h, dc, r, tr(L"Notes"), 13);
+        if (notes.empty()) {
+          RECT box{13, 58, r.right - 13, r.bottom - 56};
+          alphaRect(dc, box, panelColor(), 255, 12);
+          int cy = (box.top + box.bottom) / 2;
+          glyph(dc, r.right / 2, cy - 18, 13, muted(), false, 1.15f);
+          textAt(dc, {24, cy + 4, r.right - 24, cy + 28}, local(L"Chưa có ghi chú nổi nào", L"No floating notes yet"),
+                 uiFont, muted(), DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
+      }
+      if (m == WM_PAINT) EndPaint(h, &ps);
       return 0;
     }
     case WM_DRAWITEM: {

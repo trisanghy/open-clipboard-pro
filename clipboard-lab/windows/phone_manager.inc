@@ -2765,7 +2765,7 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
     alphaRect(dc, selCard, panelColor(), 255, 14);
     textAt(dc, {pad + 12, 174, w - pad - 110, 196}, local(L"Chọn nội dung chia sẻ", L"Shared content"), titleFont, inkColor());
     std::wstring selCount = local(L"Đã chọn ", L"Selected: ") + std::to_wstring(gSelectedUIDs.size());
-    textAt(dc, {w - pad - 120, 176, w - pad - 12, 196}, selCount, gMonoFont ? gMonoFont : smallFont, accent(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    textAt(dc, {w - pad - 120, 176, w - pad - 12, 196}, selCount, smallFont, accent(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     // Search input pill background
     int typeW = 122;
@@ -2781,7 +2781,7 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
 
     // 3. Consent Card
     bool showFallback = (sm == MODE_INTERNET);
-    RECT consentCard{pad, 494, w - pad, showFallback ? 644 : 606};
+    RECT consentCard{pad, 494, w - pad, showFallback ? 668 : 630};
     alphaRect(dc, consentCard, panelColor(), 255, 14);
     int capY = showFallback ? 592 : 554;
     textAt(dc, {pad + 14, capY, w - pad - 14, capY + 26},
