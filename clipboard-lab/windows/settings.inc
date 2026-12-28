@@ -205,7 +205,7 @@ enum {
   S_WALL, S_WALL_REMOVE, S_WALL_MINUS, S_WALL_PLUS, S_FONT_MINUS, S_FONT_PLUS, S_ROW_MINUS, S_ROW_PLUS, S_OP_MINUS, S_OP_PLUS,
   S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
   S_SC_ACTION = 2140, S_SC_KEY, S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN, S_SC_ENABLE, S_SC_SAVE, S_SC_RECORD, S_SC_RESET,
-  S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK,
+  S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH,
   S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO
 };
 static int settingsPage = 0, settingsSC = 0;
@@ -213,6 +213,227 @@ static Shortcut draftSC{};
 static wstring settingsNotice;
 static HFONT settingsHead = nullptr;
 static HWND settingsTips = nullptr;
+
+struct PrivacyAppEntry {
+  wstring exe;      // e.g. "Illustrator.exe"
+  wstring label;    // friendly window/app name
+  bool running = false;
+  bool excluded = false;
+};
+static vector<PrivacyAppEntry> privacyApps;
+static vector<size_t> privacyVisible;
+static wstring privacyFilter;
+static int privacyHoverRow = -1;
+
+static vector<wstring> parseExcludedList() {
+  vector<wstring> out;
+  size_t start = 0;
+  while (start <= excludedApps.size()) {
+    size_t end = excludedApps.find_first_of(L";,\r\n", start);
+    wstring tok = excludedApps.substr(start, end == wstring::npos ? wstring::npos : end - start);
+    size_t a = tok.find_first_not_of(L" \t"), b = tok.find_last_not_of(L" \t");
+    if (a != wstring::npos) {
+      wstring clean = tok.substr(a, b - a + 1);
+      wstring lo = lower(clean);
+      if (none_of(out.begin(), out.end(), [&](const wstring& x) { return lower(x) == lo; })) out.push_back(clean);
+    }
+    if (end == wstring::npos) break;
+    start = end + 1;
+  }
+  return out;
+}
+
+static void saveExcludedList(const vector<wstring>& items) {
+  wstring joined;
+  for (size_t i = 0; i < items.size(); i++) {
+    if (i) joined += L"; ";
+    joined += items[i];
+  }
+  excludedApps = joined;
+  writeVisualPrefs();
+}
+
+static void toggleExcludedApp(const wstring& exe) {
+  wstring lo = lower(exe);
+  if (lo.empty()) return;
+  auto items = parseExcludedList();
+  auto it = find_if(items.begin(), items.end(), [&](const wstring& x) { return lower(x) == lo; });
+  if (it != items.end()) items.erase(it);
+  else items.push_back(exe);
+  saveExcludedList(items);
+  for (auto& a : privacyApps) {
+    if (lower(a.exe) == lo) a.excluded = (it == items.end());
+  }
+}
+
+static wstring friendlyExeTitle(const wstring& exe) {
+  wstring base = exe;
+  if (base.size() > 4 && lower(base.substr(base.size() - 4)) == L".exe") base.resize(base.size() - 4);
+  if (!base.empty()) base[0] = (wchar_t)towupper(base[0]);
+  return base;
+}
+
+static void scanPrivacyApps() {
+  map<wstring, PrivacyAppEntry> byKey;
+  auto upsert = [&](const wstring& exe, const wstring& title, bool running) {
+    if (exe.empty() || exe == L"Unknown") return;
+    wstring lo = lower(exe);
+    if (lo.find(L"openclipboardpro") != wstring::npos) return;
+    auto& e = byKey[lo];
+    if (e.exe.empty()) e.exe = exe;
+    if (e.label.empty() && !title.empty()) e.label = title;
+    if (running) e.running = true;
+  };
+
+  // 1. Currently excluded apps (always visible)
+  for (const auto& ex : parseExcludedList()) upsert(ex, L"", false);
+
+  // 2. Running desktop windows
+  struct EnumCtx {
+    map<wstring, PrivacyAppEntry>* byKey;
+  } ctx{&byKey};
+  struct EnumFn {
+    static BOOL CALLBACK cb(HWND hwnd, LPARAM lp) {
+      if (!IsWindowVisible(hwnd) || GetWindowTextLengthW(hwnd) == 0) return TRUE;
+      DWORD pid = 0;
+      GetWindowThreadProcessId(hwnd, &pid);
+      if (!pid || pid == GetCurrentProcessId()) return TRUE;
+      HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      if (!proc) return TRUE;
+      wchar_t img[1024]{};
+      DWORD n = 1024;
+      BOOL ok = QueryFullProcessImageNameW(proc, 0, img, &n);
+      CloseHandle(proc);
+      if (!ok || !n) return TRUE;
+      wstring full(img, n);
+      size_t slash = full.find_last_of(L"\\/");
+      wstring exe = (slash == wstring::npos) ? full : full.substr(slash + 1);
+      wstring lo = lower(exe);
+      if (lo.empty() || lo == L"unknown" || lo.find(L"openclipboardpro") != wstring::npos ||
+          lo == L"applicationframehost.exe" || lo == L"textinputhost.exe" ||
+          lo == L"shellexperiencehost.exe" || lo == L"searchhost.exe") return TRUE;
+      wchar_t wtitle[128]{};
+      GetWindowTextW(hwnd, wtitle, 128);
+      wstring wt(wtitle);
+      size_t dash = wt.rfind(L" - ");
+      if (dash != wstring::npos && dash + 3 < wt.size()) wt = wt.substr(dash + 3);
+      if (wt.size() > 42) wt.resize(42);
+      auto& e = (*reinterpret_cast<EnumCtx*>(lp)->byKey)[lo];
+      if (e.exe.empty()) e.exe = exe;
+      if (e.label.empty() && !wt.empty()) e.label = wt;
+      e.running = true;
+      return TRUE;
+    }
+  };
+  EnumWindows(&EnumFn::cb, (LPARAM)&ctx);
+
+  // 3. Apps seen in clipboard history
+  for (const auto& c : history) {
+    if (!c.source.empty() && c.source != L"Unknown" && c.source != L"Open Clipboard Phone")
+      upsert(c.source, L"", false);
+  }
+
+  // 4. Installed apps from Windows App Paths registry (fast <2ms)
+  for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths", 0, KEY_ENUMERATE_SUB_KEYS, &k) == ERROR_SUCCESS) {
+      for (DWORD i = 0; i < 300; i++) {
+        wchar_t name[260]{};
+        DWORD len = 260;
+        if (RegEnumKeyExW(k, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        wstring exe(name, len);
+        if (exe.size() > 4 && lower(exe.substr(exe.size() - 4)) == L".exe") upsert(exe, L"", false);
+      }
+      RegCloseKey(k);
+    }
+  }
+
+  auto excluded = parseExcludedList();
+  privacyApps.clear();
+  privacyApps.reserve(byKey.size());
+  for (auto& kv : byKey) {
+    auto& e = kv.second;
+    if (e.label.empty()) e.label = friendlyExeTitle(e.exe);
+    e.excluded = any_of(excluded.begin(), excluded.end(), [&](const wstring& x) { return lower(x) == kv.first; });
+    privacyApps.push_back(move(e));
+  }
+  sort(privacyApps.begin(), privacyApps.end(), [](const PrivacyAppEntry& a, const PrivacyAppEntry& b) {
+    if (a.excluded != b.excluded) return a.excluded > b.excluded;
+    if (a.running != b.running) return a.running > b.running;
+    return CompareStringOrdinal(a.label.c_str(), -1, b.label.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+  });
+}
+
+static void refreshPrivacyList(HWND h) {
+  privacyVisible.clear();
+  wstring q = searchNormalize(privacyFilter);
+  for (size_t i = 0; i < privacyApps.size(); i++) {
+    if (!q.empty() && searchScore(q, privacyApps[i].label + L" " + privacyApps[i].exe) < 0) continue;
+    privacyVisible.push_back(i);
+  }
+  HWND lb = GetDlgItem(h, S_PRIV_LIST);
+  if (!lb) return;
+  SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+  for (size_t idx : privacyVisible) {
+    SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)privacyApps[idx].exe.c_str());
+  }
+  SendMessageW(lb, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(lb, nullptr, FALSE);
+}
+
+static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+  if (m == WM_ERASEBKGND) {
+    HDC dc = (HDC)w;
+    RECT rc{};
+    GetClientRect(h, &rc);
+    int cnt = (int)SendMessageW(h, LB_GETCOUNT, 0, 0);
+    int top = (int)SendMessageW(h, LB_GETTOPINDEX, 0, 0);
+    int itemH = (int)SendMessageW(h, LB_GETITEMHEIGHT, 0, 0);
+    int usedBottom = (cnt > top && itemH > 0) ? (cnt - top) * itemH : 0;
+    if (usedBottom < rc.bottom) solid(dc, {0, usedBottom, rc.right, rc.bottom}, baseColor());
+    return 1;
+  }
+  if (m == WM_MOUSEMOVE) {
+    TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
+    TrackMouseEvent(&t);
+    LRESULT hit = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+    int row = HIWORD(hit) ? -1 : LOWORD(hit);
+    if (row != privacyHoverRow) {
+      int old = privacyHoverRow;
+      privacyHoverRow = row;
+      RECT rr{};
+      if (old >= 0 && SendMessageW(h, LB_GETITEMRECT, old, (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+      if (row >= 0 && SendMessageW(h, LB_GETITEMRECT, row, (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+    }
+  }
+  if (m == WM_MOUSELEAVE) {
+    int old = privacyHoverRow;
+    privacyHoverRow = -1;
+    RECT rr{};
+    if (old >= 0 && SendMessageW(h, LB_GETITEMRECT, old, (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+  }
+  if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) {
+    LRESULT hit = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+    if (!HIWORD(hit) && LOWORD(hit) < privacyVisible.size()) {
+      size_t idx = privacyVisible[LOWORD(hit)];
+      if (idx < privacyApps.size()) {
+        toggleExcludedApp(privacyApps[idx].exe);
+        RECT rr{};
+        if (SendMessageW(h, LB_GETITEMRECT, LOWORD(hit), (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+        settingsNotice = local(L"Đã cập nhật danh sách loại trừ", L"Updated excluded apps");
+        InvalidateRect(GetParent(h), nullptr, FALSE);
+      }
+    }
+    return 0;
+  }
+  if (m == WM_NCDESTROY) RemoveWindowSubclass(h, privacyListSubclass, 75);
+  return DefSubclassProc(h, m, w, l);
+}
+
+static wstring shortcutActionWithKey(const Shortcut& s) {
+  return scAction(s) + L"   [" + (s.enabled ? shortcutLabel(s) : local(L"Đang tắt", L"Off")) + L"]";
+}
 static const wchar_t* settingsTitle(int i) {
   static const wchar_t* a[] = {L"General", L"Appearance", L"Sounds", L"Shortcuts", L"Privacy", L"Data", L"Updates", L"About"};
   if (i == 6) return local(L"Cập nhật", L"Updates");
@@ -417,29 +638,40 @@ static void buildSettings(HWND h) {
     label(local(L"Âm tự tổng hợp ngoại tuyến; nhận biết phím tắt không xác nhận dán thành công.", L"Offline synthesized sounds; shortcut cues do not confirm paste completion."), 458, 38);
     row(S_SYSTEM_SOUND, local(L"Mở cài đặt âm thanh Windows", L"Open Windows sound settings"), 504);
   } else if (settingsPage == 3) {
-    label(local(L"23 phím tắt toàn cục có thể tùy chỉnh", L"23 configurable global shortcuts"), 108);
+    label(local(L"26 phím tắt toàn cục (gồm Sao chép, Dán, Cắt tùy chọn)", L"26 global shortcuts (including optional Copy, Paste, Cut)"), 108);
     if (!shortcuts.empty()) {
       settingsSC = max(0, min((int)shortcuts.size() - 1, settingsSC));
-      row(S_SC_ACTION, scAction(shortcuts[settingsSC]), 136);
+      row(S_SC_ACTION, shortcutActionWithKey(shortcuts[settingsSC]), 136);
       row(S_SC_KEY, keyName(draftSC.key), 178);
       int ids[] = {S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN};
       const wchar_t* lab[] = {L"Ctrl", L"Alt", L"Shift", L"Win"};
       for (int j = 0; j < 4; j++) sb(h, ids[j], lab[j], x + j * w / 4, 220, w / 4 - 5);
       row(S_SC_ENABLE, local(L"Bật phím tắt", L"Enabled"), 264);
-      pair(S_SC_SAVE, tr(L"Save"), S_SC_RECORD, local(L"Ghi phím từ bàn phím…", L"Record from keyboard…"), 308);
+      wstring recLbl = settingsRecordingShortcut ? local(L"Nhấn tổ hợp phím… (Esc hủy)", L"Press keys… (Esc cancel)") : local(L"Ghi phím từ bàn phím…", L"Record from keyboard…");
+      pair(S_SC_SAVE, tr(L"Save"), S_SC_RECORD, recLbl, 308);
       row(S_SC_RESET, local(L"Khôi phục mặc định tất cả", L"Restore all defaults"), 352);
-      label(local(L"Phím tắt trùng hoặc không được Windows cấp sẽ giữ nguyên cấu hình cũ.", L"Conflicting or unavailable shortcuts keep the previous binding."), 398, 56);
+      label(local(L"Sao chép/Dán/Cắt tùy chọn mặc định tắt; hãy chọn tổ hợp khác Ctrl+C/V/X (vd Alt+C/V/X hoặc F2–F4) rồi bật và bấm Lưu.",
+                  L"Custom Copy/Paste/Cut shortcuts start disabled; pick a combo other than Ctrl+C/V/X (e.g. Alt+C/V/X or F2–F4), enable, and Save."), 396, 64);
     }
   } else if (settingsPage == 4) {
+    if (privacyApps.empty()) scanPrivacyApps();
     row(S_PRIV_PAUSE, local(L"Tạm dừng ghi nhận & LAN", L"Pause capture & LAN"), 108);
-    label(local(L"Loại trừ ứng dụng", L"Excluded applications"), 154);
-    label(local(L"Nhập tên file EXE, ngăn cách bằng dấu chấm phẩy. Ví dụ: app.exe; other.exe", L"Enter executable names separated by semicolons, e.g. app.exe; other.exe"), 182, 42);
-    HWND e = settingChild(h, L"EDIT", excludedApps, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 232, w, 30);
-    SendMessageW(e, EM_SETLIMITTEXT, 2000, 0);
-    row(S_EXCLUDED_SAVE, tr(L"Save"), 272);
-    label(local(L"Nội dung được Windows đánh dấu riêng tư và trình quản lý mật khẩu luôn bị loại trừ. Lịch sử và ghi chú mã hóa DPAPI.", L"Windows privacy markers and password managers are always excluded. History and notes use DPAPI encryption."), 318, 66);
-    row(S_BULK, local(L"Chọn nhiều mục để xóa…", L"Select multiple to delete…"), 396);
-    row(S_CLEAR, local(L"Xóa lịch sử không ghim/yêu thích", L"Clear unpinned, non-favorite history"), 438);
+    size_t exCount = parseExcludedList().size();
+    wstring privHead = wstring(local(L"Loại trừ ứng dụng", L"Excluded applications")) + L" (" + to_wstring(exCount) + L")";
+    sl(h, privHead, x + 4, 152, w - 108, 24);
+    sb(h, S_PRIV_REFRESH, local(L"Quét lại", L"Refresh"), x + w - 96, 148, 96, 28);
+    HWND e = settingChild(h, L"EDIT", privacyFilter, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 182, w - 96, 28);
+    SendMessageW(e, EM_SETLIMITTEXT, 200, 0);
+    SendMessageW(e, EM_SETCUEBANNER, TRUE, (LPARAM)local(L"Tìm app hoặc nhập tên .exe…", L"Filter apps or type .exe…"));
+    sb(h, S_EXCLUDED_SAVE, local(L"Thêm", L"Add"), x + w - 88, 180, 88, 32);
+    HWND lb = settingChild(h, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, S_PRIV_LIST, x, 218, w, 198);
+    SendMessageW(lb, LB_SETITEMHEIGHT, 0, 38);
+    SetWindowSubclass(lb, privacyListSubclass, 75, 0);
+    applyDarkScrollbar(lb);
+    refreshPrivacyList(h);
+    label(local(L"Tích chọn để không lưu lịch sử từ app đó. Dữ liệu riêng tư Windows & trình quản lý mật khẩu luôn bị loại trừ · Mã hóa DPAPI.",
+                L"Check apps to skip clipboard capture. Windows privacy markers & password managers are always excluded · DPAPI encrypted."), 422, 42);
+    pair(S_BULK, local(L"Chọn nhiều mục xóa…", L"Bulk delete…"), S_CLEAR, local(L"Xóa lịch sử thường", L"Clear unpinned"), 472);
   } else if (settingsPage == 5) {
     label(local(L"Đồng bộ thiết bị", L"Device sync"), 108);
     row(S_LAN, livePaired ? local(L"Đã ghép đôi · Quản lý Wi-Fi / LAN", L"Paired · Manage Wi-Fi / LAN") : local(L"Ghép đôi Wi-Fi / LAN", L"Pair Wi-Fi / LAN"), 134);
@@ -546,6 +778,42 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       SetBkColor((HDC)w, panelColor());
       return (LRESULT)panelBrush;
     }
+    case WM_CTLCOLORLISTBOX: {
+      SetTextColor((HDC)w, inkColor());
+      SetBkColor((HDC)w, baseColor());
+      return (LRESULT)baseBrush;
+    }
+    case WM_APP + 30: {
+      if (!settingsRecordingShortcut) return 0;
+      UINT k = (UINT)w;
+      if (k == VK_CONTROL || k == VK_SHIFT || k == VK_MENU || k == VK_LWIN || k == VK_RWIN) return 0;
+      UINT mods = 0;
+      if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
+      if (GetKeyState(VK_MENU) < 0) mods |= MOD_ALT;
+      if (GetKeyState(VK_SHIFT) < 0) mods |= MOD_SHIFT;
+      if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) mods |= MOD_WIN;
+      if (k == VK_ESCAPE && !mods) {
+        settingsRecordingShortcut = false;
+        registerShortcuts();
+        settingsNotice = local(L"Đã hủy ghi phím", L"Recording cancelled");
+        buildSettings(h);
+        return 0;
+      }
+      if (settingsSC >= 0 && (size_t)settingsSC < shortcuts.size()) {
+        Shortcut cand{shortcuts[settingsSC].id, mods, k, true};
+        if (validShortcut(cand)) {
+          draftSC = cand;
+          settingsRecordingShortcut = false;
+          registerShortcuts();
+          settingsNotice = local(L"Đã nhận ", L"Captured ") + shortcutLabel(draftSC) + local(L" — bấm Lưu để áp dụng", L" — press Save to apply");
+          buildSettings(h);
+        } else {
+          settingsNotice = local(L"Cần Ctrl/Alt/Win hoặc phím F (và khác Ctrl+C/V/X)", L"Use Ctrl/Alt/Win or F-key (not raw Ctrl+C/V/X)");
+          buildSettings(h);
+        }
+      }
+      return 0;
+    }
     case WM_DRAWITEM: {
       auto* d = (DRAWITEMSTRUCT*)l;
       int id = d->CtlID;
@@ -553,6 +821,37 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       DoubleBuf db(d->hDC, r);
       HDC dc = db.dc();
       RECT rect{0, 0, r.right - r.left, r.bottom - r.top};
+
+      if (id == S_PRIV_LIST) {
+        solid(dc, rect, baseColor());
+        if (d->itemID == (UINT)-1 || d->itemID >= privacyVisible.size()) return TRUE;
+        const auto& app = privacyApps[privacyVisible[d->itemID]];
+        bool hov = ((int)d->itemID == privacyHoverRow);
+        RECT card{0, 2, rect.right - 2, rect.bottom - 2};
+        if (app.excluded) alphaRect(dc, card, accent(), 36, 9);
+        else alphaRect(dc, card, panelColor(), hov ? 255 : 225, 9);
+        if (hov) alphaRect(dc, card, accent(), 18, 9);
+        int mid = (card.top + card.bottom) / 2;
+        RECT box{card.left + 10, mid - 9, card.left + 28, mid + 9};
+        if (app.excluded) {
+          alphaRect(dc, box, accent(), 72, 5);
+          glyph(dc, box.left + 9, box.top + 9, 28, accent(), false, 0.56f);
+        } else {
+          alphaRect(dc, box, inkColor(), 24, 5);
+        }
+        int nameLeft = card.left + 36;
+        if (app.running) {
+          alphaCircle(dc, nameLeft + 4, mid, 3, RGB(86, 204, 126), 255);
+          nameLeft += 14;
+        }
+        int exeW = min(170, max(90, (int)(card.right - card.left) / 3));
+        textAt(dc, {nameLeft, card.top, card.right - exeW - 10, card.bottom}, app.label, uiFont, inkColor(),
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        textAt(dc, {card.right - exeW - 6, card.top, card.right - 10, card.bottom}, app.exe, smallFont, muted(),
+               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return TRUE;
+      }
+
       bool nav = (id >= S_NAV && id < S_NAV + 8);
       bool active = nav && (id == S_NAV + settingsPage);
       bool hover = (hoveredButton == d->hwndItem);
@@ -606,10 +905,11 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return TRUE;
       }
 
-      bool primary = (id == S_DONE || id == S_SC_SAVE);
+      bool primary = (id == S_DONE || id == S_SC_SAVE || (id == S_SC_RECORD && settingsRecordingShortcut) || id == S_EXCLUDED_SAVE);
       bool centerText = (id == S_DONE || id == S_ACCENT_CUSTOM || id == S_WALL_MINUS || id == S_WALL_PLUS ||
                          id == S_FONT_MINUS || id == S_FONT_PLUS || id == S_ROW_MINUS || id == S_ROW_PLUS ||
                          id == S_OP_MINUS || id == S_OP_PLUS || id == S_VOL_MINUS || id == S_VOL_PLUS ||
+                         id == S_PRIV_REFRESH || id == S_EXCLUDED_SAVE ||
                          (id >= S_SAMPLE && id < S_SAMPLE + 5));
       if (nav) {
         if (active) alphaRect(dc, q, accent(), 48, 8);
@@ -639,13 +939,20 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return TRUE;
     }
     case WM_COMMAND: {
-      int id = LOWORD(w);
+      int id = LOWORD(w), code = HIWORD(w);
       if (id == S_DONE) { DestroyWindow(h); return 0; }
       if (id >= S_NAV && id < S_NAV + 8) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
         settingsPage = id - S_NAV;
         settingsNotice.clear();
         if (settingsPage == 3 && !shortcuts.empty()) { settingsSC = 0; draftSC = shortcuts[0]; }
+        if (settingsPage == 4) { privacyFilter.clear(); scanPrivacyApps(); }
         buildSettings(h);
+        return 0;
+      }
+      if (id == S_EXCLUDED && code == EN_CHANGE) {
+        privacyFilter = input(GetDlgItem(h, S_EXCLUDED));
+        refreshPrivacyList(h);
         return 0;
       }
       if (id == S_LANG) {
@@ -690,13 +997,15 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (id >= S_SAMPLE && id < S_SAMPLE + 5) { playCue(id - S_SAMPLE, true); return 0; }
       if (id == S_SYSTEM_SOUND) { ShellExecuteW(h, L"open", L"control.exe", L"mmsys.cpl,,2", nullptr, SW_SHOWNORMAL); return 0; }
       if (id == S_SC_ACTION) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
         vector<wstring> a;
-        for (auto& sc : shortcuts) a.push_back(scAction(sc));
+        for (auto& sc : shortcuts) a.push_back(shortcutActionWithKey(sc));
         int n = choice(h, GetDlgItem(h, id), a, settingsSC);
         if (n >= 0) { settingsSC = n; draftSC = shortcuts[n]; buildSettings(h); }
         return 0;
       }
       if (id == S_SC_KEY) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
         auto keys = shortcutKeys();
         vector<wstring> a;
         for (auto k : keys) a.push_back(keyName(k));
@@ -712,14 +1021,29 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       }
       if (id == S_SC_ENABLE) { draftSC.enabled = !draftSC.enabled; InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
       if (id == S_SC_SAVE) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
         bool ok = applyShortcut(settingsSC, draftSC);
-        settingsNotice = ok ? local(L"Đã lưu", L"Saved") : local(L"Trùng hoặc không khả dụng; giữ phím cũ", L"Conflict or unavailable; old shortcut kept");
+        settingsNotice = ok ? local(L"Đã lưu phím tắt", L"Shortcut saved") : local(L"Trùng, không hợp lệ hoặc bị Windows giữ; giữ phím cũ", L"Conflict, invalid, or unavailable; old shortcut kept");
         draftSC = shortcuts[settingsSC];
         settingsPersist(h, true);
         return 0;
       }
-      if (id == S_SC_RECORD) { openShortcuts(); return 0; }
+      if (id == S_SC_RECORD) {
+        if (settingsRecordingShortcut) {
+          settingsRecordingShortcut = false;
+          registerShortcuts();
+          settingsNotice.clear();
+        } else {
+          suspendShortcuts();
+          settingsRecordingShortcut = true;
+          settingsNotice = local(L"Nhấn tổ hợp phím mong muốn (Esc để hủy)…", L"Press desired key combo (Esc to cancel)…");
+        }
+        buildSettings(h);
+        SetFocus(h);
+        return 0;
+      }
       if (id == S_SC_RESET) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
         if (MessageBoxW(h, local(L"Khôi phục toàn bộ phím tắt?", L"Reset all shortcuts?"), L"Open Clipboard Pro", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         auto old = shortcuts;
         shortcuts = defaultShortcuts();
@@ -730,7 +1054,31 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       if (id == S_PRIV_PAUSE) { SendMessageW(window, WM_COMMAND, PAUSE, 0); InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
-      if (id == S_EXCLUDED_SAVE) { excludedApps = input(GetDlgItem(h, S_EXCLUDED)); settingsNotice = local(L"Đã lưu", L"Saved"); settingsPersist(h, true); return 0; }
+      if (id == S_PRIV_REFRESH) {
+        scanPrivacyApps();
+        settingsNotice = local(L"Đã quét lại danh sách ứng dụng", L"App list refreshed");
+        buildSettings(h);
+        return 0;
+      }
+      if (id == S_EXCLUDED_SAVE) {
+        wstring raw = input(GetDlgItem(h, S_EXCLUDED));
+        size_t a = raw.find_first_not_of(L" \t\r\n"), b = raw.find_last_not_of(L" \t\r\n");
+        if (a != wstring::npos) {
+          wstring tok = raw.substr(a, b - a + 1);
+          if (tok.find(L'.') == wstring::npos) tok += L".exe";
+          auto items = parseExcludedList();
+          wstring lo = lower(tok);
+          if (none_of(items.begin(), items.end(), [&](const wstring& x) { return lower(x) == lo; })) {
+            items.push_back(tok);
+            saveExcludedList(items);
+          }
+          privacyFilter.clear();
+          scanPrivacyApps();
+          settingsNotice = local(L"Đã thêm ", L"Added ") + tok;
+          buildSettings(h);
+        }
+        return 0;
+      }
       if (id == S_CLEAR || id == S_BULK) { SendMessageW(window, WM_COMMAND, id == S_CLEAR ? CLEAR : BULK_DELETE, 0); return 0; }
       if (id == S_LAN) { openLAN(); return 0; }
       if (id == S_PHONE_INFO) { openPhoneManager(); return 0; }
@@ -755,8 +1103,10 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY:
+      if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
       if (settingsTips) { DestroyWindow(settingsTips); settingsTips = nullptr; }
       settingsWindow = nullptr;
+      privacyHoverRow = -1;
       settingsNotice.clear();
       return 0;
   }
@@ -770,6 +1120,7 @@ static void openSettings() {
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.lpszClassName = L"OCPSettings";
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hIcon = loadAppIcon(false);
   RegisterClassW(&wc);
   RECT r{}, work{};
   GetWindowRect(window, &r);
@@ -780,7 +1131,7 @@ static void openSettings() {
   settingsPage = 0;
   settingsWindow = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, tr(L"Settings"),
                                    WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN, x, y, width, height, window, nullptr, wc.hInstance, nullptr);
-  if (settingsWindow) { applyWindowChrome(settingsWindow); ShowWindow(settingsWindow, SW_SHOW); SetForegroundWindow(settingsWindow); }
+  if (settingsWindow) { applyWindowChrome(settingsWindow); applyWindowIcon(settingsWindow); ShowWindow(settingsWindow, SW_SHOW); SetForegroundWindow(settingsWindow); }
 }
 
 static void footerMenu() {
@@ -907,11 +1258,12 @@ static void openNativePreview() {
   c.hInstance = GetModuleHandleW(nullptr);
   c.lpszClassName = L"OCPNativePreview";
   c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  c.hIcon = loadAppIcon(false);
   RegisterClassW(&c);
   nativePreview = CreateWindowExW(WS_EX_TOOLWINDOW, c.lpszClassName, tr(L"Preview"),
                                   WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
                                   CW_USEDEFAULT, CW_USEDEFAULT, 560, 440, window, nullptr, c.hInstance, nullptr);
-  if (nativePreview) { applyWindowChrome(nativePreview); ShowWindow(nativePreview, SW_SHOW); }
+  if (nativePreview) { applyWindowChrome(nativePreview); applyWindowIcon(nativePreview); ShowWindow(nativePreview, SW_SHOW); }
 }
 
 static void refreshNotesManager(HWND h) {
@@ -1062,9 +1414,10 @@ static void openNotesManager() {
   c.hInstance = GetModuleHandleW(nullptr);
   c.lpszClassName = L"OCPNotesManager";
   c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  c.hIcon = loadAppIcon(false);
   RegisterClassW(&c);
   notesManager = CreateWindowExW(WS_EX_TOOLWINDOW, c.lpszClassName, tr(L"Notes"),
                                  WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
                                  CW_USEDEFAULT, CW_USEDEFAULT, 490, 420, window, nullptr, c.hInstance, nullptr);
-  if (notesManager) { applyWindowChrome(notesManager); ShowWindow(notesManager, SW_SHOW); }
+  if (notesManager) { applyWindowChrome(notesManager); applyWindowIcon(notesManager); ShowWindow(notesManager, SW_SHOW); }
 }

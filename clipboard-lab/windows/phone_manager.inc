@@ -1307,6 +1307,8 @@ static bool parseHttpHead(const std::string& head, HttpReq& req, size_t& content
   if (a == std::string::npos || b == std::string::npos) return false;
   req.method = line.substr(0, a);
   req.path = line.substr(a + 1, b - a - 1);
+  size_t qpos = req.path.find('?');
+  if (qpos != std::string::npos) req.path.resize(qpos);
   std::string ver = line.substr(b + 1);
   if (ver != "HTTP/1.1" && ver != "HTTP/1.0") return false;
   if (req.method != "GET" && req.method != "POST" && req.method != "HEAD") return false;
@@ -2575,7 +2577,7 @@ static void startSession(bool allowDownload) {
 
 // ---------- Native Win32 Mac-Parity UI (OCPPhoneManagerView) ----------
 
-static void rebuildVisibleClips() {
+static void rebuildVisibleClips(HWND dlg = nullptr) {
   gVisibleClipIdx.clear();
   std::wstring q = searchNormalize(gSearchText);
   for (size_t i = 0; i < history.size(); i++) {
@@ -2588,8 +2590,9 @@ static void rebuildVisibleClips() {
     }
     gVisibleClipIdx.push_back(i);
   }
-  if (gDialog) {
-    HWND lb = GetDlgItem(gDialog, ID_LIST);
+  HWND host = dlg ? dlg : gDialog;
+  if (host) {
+    HWND lb = GetDlgItem(host, ID_LIST);
     if (lb) {
       SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
       SendMessageW(lb, LB_RESETCONTENT, 0, 0);
@@ -2843,7 +2846,7 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
       textAt(dc, {pad + 108, infoY + 2, w - pad, infoY + 20}, statusStr, smallFont, conn ? RGB(86, 204, 126) : muted(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
       textAt(dc, {pad, infoY + 21, w - pad, infoY + 38},
              em == MODE_INTERNET ? local(L"Quét mã QR để kết nối ngay qua Cloudflare HTTPS.", L"Scan QR to connect directly over Cloudflare HTTPS.")
-                                 : local(L"Kết nối điện thoại và Windows cùng Wi-Fi, rồi quét mã QR.", L"Connect phone and Windows to the same Wi-Fi, then scan QR."),
+                                 : local(L"Cùng Wi-Fi (Mạng riêng tư) rồi quét QR · Hoặc chọn Internet.", L"Same Wi-Fi (Private network) then scan QR · Or switch to Internet."),
              smallFont, muted(), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else {
       // Cloudflared / Connecting / Failed progress card
@@ -3168,6 +3171,7 @@ static void drawPhoneClipRow(DRAWITEMSTRUCT* d) {
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_CREATE: {
+      gDialog = h;
       applyBorderless(h);
       applyWindowChrome(h);
       if (!gBoldFont) {
@@ -3216,7 +3220,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       for (const auto& c : history) if (gSelectedUIDs.count(c.uid)) valid.insert(c.uid);
       gSelectedUIDs.swap(valid);
 
-      rebuildVisibleClips();
+      rebuildVisibleClips(h);
       layoutPhoneDialog(h, true);
       SetTimer(h, 1, 500, nullptr);
       return 0;
@@ -3394,12 +3398,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         gConsent = false;
         gAllowFallback = false;
         gNotice.clear();
+        rebuildVisibleClips(h);
         refreshDialogUI();
         return 0;
       }
       if (id == ID_STOP) {
         stop();
         gNotice.clear();
+        rebuildVisibleClips(h);
         refreshDialogUI();
         return 0;
       }
@@ -3425,6 +3431,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 static void open() {
   if (gDialog && IsWindow(gDialog)) {
+    if (!gSession) rebuildVisibleClips(gDialog);
     ShowWindow(gDialog, SW_SHOW);
     SetForegroundWindow(gDialog);
     return;
@@ -3434,6 +3441,7 @@ static void open() {
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.lpszClassName = L"OCPPhoneManager";
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hIcon = loadAppIcon(false);
   RegisterClassW(&wc);
 
   bool activeView = (gSession != nullptr) || gConnectionFailed;
@@ -3449,6 +3457,7 @@ static void open() {
   gDialog = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, local(L"Quản lý trên điện thoại", L"Manage on phone"),
                             WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN, x, y, w, h, window, nullptr, wc.hInstance, nullptr);
   if (gDialog) {
+    applyWindowIcon(gDialog);
     ShowWindow(gDialog, SW_SHOW);
     SetForegroundWindow(gDialog);
   }
