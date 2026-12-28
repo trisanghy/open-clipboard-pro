@@ -43,7 +43,7 @@ Need to paste something on your PC that you just copied on your Mac? Or use a Wi
 
 <p align="center"><img src="docs/assets/clipboard-sync.svg" width="850" alt="Two-way clipboard sync over Wi-Fi / LAN"></p>
 
-> **[v0.3.0 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/latest)** — Phone Manager via private QR (LAN/HTTPS), HTTP Parallel 8 (4 MiB) fast uploads, cleaner web UI without protocol or advanced diagnostics, automatic upload cancellation on Mac mode switch, received-file preview thumbnails, and Windows parity.
+> **[v0.3.1 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/latest)** — Smooth zero-flicker double-buffered Windows UI, full macOS QR/Phone Manager parity on Windows (LAN/HTTPS, 8-connection parallel uploads), automatic `Phone Imports`/`LAN Received` cleanup, custom history limits, and UI polish.
 
 ## Cross-platform clipboard synchronization
 
@@ -92,10 +92,10 @@ Pair once using a six-digit code. The two trusted computers automatically reconn
 
 | Operating system | Download |
 |---|---|
-| macOS 13+ Universal | [DMG](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/OpenClipboardPro-universal.dmg) · [SHA-256](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/OpenClipboardPro-universal.dmg.sha256) |
-| Windows x64 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/OpenClipboardPro-x86_64.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/OpenClipboardPro-x86_64-portable.zip) |
-| Windows x86 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/OpenClipboardPro-i686.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/OpenClipboardPro-i686-portable.zip) |
-| Windows SHA-256 | [SHA256SUMS.txt](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.0/SHA256SUMS.txt) |
+| macOS 13+ Universal | [DMG](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-universal.dmg) · [SHA-256](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-universal.dmg.sha256) |
+| Windows x64 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-x86_64.exe) · [Setup](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-x86_64-setup.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-x86_64-portable.zip) |
+| Windows x86 | [EXE](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-i686.exe) · [ZIP](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/OpenClipboardPro-i686-portable.zip) |
+| Windows SHA-256 | [SHA256SUMS.txt](https://github.com/trisanghy/open-clipboard-pro/releases/download/v0.3.1/SHA256SUMS.txt) |
 
 ## Install and update
 

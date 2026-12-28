@@ -44,7 +44,7 @@ Bạn đang làm việc trên Mac nhưng cần chuyển một đoạn văn bản
 
 <p align="center"><img src="docs/assets/clipboard-sync.vi.svg" width="850" alt="Đồng bộ hai chiều qua Wi-Fi / LAN"></p>
 
-> **[v0.3.0 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/latest)** — Quản lý trên điện thoại qua QR (LAN/HTTPS), tải tệp nhanh HTTP Parallel 8 (4 MiB), giao diện web tinh gọn không hiển thị giao thức hay chẩn đoán nâng cao, tự động hủy lượt tải khi chuyển chế độ trên Mac, xem trước tệp nhận được và đồng bộ tính năng Windows.
+> **[v0.3.1 Stable](https://github.com/trisanghy/open-clipboard-pro/releases/latest)** — Kết xuất Windows mượt mà không nhấp nháy (double-buffering toàn diện), đồng bộ hoàn chỉnh Quản lý trên điện thoại qua QR với macOS (LAN/HTTPS, tải tệp song song 8 kết nối), tự dọn tệp mồ côi `Phone Imports`/`LAN Received`, giới hạn lịch sử tùy chỉnh và tinh chỉnh giao diện.
 
 ## Đồng bộ clipboard đa nền tảng — tính năng nổi bật
 
@@ -103,7 +103,7 @@ Khuyến nghị lệnh tự chọn Stable trước. Các liên kết macOS dư�
 | macOS Intel / Universal | [DMG](https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/preview-builds/macos/OpenClipboardPro-universal.dmg) · [Kênh đã xác minh](https://github.com/trisanghy/open-clipboard-pro/blob/updates/ocp-verified/verified-update.json) |
 | Windows | [Cài bằng một lệnh ở trên](#càicập-nhật-bằng-một-lệnh) · [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest) |
 
-Stable v0.3.0 có DMG Universal, EXE Windows x64/x86 và ZIP portable tương ứng.
+Stable v0.3.1 có DMG Universal, EXE Windows x64/x86, bộ cài Setup x64 và ZIP portable tương ứng.
 
 ## Cài đặt và cập nhật
 

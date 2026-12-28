@@ -1,0 +1,48 @@
+name: Publish Open Clipboard Pro v0.3.1 Stable
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-stable-0.3.1.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: ocp-stable-0-3-1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify matching CI runs and publish v0.3.1 Stable once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.3.1
+          mac_sha=7a70ad0c8fb59fba9682d718c28f549b52995ba2
+          win_sha=ffbdd8b7b4818e18f31524fe9d70d3fb9f5c69ec
+          mac_run=50773074699
+          win_run=52231982996
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo 'Already published; immutable release.'
+            exit 0
+          fi
+          git diff --quiet "$mac_sha" "$win_sha" -- ':!clipboard-lab/windows/**' ':!clipboard-lab/build-reuse/**'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$mac_run" | jq -e --arg sha "$mac_sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$win_run" | jq -e --arg sha "$win_sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null
+          mkdir -p stage/mac stage/win release
+          gh run download "$mac_run" -n clipboard-lab-macos -D stage/mac
+          gh run download "$win_run" -n windows-ui-compiled -D stage/win
+          (cd stage/mac && sha256sum -c OpenClipboardPro-universal.dmg.sha256)
+          (cd stage/win && sha256sum -c SHA256SUMS.txt)
+          cp stage/mac/OpenClipboardPro-universal.dmg stage/mac/OpenClipboardPro-universal.dmg.sha256 release/
+          cp stage/win/OpenClipboardPro-i686.exe stage/win/OpenClipboardPro-x86_64.exe stage/win/OpenClipboardPro-x86_64-setup.exe release/
+          (cd release && for arch in i686 x86_64; do zip -j "OpenClipboardPro-$arch-portable.zip" "OpenClipboardPro-$arch.exe"; done && sha256sum OpenClipboardPro-i686.exe OpenClipboardPro-x86_64.exe OpenClipboardPro-x86_64-setup.exe OpenClipboardPro-i686-portable.zip OpenClipboardPro-x86_64-portable.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          gh release create "$tag" release/* --target "$win_sha" --latest --title "Open Clipboard Pro v0.3.1 Stable" --notes-file docs/RELEASE-STABLE-0.3.1.md
