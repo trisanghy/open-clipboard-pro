@@ -1,251 +1,1050 @@
-// Native Windows counterpart of macOS SettingsView. Included after all core actions.
-static void applyBorderless(HWND h){
- HMODULE dwm=LoadLibraryW(L"dwmapi.dll");if(!dwm)return;
- using Fn=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);
- auto fn=reinterpret_cast<Fn>(GetProcAddress(dwm,"DwmSetWindowAttribute"));
- if(fn){DWORD disabled=1,border=0xFFFFFFFE,roundedCorner=2;fn(h,2,&disabled,sizeof(disabled));fn(h,34,&border,sizeof(border));fn(h,33,&roundedCorner,sizeof(roundedCorner));}
- FreeLibrary(dwm);
+// Native Windows counterpart of macOS SettingsView, PreviewView, NotesManager.
+// Double-buffered, zero-flicker, matching macOS OCPThemeGrid, OCPFlatToggle,
+// OCPFlatMenu, and OCPFlatButton styling.
+static void applyBorderless(HWND h) {
+  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  if (!dwm) return;
+  using Fn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+  auto fn = reinterpret_cast<Fn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+  if (fn) {
+    DWORD disabled = 1, border = 0xFFFFFFFE, roundedCorner = 2;
+    fn(h, 2, &disabled, sizeof(disabled));
+    fn(h, 34, &border, sizeof(border));
+    fn(h, 33, &roundedCorner, sizeof(roundedCorner));
+  }
+  FreeLibrary(dwm);
 }
-static const wchar_t* typeLabel(int i){static const wchar_t* a[]={L"All types",L"Text",L"Rich text",L"Image",L"Files",L"Other"};return tr(a[max(0,min(5,i))]);}
-static const wchar_t* sortLabel(int i){return i==2?L"A–Z":tr(i==1?L"Oldest":L"Newest");}
-static const wchar_t* dateLabel(int i){return tr(i==1?L"Today":i==2?L"Last 7 days":L"Any time");}
-static int choice(HWND h,HWND anchor,const vector<wstring>& names,int checked=-1){
- HMENU menu=CreatePopupMenu();if(!menu)return -1;for(size_t i=0;i<names.size();i++)AppendMenuW(menu,MF_STRING|(i==(size_t)checked?MF_CHECKED:0),i+1,names[i].c_str());
- RECT r{};GetWindowRect(anchor,&r);UINT selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN|TPM_TOPALIGN|TPM_RIGHTBUTTON,r.left,r.bottom,0,h,nullptr);DestroyMenu(menu);return selected?(int)selected-1:-1;
+static const wchar_t* typeLabel(int i) {
+  static const wchar_t* a[] = {L"All types", L"Text", L"Rich text", L"Image", L"Files", L"Other"};
+  return tr(a[max(0, min(5, i))]);
 }
-static void filterMenu(int id){
- vector<wstring> names;int old=0;vector<wstring> sources;
- if(id==UI_TYPE){for(int i=0;i<6;i++)names.push_back(typeLabel(i));old=typeFilter;}
- else if(id==UI_SORT){for(int i=0;i<3;i++)names.push_back(sortLabel(i));old=sortFilter;}
- else if(id==UI_DATE){for(int i=0;i<3;i++)names.push_back(dateLabel(i));old=dateFilter;}
- else{for(auto& c:history)if(!c.source.empty()&&find(sources.begin(),sources.end(),c.source)==sources.end())sources.push_back(c.source);sort(sources.begin(),sources.end());if(sources.size()>100)sources.resize(100);names={tr(L"Any application")};names.insert(names.end(),sources.begin(),sources.end());auto it=find(sources.begin(),sources.end(),sourceFilter);old=it==sources.end()?0:(int)(it-sources.begin())+1;}
- int n=choice(window,GetDlgItem(window,id),names,old);if(n<0)return;
- if(id==UI_TYPE)typeFilter=n;else if(id==UI_SORT)sortFilter=n;else if(id==UI_DATE)dateFilter=n;else sourceFilter=n?sources[n-1]:L"";
- explicitlyDeselected=false;refresh();for(int c:{UI_TYPE,UI_SORT,UI_SOURCE,UI_DATE})InvalidateRect(GetDlgItem(window,c),nullptr,FALSE);
+static const wchar_t* sortLabel(int i) { return i == 2 ? L"A–Z" : tr(i == 1 ? L"Oldest" : L"Newest"); }
+static const wchar_t* dateLabel(int i) { return tr(i == 1 ? L"Today" : i == 2 ? L"Last 7 days" : L"Any time"); }
+static int choice(HWND h, HWND anchor, const vector<wstring>& names, int checked = -1) {
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return -1;
+  for (size_t i = 0; i < names.size(); i++)
+    AppendMenuW(menu, MF_STRING | (i == (size_t)checked ? MF_CHECKED : 0), i + 1, names[i].c_str());
+  RECT r{};
+  GetWindowRect(anchor, &r);
+  UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, r.left, r.bottom, 0, h, nullptr);
+  DestroyMenu(menu);
+  return selected ? (int)selected - 1 : -1;
 }
-static void inlineQueueCommand(int id){
- if(id==UI_QUEUE_NEXT){pasteNext();return;}
- if(id==UI_QUEUE_CLEAR){if(!serialQueue.empty()&&MessageBoxW(window,local(L"Xóa toàn bộ hàng đợi?",L"Clear the queue?"),L"Open Clipboard Pro",MB_YESNO|MB_ICONQUESTION)==IDYES){serialQueue.clear();refresh();}return;}
- int i=(int)SendMessageW(inlineQueue,LB_GETCURSEL,0,0);if(i<0||i>=(int)serialQueue.size())return;
- if(id==UI_QUEUE_UP&&i>0){swap(serialQueue[i],serialQueue[i-1]);--i;}else if(id==UI_QUEUE_DOWN&&i+1<(int)serialQueue.size()){swap(serialQueue[i],serialQueue[i+1]);++i;}else if(id==UI_QUEUE_REMOVE){serialQueue.erase(serialQueue.begin()+i);}else return;
- refresh();if(!serialQueue.empty())SendMessageW(inlineQueue,LB_SETCURSEL,min(i,(int)serialQueue.size()-1),0);
+static void filterMenu(int id) {
+  vector<wstring> names;
+  int old = 0;
+  vector<wstring> sources;
+  if (id == UI_TYPE) {
+    for (int i = 0; i < 6; i++) names.push_back(typeLabel(i));
+    old = typeFilter;
+  } else if (id == UI_SORT) {
+    for (int i = 0; i < 3; i++) names.push_back(sortLabel(i));
+    old = sortFilter;
+  } else if (id == UI_DATE) {
+    for (int i = 0; i < 3; i++) names.push_back(dateLabel(i));
+    old = dateFilter;
+  } else {
+    for (auto& c : history)
+      if (!c.source.empty() && find(sources.begin(), sources.end(), c.source) == sources.end()) sources.push_back(c.source);
+    sort(sources.begin(), sources.end());
+    if (sources.size() > 100) sources.resize(100);
+    names = {tr(L"Any application")};
+    names.insert(names.end(), sources.begin(), sources.end());
+    auto it = find(sources.begin(), sources.end(), sourceFilter);
+    old = it == sources.end() ? 0 : (int)(it - sources.begin()) + 1;
+  }
+  int n = choice(window, GetDlgItem(window, id), names, old);
+  if (n < 0) return;
+  if (id == UI_TYPE) typeFilter = n;
+  else if (id == UI_SORT) sortFilter = n;
+  else if (id == UI_DATE) dateFilter = n;
+  else sourceFilter = n ? sources[n - 1] : L"";
+  explicitlyDeselected = false;
+  refresh();
+  for (int c : {UI_TYPE, UI_SORT, UI_SOURCE, UI_DATE}) InvalidateRect(GetDlgItem(window, c), nullptr, FALSE);
 }
-static HWND renameWindow=nullptr;static Clip renameTarget;
-static LRESULT CALLBACK renameProc(HWND h,UINT m,WPARAM w,LPARAM l){
- switch(m){
- case WM_CREATE:{scControl(h,L"STATIC",local(L"Tên gợi nhớ (không thay đổi nội dung clipboard)",L"Display name (clipboard content is unchanged)"),0,0,14,12,365,24);auto e=scControl(h,L"EDIT",renameTarget.title.c_str(),ES_AUTOHSCROLL|WS_BORDER|WS_TABSTOP,1,14,41,360,28);SendMessageW(e,EM_SETLIMITTEXT,512,0);scControl(h,L"BUTTON",tr(L"Save"),BS_PUSHBUTTON,2,199,82,86,30);scControl(h,L"BUTTON",tr(L"Cancel"),BS_PUSHBUTTON,3,291,82,83,30);SetFocus(e);return 0;}
- case WM_COMMAND:if(LOWORD(w)==2){auto it=find_if(history.begin(),history.end(),[](const Clip& c){return equal(c,renameTarget);});if(it!=history.end()&&historyReadable){auto old=it->title;it->title=input(GetDlgItem(h,1));if(!save()){it->title=old;MessageBoxW(h,tr(L"Could not save history"),L"Open Clipboard Pro",MB_OK|MB_ICONWARNING);return 0;}refresh();}DestroyWindow(h);return 0;}if(LOWORD(w)==3){DestroyWindow(h);return 0;}break;
- case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:renameWindow=nullptr;renameTarget=Clip{};return 0;
- }return DefWindowProcW(h,m,w,l);
+static void inlineQueueCommand(int id) {
+  if (id == UI_QUEUE_NEXT) { pasteNext(); return; }
+  if (id == UI_QUEUE_CLEAR) {
+    if (!serialQueue.empty() && MessageBoxW(window, local(L"Xóa toàn bộ hàng đợi?", L"Clear the queue?"), L"Open Clipboard Pro", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+      serialQueue.clear();
+      refresh();
+    }
+    return;
+  }
+  int i = (int)SendMessageW(inlineQueue, LB_GETCURSEL, 0, 0);
+  if (i < 0 || i >= (int)serialQueue.size()) return;
+  if (id == UI_QUEUE_UP && i > 0) { swap(serialQueue[i], serialQueue[i - 1]); --i; }
+  else if (id == UI_QUEUE_DOWN && i + 1 < (int)serialQueue.size()) { swap(serialQueue[i], serialQueue[i + 1]); ++i; }
+  else if (id == UI_QUEUE_REMOVE) { serialQueue.erase(serialQueue.begin() + i); }
+  else return;
+  refresh();
+  if (!serialQueue.empty()) SendMessageW(inlineQueue, LB_SETCURSEL, min(i, (int)serialQueue.size() - 1), 0);
 }
-static void renameSelected(){int i=selected();if(i<0)return;if(renameWindow){SetForegroundWindow(renameWindow);return;}renameTarget=history[i];WNDCLASSW c{};c.lpfnWndProc=renameProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPRename";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);RegisterClassW(&c);renameWindow=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Rename"),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,405,166,window,nullptr,c.hInstance,nullptr);if(renameWindow){styleLegacyWindow(renameWindow);ShowWindow(renameWindow,SW_SHOW);}}
 
-enum { S_NAV=2000,S_DONE=2010,S_LANG,S_LIMIT,S_PLAIN,S_CLICK,S_START,S_TOP,S_TRAY,
- S_MODE=2030,S_PALETTE=2040,S_ACCENT=2070,S_ACCENT_CUSTOM=2080,S_APP_CUSTOM,S_RESET,S_WALL,S_WALL_REMOVE,S_WALL_MINUS,S_WALL_PLUS,S_FONT_MINUS,S_FONT_PLUS,S_ROW_MINUS,S_ROW_PLUS,S_OP_MINUS,S_OP_PLUS,
- S_SOUND=2100,S_SOUND_THEME,S_VOL_MINUS,S_VOL_PLUS,S_CUE=2110,S_SAMPLE=2120,S_SYSTEM_SOUND=2130,
- S_SC_ACTION=2140,S_SC_KEY,S_SC_CTRL,S_SC_ALT,S_SC_SHIFT,S_SC_WIN,S_SC_ENABLE,S_SC_SAVE,S_SC_RECORD,S_SC_RESET,
- S_PRIV_PAUSE=2160,S_EXCLUDED,S_EXCLUDED_SAVE,S_CLEAR,S_BULK,
- S_LAN=2180,S_BACKUP_EXPORT,S_BACKUP_IMPORT,S_DATA_DIR,S_RELEASES,S_UPDATE_CHECK,S_AUTO_UPDATE,S_LICENSE,S_REPO,S_PHONE_INFO };
-static int settingsPage=0,settingsSC=0;
+static HWND renameWindow = nullptr;
+static Clip renameTarget;
+static LRESULT CALLBACK renameProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_CREATE: {
+      scControl(h, L"STATIC", local(L"Tên gợi nhớ (không thay đổi nội dung clipboard)", L"Display name (clipboard content is unchanged)"), 0, 0, 14, 12, 365, 24);
+      auto e = scControl(h, L"EDIT", renameTarget.title.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 1, 14, 41, 360, 28);
+      SendMessageW(e, EM_SETLIMITTEXT, 512, 0);
+      scControl(h, L"BUTTON", tr(L"Save"), BS_PUSHBUTTON, 2, 199, 82, 86, 30);
+      scControl(h, L"BUTTON", tr(L"Cancel"), BS_PUSHBUTTON, 3, 291, 82, 83, 30);
+      SetFocus(e);
+      return 0;
+    }
+    case WM_COMMAND:
+      if (LOWORD(w) == 2) {
+        auto it = find_if(history.begin(), history.end(), [](const Clip& c) { return equal(c, renameTarget); });
+        if (it != history.end() && historyReadable) {
+          auto old = it->title;
+          it->title = input(GetDlgItem(h, 1));
+          it->updated = nowStamp();
+          if (!save()) {
+            it->title = old;
+            MessageBoxW(h, tr(L"Could not save history"), L"Open Clipboard Pro", MB_OK | MB_ICONWARNING);
+            return 0;
+          }
+          refresh();
+        }
+        DestroyWindow(h);
+        return 0;
+      }
+      if (LOWORD(w) == 3) { DestroyWindow(h); return 0; }
+      break;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: renameWindow = nullptr; renameTarget = Clip{}; return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
+static void renameSelected() {
+  int i = selected();
+  if (i < 0) return;
+  if (renameWindow) { SetForegroundWindow(renameWindow); return; }
+  renameTarget = history[i];
+  WNDCLASSW c{};
+  c.lpfnWndProc = renameProc;
+  c.hInstance = GetModuleHandleW(nullptr);
+  c.lpszClassName = L"OCPRename";
+  c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  c.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+  RegisterClassW(&c);
+  renameWindow = CreateWindowExW(WS_EX_TOOLWINDOW, c.lpszClassName, tr(L"Rename"),
+                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 405, 166,
+                                 window, nullptr, c.hInstance, nullptr);
+  if (renameWindow) { styleLegacyWindow(renameWindow); ShowWindow(renameWindow, SW_SHOW); }
+}
+
+// Custom history limit input dialog (matching macOS v0.3.1 custom history limit)
+static HWND customLimitWnd = nullptr;
+static bool customLimitAccepted = false;
+static int customLimitValue = 10000;
+static LRESULT CALLBACK customLimitProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_CREATE: {
+      scControl(h, L"STATIC", local(L"Nhập giới hạn số mục (10 - 10000, 0 = không giới hạn):", L"Enter history limit (10 - 10000, 0 = unlimited):"), 0, 0, 14, 12, 340, 24);
+      auto e = scControl(h, L"EDIT", to_wstring(historyLimit).c_str(), ES_NUMBER | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 1, 14, 42, 336, 28);
+      SendMessageW(e, EM_SETLIMITTEXT, 5, 0);
+      scControl(h, L"BUTTON", tr(L"Save"), BS_PUSHBUTTON, 2, 174, 82, 86, 30);
+      scControl(h, L"BUTTON", tr(L"Cancel"), BS_PUSHBUTTON, 3, 266, 82, 84, 30);
+      SetFocus(e);
+      return 0;
+    }
+    case WM_COMMAND:
+      if (LOWORD(w) == 2) {
+        int val = _wtoi(input(GetDlgItem(h, 1)).c_str());
+        if (val == 0 || (val >= 10 && val <= 10000)) {
+          customLimitValue = val;
+          customLimitAccepted = true;
+          DestroyWindow(h);
+        } else {
+          MessageBoxW(h, local(L"Nhập 0 hoặc số từ 10 đến 10000.", L"Enter 0 or a number between 10 and 10000."), L"Open Clipboard Pro", MB_OK | MB_ICONWARNING);
+        }
+        return 0;
+      }
+      if (LOWORD(w) == 3) { DestroyWindow(h); return 0; }
+      break;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: customLimitWnd = nullptr; return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
+static bool promptCustomHistoryLimit(HWND parent) {
+  customLimitAccepted = false;
+  WNDCLASSW c{};
+  c.lpfnWndProc = customLimitProc;
+  c.hInstance = GetModuleHandleW(nullptr);
+  c.lpszClassName = L"OCPCustomLimit";
+  c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  c.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+  RegisterClassW(&c);
+  customLimitWnd = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW, c.lpszClassName,
+                                   local(L"Giới hạn lịch sử tùy chỉnh", L"Custom history limit"),
+                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 380, 166,
+                                   parent, nullptr, c.hInstance, nullptr);
+  if (!customLimitWnd) return false;
+  styleLegacyWindow(customLimitWnd);
+  ShowWindow(customLimitWnd, SW_SHOW);
+  EnableWindow(parent, FALSE);
+  MSG msg{};
+  while (customLimitWnd && IsWindow(customLimitWnd) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  EnableWindow(parent, TRUE);
+  SetForegroundWindow(parent);
+  return customLimitAccepted;
+}
+
+enum {
+  S_NAV = 2000, S_DONE = 2010, S_LANG, S_LIMIT, S_PLAIN, S_CLICK, S_START, S_TOP, S_TRAY,
+  S_MODE = 2030, S_PALETTE = 2040, S_ACCENT = 2070, S_ACCENT_CUSTOM = 2080, S_APP_CUSTOM, S_RESET,
+  S_WALL, S_WALL_REMOVE, S_WALL_MINUS, S_WALL_PLUS, S_FONT_MINUS, S_FONT_PLUS, S_ROW_MINUS, S_ROW_PLUS, S_OP_MINUS, S_OP_PLUS,
+  S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
+  S_SC_ACTION = 2140, S_SC_KEY, S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN, S_SC_ENABLE, S_SC_SAVE, S_SC_RECORD, S_SC_RESET,
+  S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK,
+  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO
+};
+static int settingsPage = 0, settingsSC = 0;
 static Shortcut draftSC{};
 static wstring settingsNotice;
-static HFONT settingsHead=nullptr;
-static HWND settingsTips=nullptr;
-static const wchar_t* settingsTitle(int i){static const wchar_t* a[]={L"General",L"Appearance",L"Sounds",L"Shortcuts",L"Privacy",L"Data",L"Updates",L"About"};if(i==6)return local(L"Cập nhật",L"Updates");if(i==7)return local(L"Giới thiệu & ứng dụng",L"About & apps");return tr(a[max(0,min(7,i))]);}
-static HWND settingChild(HWND h,const wchar_t* cls,const wstring& value,DWORD flags,int id,int x,int y,int w,int height){
- HWND c=CreateWindowW(cls,value.c_str(),WS_CHILD|WS_VISIBLE|flags,x,y,w,height,h,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);
- if(c)SendMessageW(c,WM_SETFONT,(WPARAM)uiFont,TRUE);return c;
+static HFONT settingsHead = nullptr;
+static HWND settingsTips = nullptr;
+static const wchar_t* settingsTitle(int i) {
+  static const wchar_t* a[] = {L"General", L"Appearance", L"Sounds", L"Shortcuts", L"Privacy", L"Data", L"Updates", L"About"};
+  if (i == 6) return local(L"Cập nhật", L"Updates");
+  if (i == 7) return local(L"Giới thiệu & ứng dụng", L"About & apps");
+  return tr(a[max(0, min(7, i))]);
 }
-static HWND sb(HWND h,int id,const wstring& label,int x,int y,int w,int height=34){HWND c=settingChild(h,L"BUTTON",label,BS_OWNERDRAW|WS_TABSTOP,id,x,y,w,height);modernizeButton(c);return c;}
-static HWND sl(HWND h,const wstring& label,int x,int y,int w,int height=26,bool head=false){HWND c=settingChild(h,L"STATIC",label,SS_LEFT,0,x,y,w,height);if(head)SendMessageW(c,WM_SETFONT,(WPARAM)settingsHead,TRUE);return c;}
-static const COLORREF accentOptions[]={0,RGB(101,153,229),RGB(96,180,174),RGB(126,185,129),RGB(222,163,103),RGB(209,135,171),RGB(150,155,165)};
-static const wchar_t* accentLabels[]={L"Theme",L"Blue",L"Teal",L"Green",L"Orange",L"Pink",L"Gray"};
-static const wchar_t* languages[]={L"Tiếng Việt",L"English",L"简体中文",L"日本語",L"한국어",L"Русский",L"Español",L"Français"};
-static const wchar_t* cueLabel(int j){switch(j){case 0:return tr(L"Copy sound");case 1:return tr(L"Paste shortcut sound");case 2:return tr(L"Direct paste sound");case 3:return local(L"Âm chọn tất cả (Ctrl+A)",L"Select all sound (Ctrl+A)");default:return local(L"Âm cắt (Ctrl+X)",L"Cut sound (Ctrl+X)");}}
-static bool* cueFlag(int j){static bool* flags[]={&soundCopy,&soundPaste,&soundDirect,&soundSelectAll,&soundCut};return flags[j];}
-static const wchar_t* soundNames[]={L"Minimal",L"Mechanical",L"Digital",L"Water",L"Bell",L"Wood",L"Glass",L"Bubble",L"Retro 8-bit",L"Soft Piano",L"Marimba",L"Crystal",L"Space",L"Zen",L"Typewriter",L"Camera",L"Rubber Pop",L"Cyber",L"Soft Chime",L"Bamboo",L"Starship Console",L"Warp Jump",L"Hologram",L"Alien Signal",L"Neon Grid",L"Arcade Coin",L"Pixel Quest",L"Combo Bonus",L"Tiny Robot",L"Synth Bass",L"Mechanical Keyboard",L"Film Shutter",L"Clockwork",L"Magnetic Snap",L"Ceramic Tap",L"Paper Fold",L"Rain on Glass",L"Deep Ocean",L"Bamboo Forest",L"Firefly",L"Velvet Rhodes",L"Kalimba",L"Harp Glissando",L"Music Box",L"Temple Bowl",L"Steel Tongue Drum",L"Luxury Chime",L"Magic Spark",L"Cartoon Bounce",L"Jelly Pop"};
-static bool startAtLogin(){HKEY k;if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_QUERY_VALUE,&k)!=ERROR_SUCCESS)return false;bool ok=RegQueryValueExW(k,L"OpenClipboardPro",nullptr,nullptr,nullptr,nullptr)==ERROR_SUCCESS;RegCloseKey(k);return ok;}
-static bool setLogin(bool enable){HKEY k;if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return false;LONG e;if(enable){wchar_t exe[32768]{};DWORD n=GetModuleFileNameW(nullptr,exe,32768);wstring value=L"\""+wstring(exe,n)+L"\" --background";e=n&&n<32768?RegSetValueExW(k,L"OpenClipboardPro",0,REG_SZ,(BYTE*)value.c_str(),(DWORD)((value.size()+1)*sizeof(wchar_t))):ERROR_INVALID_DATA;}else{e=RegDeleteValueW(k,L"OpenClipboardPro");if(e==ERROR_FILE_NOT_FOUND)e=ERROR_SUCCESS;}RegCloseKey(k);return e==ERROR_SUCCESS;}
-static wstring toggled(const wchar_t* s,bool enabled){return wstring(enabled?L"✓  ":L"○  ")+s;}
-static void settingTip(HWND c,const wchar_t* text){if(!settingsTips||!c)return;TOOLINFOW ti{};ti.cbSize=sizeof(ti);ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;ti.hwnd=GetParent(c);ti.uId=(UINT_PTR)c;ti.lpszText=(LPWSTR)text;SendMessageW(settingsTips,TTM_ADDTOOLW,0,(LPARAM)&ti);}
-static void buildSettings(HWND h){
- if(settingsTips){DestroyWindow(settingsTips);settingsTips=nullptr;}
- for(HWND c=GetWindow(h,GW_CHILD);c;){HWND next=GetWindow(c,GW_HWNDNEXT);DestroyWindow(c);c=next;}
- RECT r{};GetClientRect(h,&r);int width=r.right,height=r.bottom, x=224, w=max(360,width-x-20);settingsTips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,h,nullptr,GetModuleHandleW(nullptr),nullptr);
- for(int i=0;i<8;i++)sb(h,S_NAV+i,settingsTitle(i),12,69+i*45,194,40);
- sb(h,S_DONE,tr(L"Done"),width-111,14,91,33);
- sl(h,settingsTitle(settingsPage),x,70,w,32,true);
- auto label=[&](const wstring& s,int y,int height=26){sl(h,s,x+13,y,w-26,height);};
- auto row=[&](int id,const wstring& s,int y){sb(h,id,s,x,y,w,34);};
- auto pair=[&](int id1,const wstring& a,int id2,const wstring& b,int y){sb(h,id1,a,x,y,w/2-4);sb(h,id2,b,x+w/2+4,y,w/2-4);};
- auto adjust=[&](int minus,int plus,const wstring& s,int y){sl(h,s,x+13,y+4,w-125);sb(h,minus,L"−",x+w-100,y,43,31);sb(h,plus,L"+",x+w-50,y,43,31);};
- if(settingsPage==0){
-  label(tr(L"Language"),108);row(S_LANG,languages[uiLanguage],133);
-  label(local(L"Giới hạn lịch sử (không tính ghim/yêu thích)",L"History limit (excluding pinned/favorites)"),175);row(S_LIMIT,historyLimit?to_wstring(historyLimit):local(L"Không giới hạn cấu hình · vẫn có giới hạn kỹ thuật",L"No configured limit · technical cap remains"),200);
-  row(S_PLAIN,toggled(local(L"Dán văn bản không định dạng",L"Paste text without formatting"),plain),244);
-  row(S_CLICK,toggled(local(L"Bấm một lần để dán trực tiếp",L"Single click to paste directly"),singleClickPaste),285);
-  label(local(L"Bấm một lần để sao chép, bấm đúp để dán khi tùy chọn tắt.",L"Click once to copy, double-click to paste when disabled."),324,42);
-  row(S_START,toggled(local(L"Khởi chạy cùng Windows",L"Launch at login"),startAtLogin()),369);
-  row(S_TOP,toggled(local(L"Luôn nằm trên các cửa sổ",L"Keep window on top"),keepOnTop),410);
-  row(S_TRAY,toggled(local(L"Hiện icon khay hệ thống",L"Show tray icon"),showTrayIcon),451);
-  label(local(L"Ứng dụng vẫn chạy nền khi ẩn cửa sổ.",L"The app stays running when its window is hidden."),490,36);
- }else if(settingsPage==1){
-  label(local(L"Chế độ hiển thị",L"Display mode"),106);int modes[]={0,1,3,2};for(int j=0;j<4;j++){int k=modes[j];sb(h,S_MODE+k,k==0?local(L"Sáng",L"Light"):k==1?local(L"Tối",L"Dark"):k==3?local(L"Hệ thống",L"System"):L"AMOLED",x+j*w/4,130,w/4-5,53);}
-  label(local(L"Màu nhấn",L"Accent color"),191);for(int j=0;j<7;j++){auto sw=sb(h,S_ACCENT+j,accentLabels[j],x+j*39,217,34,30);settingTip(sw,accentLabels[j]);}sb(h,S_ACCENT_CUSTOM,L"+",x+7*39,217,34,30);
-  label(local(L"Màu ứng dụng",L"Application color"),252);for(int j=0;j<16;j++){int cell=w/16;auto sw=sb(h,S_PALETTE+j+4,paletteNames[j+4],x+j*cell,277,cell-4,31);settingTip(sw,paletteNames[j+4]);}sb(h,S_APP_CUSTOM,local(L"Màu tùy chọn…",L"Custom color…"),x,316,w/2-5);sb(h,S_RESET,local(L"Đặt lại",L"Reset"),x+w/2+4,316,w/2-4);
-  pair(S_WALL,local(L"Chọn hình nền…",L"Choose wallpaper…"),S_WALL_REMOVE,local(L"Xóa hình nền",L"Remove wallpaper"),358);
-  adjust(S_WALL_MINUS,S_WALL_PLUS,local(L"Độ hiện hình nền: ",L"Wallpaper visibility: ")+to_wstring(wallpaperOpacity)+L"%",401);
-  adjust(S_FONT_MINUS,S_FONT_PLUS,local(L"Cỡ chữ: ",L"Text size: ")+to_wstring(textSize),438);
-  adjust(S_ROW_MINUS,S_ROW_PLUS,local(L"Chiều cao mục: ",L"Row height: ")+to_wstring(rowHeight),475);
-  adjust(S_OP_MINUS,S_OP_PLUS,local(L"Độ trong suốt: ",L"Window opacity: ")+to_wstring(windowOpacity)+L"%",512);
- }else if(settingsPage==2){
-  row(S_SOUND,toggled(tr(L"Enable sounds"),soundEnabled),108);
-  label(tr(L"Sound theme"),145);row(S_SOUND_THEME,soundNames[soundTheme],170);adjust(S_VOL_MINUS,S_VOL_PLUS,wstring(tr(L"Sound volume"))+L": "+to_wstring(soundVolume)+L"%",211);
-  for(int j=0;j<5;j++){sb(h,S_CUE+j,toggled(cueLabel(j),*cueFlag(j)),x,250+j*40,w-110);sb(h,S_SAMPLE+j,tr(L"Listen"),x+w-101,250+j*40,101);}
-  label(local(L"Âm tự tổng hợp; nhận biết phím tắt không xác nhận dán thành công.",L"Offline sounds; shortcut cues do not confirm paste completion."),454,42);row(S_SYSTEM_SOUND,local(L"Mở cài đặt âm thanh Windows",L"Open Windows sound settings"),506);
- }else if(settingsPage==3){
-  label(local(L"23 phím tắt có thể tùy chỉnh",L"23 configurable shortcuts"),108);if(shortcuts.empty())return;
-  settingsSC=max(0,min((int)shortcuts.size()-1,settingsSC));row(S_SC_ACTION,scAction(shortcuts[settingsSC]),136);
-  row(S_SC_KEY,keyName(draftSC.key),179);
-  int ids[]={S_SC_CTRL,S_SC_ALT,S_SC_SHIFT,S_SC_WIN};const wchar_t* lab[]={L"Ctrl",L"Alt",L"Shift",L"Win"};UINT mods[]={MOD_CONTROL,MOD_ALT,MOD_SHIFT,MOD_WIN};for(int j=0;j<4;j++)sb(h,ids[j],toggled(lab[j],(draftSC.mods&mods[j])!=0),x+j*w/4,222,w/4-5);
-  row(S_SC_ENABLE,toggled(local(L"Bật phím tắt",L"Enabled"),draftSC.enabled),266);pair(S_SC_SAVE,tr(L"Save"),S_SC_RECORD,local(L"Ghi phím từ bàn phím…",L"Record from keyboard…"),310);
-  row(S_SC_RESET,local(L"Khôi phục mặc định tất cả",L"Restore all defaults"),354);label(local(L"Phím tắt trùng hoặc không được Windows cấp sẽ không thay thế cấu hình cũ.",L"Conflicting or unavailable shortcuts will not replace the existing configuration."),400,62);
- }else if(settingsPage==4){
-  row(S_PRIV_PAUSE,toggled(local(L"Tạm dừng ghi nhận & LAN",L"Pause capture & LAN"),paused),108);
-  label(local(L"Loại trừ ứng dụng",L"Excluded applications"),154);
-  label(local(L"Nhập tên file EXE, ngăn cách bằng dấu chấm phẩy. Ví dụ: app.exe; other.exe",L"Enter executable names separated by semicolons, e.g. app.exe; other.exe"),184,46);
-  HWND e=settingChild(h,L"EDIT",excludedApps,WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,S_EXCLUDED,x,239,w,30);SendMessageW(e,EM_SETLIMITTEXT,2000,0);row(S_EXCLUDED_SAVE,tr(L"Save"),279);
-  label(local(L"Nội dung được Windows đánh dấu riêng tư và trình quản lý mật khẩu phổ biến luôn bị loại trừ. Lịch sử và ghi chú được mã hóa DPAPI.",L"Clipboard privacy markers and common password managers are always excluded. History and notes use Windows DPAPI."),325,74);
-  row(S_BULK,local(L"Chọn nhiều mục để xóa…",L"Select multiple to delete…"),408);row(S_CLEAR,local(L"Xóa lịch sử không ghim/yêu thích",L"Clear unpinned, non-favorite history"),450);
- }else if(settingsPage==5){
-  label(local(L"Đồng bộ thiết bị",L"Device sync"),108);
-  row(S_LAN,livePaired?local(L"Đã ghép đôi · Quản lý Wi-Fi / LAN",L"Paired · Manage Wi-Fi / LAN"):local(L"Ghép đôi Wi-Fi / LAN",L"Pair Wi-Fi / LAN"),136);
-  label(local(L"Mã hóa LAN v3 · Ghép đôi và giới hạn tệp trong cửa sổ LAN.",L"LAN v3 encryption · Pairing and file limits in LAN settings."),180,52);
-  label(local(L"Sao lưu cục bộ",L"Local backup"),252,26);pair(S_BACKUP_EXPORT,tr(L"Export backup"),S_BACKUP_IMPORT,tr(L"Import backup"),281);
-  label(local(L"Bản sao lưu DPAPI chỉ khôi phục bằng cùng tài khoản Windows. Đồng bộ thư mục liên nền tảng đang chờ triển khai.",L"DPAPI backup is tied to the same Windows account. Cross-platform folder sync is pending."),323,70);
-  row(S_DATA_DIR,local(L"Mở thư mục dữ liệu",L"Open data folder"),400);
-  row(S_PHONE_INFO,local(L"Quản lý clipboard qua QR · Nội bộ",L"Phone clipboard manager · Local QR"),446);
-  label(local(L"Văn bản đã chọn · Internet và tệp chưa hỗ trợ.",L"Selected text · Internet and files not yet supported."),487,44);
- }else if(settingsPage==6){
-  label(L"Open Clipboard Pro v" OCP_VERSION,100);label(L"Build " OCP_BUILD,134);row(S_RELEASES,local(L"Mở trang Stable đã xác minh",L"Open verified Stable releases"),180);row(S_UPDATE_CHECK,local(L"Kiểm tra bản mới ngay",L"Check for updates now"),222);row(S_AUTO_UPDATE,toggled(local(L"Tự động kiểm tra khi ứng dụng đang chạy nền",L"Automatically check while the app is in the background"),automaticUpdates),264);
-  label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum trước khi thay thế.",L"Install only after confirmation. Downloads use install/windows.ps1 and verify the checksum before replacing the app."),310,84);
- }else{
-  label(L"Open Clipboard Pro",108,26);label(L"Trisanghy · MIT · Native Win32 / C++",142);label(L"v" OCP_VERSION L" · build " OCP_BUILD,175);
-  pair(S_REPO,L"GitHub",S_LICENSE,local(L"Giấy phép",L"License"),215);
-  label(local(L"Ứng dụng trong hệ sinh thái",L"Ecosystem apps"),270,26);
-  for(size_t j=0;j<sizeof(ocpDiscoverApps)/sizeof(ocpDiscoverApps[0]);j++)row(2300+(int)j,ocpDiscoverApps[j].name,303+(int)j*40);
- }
- if(!settingsNotice.empty())sl(h,settingsNotice,x+8,height-39,w-8,27);
- InvalidateRect(h,nullptr,TRUE);
+static HWND settingChild(HWND h, const wchar_t* cls, const wstring& value, DWORD flags, int id, int x, int y, int w, int height) {
+  HWND c = CreateWindowW(cls, value.c_str(), WS_CHILD | WS_VISIBLE | flags, x, y, w, height, h, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+  if (c) SendMessageW(c, WM_SETFONT, (WPARAM)uiFont, TRUE);
+  return c;
 }
-static bool modifyColor(HWND h,bool app){static COLORREF custom[16]{};CHOOSECOLORW c{};c.lStructSize=sizeof(c);c.hwndOwner=h;c.rgbResult=app?appCustom:accent();c.lpCustColors=custom;c.Flags=CC_RGBINIT|CC_FULLOPEN;if(!ChooseColorW(&c))return false;if(app){appCustom=c.rgbResult;theme=20;}else customAccent=c.rgbResult;return true;}
-static void settingsPersist(HWND h){writePrefs();writeVisualPrefs();applyPrefs();buildSettings(h);}
-static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
- switch(m){
- case WM_CREATE:settingsWindow=h;applyBorderless(h);if(!settingsHead)settingsHead=CreateFontW(-19,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");if(!shortcuts.empty())draftSC=shortcuts[0];buildSettings(h);return 0;
- case WM_NCCALCSIZE:return 0;case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;
- case WM_NCHITTEST:{POINT p{(short)LOWORD(l),(short)HIWORD(l)};ScreenToClient(h,&p);if(p.y<58&&p.x<660)return HTCAPTION;return HTCLIENT;}
- case WM_ERASEBKGND:{RECT r{};GetClientRect(h,&r);solid((HDC)w,r,baseColor());return 1;}
- case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);solid(dc,r,baseColor());solid(dc,{0,59,212,r.bottom-43},blendColor(baseColor(),panelColor(),.38));solid(dc,{212,60,213,r.bottom-42},panelColor());glyph(dc,28,31,9,accent());textAt(dc,{49,10,r.right-130,49},tr(L"Settings"),settingsHead,inkColor());solid(dc,{0,58,r.right,59},panelColor());solid(dc,{0,r.bottom-43,r.right,r.bottom-42},panelColor());textAt(dc,{16,r.bottom-39,216,r.bottom-8},L"Open Clipboard Pro · Windows",smallFont,muted());EndPaint(h,&ps);return 0;}
- case WM_CTLCOLORSTATIC:{SetTextColor((HDC)w,inkColor());SetBkColor((HDC)w,baseColor());return (LRESULT)baseBrush;}
- case WM_CTLCOLOREDIT:{SetTextColor((HDC)w,inkColor());SetBkColor((HDC)w,panelColor());return (LRESULT)panelBrush;}
- case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;int id=d->CtlID;RECT rect=d->rcItem;bool nav=id>=S_NAV&&id<S_NAV+8,active=nav&&id==S_NAV+settingsPage;COLORREF bg=nav?blendColor(baseColor(),panelColor(),.38):baseColor();COLORREF face=active?selectedColor():panelColor();COLORREF fg=active?accent():inkColor();
-  if(id>=S_MODE&&id<S_MODE+4){int n=id-S_MODE;face=rgbhex(palettes[n].surface);fg=palettes[n].light?RGB(25,30,40):RGB(240,242,245);active=theme==n;}
-  if(id>=S_PALETTE+4&&id<S_PALETTE+20){int n=id-S_PALETTE;solid(d->hDC,rect,bg);RECT sw=rect;InflateRect(&sw,-3,-4);rounded(d->hDC,sw,rgbhex(palettes[n].accent),25);if(theme==n)textAt(d->hDC,rect,L"✓",uiFont,RGB(25,25,30),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);return TRUE;}
-  if(id>=S_ACCENT&&id<S_ACCENT+7){int i=id-S_ACCENT;COLORREF color=i?accentOptions[i]:rgbhex(palettes[paletteIndex()].accent);solid(d->hDC,rect,bg);RECT q=rect;InflateRect(&q,-5,-3);rounded(d->hDC,q,color,24);if((i&&customAccent==color)||(!i&&customAccent==0xFFFFFFFF))textAt(d->hDC,rect,L"✓",uiFont,RGB(25,25,30),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);return TRUE;}
-  if(id==S_DONE){face=selectedColor();fg=accent();}
-  solid(d->hDC,rect,bg);RECT q=rect;InflateRect(&q,-1,-1);if(!nav||active||hoveredButton==d->hwndItem)rounded(d->hDC,q,(hoveredButton==d->hwndItem||(d->itemState&ODS_SELECTED))?blendColor(face,accent(),.12):face,9);
-  wstring t=input(d->hwndItem);if(active&&!nav)t=L"✓ "+t;
-  if(nav){int glyphs[]={9,14,5,7,2,13,1,3};glyph(d->hDC,22,(rect.top+rect.bottom)/2,glyphs[id-S_NAV],fg);rect.left+=43;}else rect.left+=11;rect.right-=8;
-  textAt(d->hDC,rect,t,uiFont,fg,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
-  if(d->itemState&ODS_FOCUS){RECT a=d->rcItem;InflateRect(&a,-3,-3);DrawFocusRect(d->hDC,&a);}return TRUE;}
- case WM_COMMAND:{int id=LOWORD(w);if(id==S_DONE){DestroyWindow(h);return 0;}if(id>=S_NAV&&id<S_NAV+8){settingsPage=id-S_NAV;settingsNotice.clear();if(settingsPage==3&&!shortcuts.empty()){settingsSC=0;draftSC=shortcuts[0];}buildSettings(h);return 0;}
-  if(id==S_LANG){vector<wstring> a(begin(languages),end(languages));int n=choice(h,GetDlgItem(h,id),a,uiLanguage);if(n>=0){uiLanguage=n;vietnamese=n==0;settingsPersist(h);}return 0;}
-  if(id==S_LIMIT){vector<wstring> a={L"100",L"1,000",L"5,000",L"10,000",local(L"Không giới hạn",L"Unlimited")};int n=choice(h,GetDlgItem(h,id),a);int values[]={100,1000,5000,10000,0};if(n>=0){historyLimit=values[n];settingsPersist(h);}return 0;}
-  if(id==S_PLAIN)plain=!plain;else if(id==S_CLICK)singleClickPaste=!singleClickPaste;else if(id==S_START){settingsNotice=setLogin(!startAtLogin())?local(L"Đã lưu",L"Saved"):local(L"Không cập nhật được khởi động",L"Could not update startup");}
-  else if(id==S_TOP)keepOnTop=!keepOnTop;else if(id==S_TRAY)setTrayVisibility(!showTrayIcon);
-  else if(id>=S_MODE&&id<S_MODE+4)theme=id-S_MODE;
-  else if(id>=S_PALETTE+4&&id<S_PALETTE+20)theme=id-S_PALETTE;
-  else if(id>=S_ACCENT&&id<S_ACCENT+7)customAccent=id==S_ACCENT?0xFFFFFFFF:accentOptions[id-S_ACCENT];
-  else if(id==S_ACCENT_CUSTOM||id==S_APP_CUSTOM){if(!modifyColor(h,id==S_APP_CUSTOM))return 0;}
-  else if(id==S_RESET){theme=3;customAccent=0xFFFFFFFF;}
-  else if(id==S_WALL){chooseWallpaper();SetForegroundWindow(h);}else if(id==S_WALL_REMOVE)removeWallpaper();
-  else if(id==S_WALL_MINUS||id==S_WALL_PLUS)wallpaperOpacity=max(0,min(65,wallpaperOpacity+(id==S_WALL_PLUS?5:-5)));
-  else if(id==S_FONT_MINUS||id==S_FONT_PLUS)textSize=max(11,min(20,textSize+(id==S_FONT_PLUS?1:-1)));
-  else if(id==S_ROW_MINUS||id==S_ROW_PLUS)rowHeight=max(52,min(110,rowHeight+(id==S_ROW_PLUS?2:-2)));
-  else if(id==S_OP_MINUS||id==S_OP_PLUS)windowOpacity=max(60,min(100,windowOpacity+(id==S_OP_PLUS?5:-5)));
-  else if(id==S_SOUND){soundEnabled=!soundEnabled;if(!soundEnabled)PlaySoundW(nullptr,nullptr,0);configurePasteHook();}
-  else if(id==S_SOUND_THEME){vector<wstring> a(begin(soundNames),end(soundNames));int n=choice(h,GetDlgItem(h,id),a,soundTheme);if(n<0)return 0;soundTheme=n;}
-  else if(id==S_VOL_PLUS||id==S_VOL_MINUS)soundVolume=max(0,min(100,soundVolume+(id==S_VOL_PLUS?5:-5)));
-  else if(id>=S_CUE&&id<S_CUE+5){*cueFlag(id-S_CUE)=!*cueFlag(id-S_CUE);configurePasteHook();}
-  else if(id>=S_SAMPLE&&id<S_SAMPLE+5){playCue(id-S_SAMPLE,true);return 0;}
-  else if(id==S_SYSTEM_SOUND){ShellExecuteW(h,L"open",L"control.exe",L"mmsys.cpl,,2",nullptr,SW_SHOWNORMAL);return 0;}
-  else if(id==S_SC_ACTION){vector<wstring> a;for(auto& sc:shortcuts)a.push_back(scAction(sc));int n=choice(h,GetDlgItem(h,id),a,settingsSC);if(n>=0){settingsSC=n;draftSC=shortcuts[n];buildSettings(h);}return 0;}
-  else if(id==S_SC_KEY){auto keys=shortcutKeys();vector<wstring> a;for(auto k:keys)a.push_back(keyName(k));int n=choice(h,GetDlgItem(h,id),a);if(n>=0){draftSC.key=keys[n];buildSettings(h);}return 0;}
-  else if(id>=S_SC_CTRL&&id<=S_SC_WIN){UINT mods[]={MOD_CONTROL,MOD_ALT,MOD_SHIFT,MOD_WIN};draftSC.mods^=mods[id-S_SC_CTRL];buildSettings(h);return 0;}
-  else if(id==S_SC_ENABLE){draftSC.enabled=!draftSC.enabled;buildSettings(h);return 0;}
-  else if(id==S_SC_SAVE){bool ok=applyShortcut(settingsSC,draftSC);settingsNotice=ok?local(L"Đã lưu",L"Saved"):local(L"Trùng hoặc không khả dụng; giữ phím cũ",L"Conflict or unavailable; old shortcut kept");draftSC=shortcuts[settingsSC];}
-  else if(id==S_SC_RECORD){openShortcuts();return 0;}
-  else if(id==S_SC_RESET){if(MessageBoxW(h,local(L"Khôi phục toàn bộ phím tắt?",L"Reset all shortcuts?"),L"Open Clipboard Pro",MB_YESNO|MB_ICONQUESTION)!=IDYES)return 0;auto old=shortcuts;shortcuts=defaultShortcuts();if(!registerShortcuts()){shortcuts=old;registerShortcuts();settingsNotice=local(L"Không thể cấp phím tắt",L"Shortcut unavailable");}else saveShortcuts();draftSC=shortcuts[settingsSC];}
-  else if(id==S_PRIV_PAUSE){SendMessageW(window,WM_COMMAND,PAUSE,0);}
-  else if(id==S_EXCLUDED_SAVE){excludedApps=input(GetDlgItem(h,S_EXCLUDED));settingsNotice=local(L"Đã lưu",L"Saved");}
-  else if(id==S_CLEAR||id==S_BULK){SendMessageW(window,WM_COMMAND,id==S_CLEAR?CLEAR:BULK_DELETE,0);return 0;}
-  else if(id==S_LAN){openLAN();return 0;}
-  else if(id==S_PHONE_INFO){openPhoneManager();return 0;}
-  else if(id==S_BACKUP_EXPORT||id==S_BACKUP_IMPORT){backupDialog(id==S_BACKUP_EXPORT);return 0;}
-  else if(id==S_DATA_DIR){auto dir=path.substr(0,path.find_last_of(L"\\"));ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
-  else if(id==S_UPDATE_CHECK){settingsNotice=local(L"Đang kiểm tra bản Stable…",L"Checking for Stable updates…");requestUpdateCheck(false);buildSettings(h);return 0;}
-  else if(id==S_AUTO_UPDATE){automaticUpdates=!automaticUpdates;settingsPersist(h);return 0;}
-  else if(id==S_RELEASES||id==S_REPO||id==S_LICENSE){ShellExecuteW(h,L"open",id==S_RELEASES?L"https://github.com/trisanghy/open-clipboard-pro/releases":id==S_REPO?L"https://github.com/trisanghy/open-clipboard-pro":L"https://github.com/trisanghy/open-clipboard-pro/blob/main/LICENSE",nullptr,nullptr,SW_SHOWNORMAL);return 0;}
-  else if(id>=2300&&id<2300+(int)(sizeof(ocpDiscoverApps)/sizeof(ocpDiscoverApps[0]))){wstring url=wstring(L"https://github.com/trisanghy/")+ocpDiscoverApps[id-2300].repo;ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
-  else return 0;settingsPersist(h);return 0;}
- case WM_CLOSE:DestroyWindow(h);return 0;
- case WM_DESTROY:if(settingsTips){DestroyWindow(settingsTips);settingsTips=nullptr;}settingsWindow=nullptr;settingsNotice.clear();return 0;
- }return DefWindowProcW(h,m,w,l);
+static HWND sb(HWND h, int id, const wstring& label, int x, int y, int w, int height = 34) {
+  HWND c = settingChild(h, L"BUTTON", label, BS_OWNERDRAW | WS_TABSTOP, id, x, y, w, height);
+  modernizeButton(c);
+  return c;
 }
-static void openSettings(){
- if(settingsWindow&&IsWindow(settingsWindow)){ShowWindow(settingsWindow,SW_SHOW);SetForegroundWindow(settingsWindow);return;}
- WNDCLASSW wc{};wc.lpfnWndProc=settingsProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"OCPSettings";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
- RECT r{},work{};GetWindowRect(window,&r);SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);int width=790,height=625;int x=max((int)work.left,min((int)work.right-width,(int)(r.left+r.right-width)/2)),y=max((int)work.top,min((int)work.bottom-height,(int)(r.top+r.bottom-height)/2));
- settingsPage=0;settingsWindow=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,tr(L"Settings"),WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,x,y,width,height,window,nullptr,wc.hInstance,nullptr);if(settingsWindow){applyWindowChrome(settingsWindow);ShowWindow(settingsWindow,SW_SHOW);SetForegroundWindow(settingsWindow);}
+static HWND sl(HWND h, const wstring& label, int x, int y, int w, int height = 26, bool head = false) {
+  HWND c = settingChild(h, L"STATIC", label, SS_LEFT, 0, x, y, w, height);
+  if (head) SendMessageW(c, WM_SETFONT, (WPARAM)settingsHead, TRUE);
+  return c;
 }
-static void footerMenu(){RECT r{};GetWindowRect(GetDlgItem(window,UI_MORE),&r);HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,UI_MENU,tr(L"Settings"));AppendMenuW(m,MF_STRING,UI_RENAME,local(L"Đổi tên gợi nhớ",L"Rename clipping"));AppendMenuW(m,MF_STRING,BULK_DELETE,local(L"Chọn nhiều mục để xóa…",L"Select multiple to delete…"));AppendMenuW(m,MF_STRING,CLEAR,local(L"Xóa lịch sử không ghim/yêu thích",L"Clear unpinned, non-favorite history"));AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING,QUIT,tr(L"Quit"));UINT n=TrackPopupMenu(m,TPM_RETURNCMD|TPM_BOTTOMALIGN|TPM_RIGHTALIGN,r.right,r.top,0,window,nullptr);DestroyMenu(m);if(n)SendMessageW(window,WM_COMMAND,n,0);}
-// Dedicated preview and notes list, sharing the same Windows palette rather than tray menus.
-static HWND nativePreview=nullptr,notesManager=nullptr;
+static const COLORREF accentOptions[] = {0, RGB(101, 153, 229), RGB(96, 180, 174), RGB(126, 185, 129), RGB(222, 163, 103), RGB(209, 135, 171), RGB(150, 155, 165)};
+static const wchar_t* accentLabels[] = {L"Theme", L"Blue", L"Teal", L"Green", L"Orange", L"Pink", L"Gray"};
+static const wchar_t* languages[] = {L"Tiếng Việt", L"English", L"简体中文", L"日本語", L"한국어", L"Русский", L"Español", L"Français"};
+static const wchar_t* cueLabel(int j) {
+  switch (j) {
+    case 0: return tr(L"Copy sound");
+    case 1: return tr(L"Paste shortcut sound");
+    case 2: return tr(L"Direct paste sound");
+    case 3: return local(L"Âm chọn tất cả (Ctrl+A)", L"Select all sound (Ctrl+A)");
+    default: return local(L"Âm cắt (Ctrl+X)", L"Cut sound (Ctrl+X)");
+  }
+}
+static bool* cueFlag(int j) { static bool* flags[] = {&soundCopy, &soundPaste, &soundDirect, &soundSelectAll, &soundCut}; return flags[j]; }
+static const wchar_t* soundNames[] = {L"Minimal", L"Mechanical", L"Digital", L"Water", L"Bell", L"Wood", L"Glass", L"Bubble", L"Retro 8-bit", L"Soft Piano", L"Marimba", L"Crystal", L"Space", L"Zen", L"Typewriter", L"Camera", L"Rubber Pop", L"Cyber", L"Soft Chime", L"Bamboo", L"Starship Console", L"Warp Jump", L"Hologram", L"Alien Signal", L"Neon Grid", L"Arcade Coin", L"Pixel Quest", L"Combo Bonus", L"Tiny Robot", L"Synth Bass", L"Mechanical Keyboard", L"Film Shutter", L"Clockwork", L"Magnetic Snap", L"Ceramic Tap", L"Paper Fold", L"Rain on Glass", L"Deep Ocean", L"Bamboo Forest", L"Firefly", L"Velvet Rhodes", L"Kalimba", L"Harp Glissando", L"Music Box", L"Temple Bowl", L"Steel Tongue Drum", L"Luxury Chime", L"Magic Spark", L"Cartoon Bounce", L"Jelly Pop"};
+static bool startAtLogin() {
+  HKEY k;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
+  bool ok = RegQueryValueExW(k, L"OpenClipboardPro", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+  RegCloseKey(k);
+  return ok;
+}
+static bool setLogin(bool enable) {
+  HKEY k;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+  LONG e;
+  if (enable) {
+    wchar_t exe[32768]{};
+    DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+    wstring value = L"\"" + wstring(exe, n) + L"\" --background";
+    e = n && n < 32768 ? RegSetValueExW(k, L"OpenClipboardPro", 0, REG_SZ, (BYTE*)value.c_str(), (DWORD)((value.size() + 1) * sizeof(wchar_t))) : ERROR_INVALID_DATA;
+  } else {
+    e = RegDeleteValueW(k, L"OpenClipboardPro");
+    if (e == ERROR_FILE_NOT_FOUND) e = ERROR_SUCCESS;
+  }
+  RegCloseKey(k);
+  return e == ERROR_SUCCESS;
+}
+static void settingTip(HWND c, const wchar_t* text) {
+  if (!settingsTips || !c) return;
+  TOOLINFOW ti{};
+  ti.cbSize = sizeof(ti);
+  ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+  ti.hwnd = GetParent(c);
+  ti.uId = (UINT_PTR)c;
+  ti.lpszText = (LPWSTR)text;
+  SendMessageW(settingsTips, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static bool isSettingsToggle(int id, bool& checkedOut) {
+  if (id == S_PLAIN) { checkedOut = plain; return true; }
+  if (id == S_CLICK) { checkedOut = singleClickPaste; return true; }
+  if (id == S_START) { checkedOut = startAtLogin(); return true; }
+  if (id == S_TOP) { checkedOut = keepOnTop; return true; }
+  if (id == S_TRAY) { checkedOut = showTrayIcon; return true; }
+  if (id == S_SOUND) { checkedOut = soundEnabled; return true; }
+  if (id >= S_CUE && id < S_CUE + 5) { checkedOut = *cueFlag(id - S_CUE); return true; }
+  if (id == S_SC_CTRL) { checkedOut = (draftSC.mods & MOD_CONTROL) != 0; return true; }
+  if (id == S_SC_ALT) { checkedOut = (draftSC.mods & MOD_ALT) != 0; return true; }
+  if (id == S_SC_SHIFT) { checkedOut = (draftSC.mods & MOD_SHIFT) != 0; return true; }
+  if (id == S_SC_WIN) { checkedOut = (draftSC.mods & MOD_WIN) != 0; return true; }
+  if (id == S_SC_ENABLE) { checkedOut = draftSC.enabled; return true; }
+  if (id == S_PRIV_PAUSE) { checkedOut = paused; return true; }
+  if (id == S_AUTO_UPDATE) { checkedOut = automaticUpdates; return true; }
+  return false;
+}
+
+static bool isSettingsDropdown(int id) {
+  return id == S_LANG || id == S_LIMIT || id == S_SOUND_THEME || id == S_SC_ACTION || id == S_SC_KEY;
+}
+
+// Draw macOS OCPThemeGrid miniature window preview card
+static void drawThemeModeCard(HDC dc, RECT rect, int modeIdx, bool active, bool hover) {
+  bool light = (modeIdx == 0);
+  bool amoled = (modeIdx == 2);
+  bool sys = (modeIdx == 3);
+  solid(dc, rect, baseColor());
+  RECT outer = rect;
+  InflateRect(&outer, -1, -1);
+  if (active) alphaRect(dc, outer, accent(), 48, 12);
+  else alphaRect(dc, outer, inkColor(), hover ? 24 : 13, 12);
+
+  // Miniature window mockup inside the top portion of the card
+  RECT mini{outer.left + 8, outer.top + 8, outer.right - 8, outer.bottom - 28};
+  COLORREF mOuter = (light || sys) ? RGB(0xF0, 0xF0, 0xF2) : amoled ? RGB(0x00, 0x00, 0x00) : RGB(0x19, 0x1A, 0x1D);
+  COLORREF mSide  = light ? RGB(0xE0, 0xE1, 0xE5) : amoled ? RGB(0x10, 0x10, 0x10) : RGB(0x29, 0x2A, 0x2E);
+  COLORREF mBody  = light ? RGB(0xFF, 0xFF, 0xFF) : amoled ? RGB(0x08, 0x08, 0x08) : RGB(0x22, 0x23, 0x27);
+  COLORREF mInk   = light ? RGB(0xBF, 0xC0, 0xC4) : RGB(0x62, 0x63, 0x69);
+  alphaRect(dc, mini, mOuter, 255, 8);
+  // 3 traffic-light dots
+  alphaCircle(dc, mini.left + 9, mini.top + 7, 2, RGB(0xD4, 0x7C, 0x7E), 255);
+  alphaCircle(dc, mini.left + 16, mini.top + 7, 2, RGB(0xD9, 0xB6, 0x6F), 255);
+  alphaCircle(dc, mini.left + 23, mini.top + 7, 2, RGB(0x83, 0xAE, 0x86), 255);
+  // Mini sidebar
+  RECT side{mini.left + 5, mini.top + 14, mini.left + 32, mini.bottom - 5};
+  alphaRect(dc, side, mSide, 255, 4);
+  alphaRect(dc, {side.left + 4, side.top + 5, side.right - 4, side.top + 12}, accent(), 205, 3);
+  for (int i = 0; i < 3; i++) {
+    alphaRect(dc, {side.left + 4, side.top + 17 + i * 7, side.left + 18, side.top + 20 + i * 7}, mInk, 190, 2);
+  }
+  // Mini content area
+  RECT body{side.right + 4, mini.top + 14, mini.right - 5, mini.bottom - 5};
+  alphaRect(dc, body, mBody, 255, 4);
+  alphaRect(dc, {body.left + 6, body.top + 6, min(body.right - 6, body.left + 38), body.top + 10}, mInk, 255, 2);
+  alphaRect(dc, {body.left + 6, body.top + 15, body.right - 6, body.top + 29}, accent(), 52, 4);
+  alphaRect(dc, {body.left + 12, body.top + 20, min(body.right - 12, body.left + 46), body.top + 24}, accent(), 255, 2);
+  alphaRect(dc, {body.left + 6, body.top + 34, min(body.right - 6, body.left + 36), body.top + 44}, accent(), 255, 4);
+
+  // Bottom label + green active checkmark
+  const wchar_t* name = (modeIdx == 0) ? local(L"Sáng", L"Light") : (modeIdx == 1) ? local(L"Tối", L"Dark") : (modeIdx == 3) ? local(L"Hệ thống", L"System") : L"AMOLED";
+  RECT labRect{outer.left + 6, outer.bottom - 24, outer.right - (active ? 22 : 6), outer.bottom - 4};
+  textAt(dc, labRect, name, smallFont, active ? accent() : inkColor(), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  if (active) {
+    alphaCircle(dc, outer.right - 14, outer.bottom - 14, 6, RGB(72, 196, 114), 255);
+    glyph(dc, outer.right - 14, outer.bottom - 14, 28, RGB(255, 255, 255), false, 0.42f);
+  }
+}
+
+static void buildSettings(HWND h) {
+  // Suppress all painting during child rebuild so switching pages/toggles has ZERO flicker!
+  SendMessageW(h, WM_SETREDRAW, FALSE, 0);
+  if (settingsTips) { DestroyWindow(settingsTips); settingsTips = nullptr; }
+  for (HWND c = GetWindow(h, GW_CHILD); c;) {
+    HWND next = GetWindow(c, GW_HWNDNEXT);
+    DestroyWindow(c);
+    c = next;
+  }
+  RECT r{};
+  GetClientRect(h, &r);
+  int width = r.right, height = r.bottom, x = 224, w = max(360, width - x - 20);
+  settingsTips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                 CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, h, nullptr, GetModuleHandleW(nullptr), nullptr);
+  for (int i = 0; i < 8; i++) sb(h, S_NAV + i, settingsTitle(i), 12, 69 + i * 44, 192, 39);
+  sb(h, S_DONE, tr(L"Done"), width - 104, 13, 86, 33);
+  sl(h, settingsTitle(settingsPage), x, 70, w, 30, true);
+  auto label = [&](const wstring& s, int y, int ht = 24) { sl(h, s, x + 4, y, w - 8, ht); };
+  auto row = [&](int id, const wstring& s, int y) { sb(h, id, s, x, y, w, 34); };
+  auto pair = [&](int id1, const wstring& a, int id2, const wstring& b, int y) { sb(h, id1, a, x, y, w / 2 - 4); sb(h, id2, b, x + w / 2 + 4, y, w / 2 - 4); };
+  auto adjust = [&](int minus, int plus, const wstring& s, int y) { sl(h, s, x + 4, y + 4, w - 114); sb(h, minus, L"−", x + w - 98, y, 44, 30); sb(h, plus, L"+", x + w - 48, y, 44, 30); };
+
+  if (settingsPage == 0) {
+    label(tr(L"Language"), 108);
+    row(S_LANG, languages[uiLanguage], 133);
+    label(local(L"Giới hạn lịch sử (không tính ghim/yêu thích)", L"History limit (excluding pinned/favorites)"), 176);
+    row(S_LIMIT, historyLimit ? to_wstring(historyLimit) : local(L"Không giới hạn cấu hình · giới hạn kỹ thuật 10.000", L"Unlimited · technical cap 10,000"), 201);
+    row(S_PLAIN, local(L"Dán văn bản không định dạng", L"Paste text without formatting"), 246);
+    row(S_CLICK, local(L"Bấm một lần để dán trực tiếp", L"Single click to paste directly"), 286);
+    label(local(L"Bấm một lần để sao chép, bấm đúp để dán khi tùy chọn tắt.", L"Click once to copy, double-click to paste when disabled."), 325, 36);
+    row(S_START, local(L"Khởi chạy cùng Windows", L"Launch at login"), 366);
+    row(S_TOP, local(L"Luôn nằm trên các cửa sổ", L"Keep window on top"), 406);
+    row(S_TRAY, local(L"Hiện icon khay hệ thống", L"Show tray icon"), 446);
+    label(local(L"Ứng dụng vẫn chạy nền khi ẩn cửa sổ.", L"The app stays running when its window is hidden."), 486, 30);
+  } else if (settingsPage == 1) {
+    label(local(L"Chế độ hiển thị", L"Display mode"), 104);
+    int modes[] = {0, 1, 3, 2};
+    for (int j = 0; j < 4; j++) {
+      int k = modes[j];
+      sb(h, S_MODE + k, k == 0 ? local(L"Sáng", L"Light") : k == 1 ? local(L"Tối", L"Dark") : k == 3 ? local(L"Hệ thống", L"System") : L"AMOLED",
+         x + j * w / 4, 128, w / 4 - 6, 98);
+    }
+    label(local(L"Màu nhấn", L"Accent color"), 234);
+    for (int j = 0; j < 7; j++) { auto sw = sb(h, S_ACCENT + j, accentLabels[j], x + j * 36, 258, 32, 30); settingTip(sw, accentLabels[j]); }
+    sb(h, S_ACCENT_CUSTOM, L"+", x + 7 * 36, 258, 32, 30);
+    label(local(L"Màu ứng dụng", L"Application color"), 294);
+    for (int j = 0; j < 16; j++) { int cell = w / 16; auto sw = sb(h, S_PALETTE + j + 4, paletteNames[j + 4], x + j * cell, 318, cell - 4, 30); settingTip(sw, paletteNames[j + 4]); }
+    sb(h, S_APP_CUSTOM, local(L"Màu tùy chọn…", L"Custom color…"), x, 355, w / 2 - 5, 32);
+    sb(h, S_RESET, local(L"Đặt lại", L"Reset"), x + w / 2 + 4, 355, w / 2 - 4, 32);
+    pair(S_WALL, local(L"Chọn hình nền…", L"Choose wallpaper…"), S_WALL_REMOVE, local(L"Xóa hình nền", L"Remove wallpaper"), 394);
+    adjust(S_WALL_MINUS, S_WALL_PLUS, local(L"Độ hiện hình nền: ", L"Wallpaper visibility: ") + to_wstring(wallpaperOpacity) + L"%", 436);
+    adjust(S_FONT_MINUS, S_FONT_PLUS, local(L"Cỡ chữ: ", L"Text size: ") + to_wstring(textSize), 472);
+    adjust(S_ROW_MINUS, S_ROW_PLUS, local(L"Chiều cao mục: ", L"Row height: ") + to_wstring(rowHeight), 508);
+    adjust(S_OP_MINUS, S_OP_PLUS, local(L"Độ trong suốt: ", L"Window opacity: ") + to_wstring(windowOpacity) + L"%", 544);
+  } else if (settingsPage == 2) {
+    row(S_SOUND, tr(L"Enable sounds"), 108);
+    label(tr(L"Sound theme"), 148);
+    row(S_SOUND_THEME, soundNames[soundTheme], 172);
+    adjust(S_VOL_MINUS, S_VOL_PLUS, wstring(tr(L"Sound volume")) + L": " + to_wstring(soundVolume) + L"%", 214);
+    for (int j = 0; j < 5; j++) {
+      sb(h, S_CUE + j, cueLabel(j), x, 254 + j * 40, w - 108);
+      sb(h, S_SAMPLE + j, tr(L"Listen"), x + w - 100, 254 + j * 40, 100);
+    }
+    label(local(L"Âm tự tổng hợp ngoại tuyến; nhận biết phím tắt không xác nhận dán thành công.", L"Offline synthesized sounds; shortcut cues do not confirm paste completion."), 458, 38);
+    row(S_SYSTEM_SOUND, local(L"Mở cài đặt âm thanh Windows", L"Open Windows sound settings"), 504);
+  } else if (settingsPage == 3) {
+    label(local(L"23 phím tắt toàn cục có thể tùy chỉnh", L"23 configurable global shortcuts"), 108);
+    if (!shortcuts.empty()) {
+      settingsSC = max(0, min((int)shortcuts.size() - 1, settingsSC));
+      row(S_SC_ACTION, scAction(shortcuts[settingsSC]), 136);
+      row(S_SC_KEY, keyName(draftSC.key), 178);
+      int ids[] = {S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN};
+      const wchar_t* lab[] = {L"Ctrl", L"Alt", L"Shift", L"Win"};
+      for (int j = 0; j < 4; j++) sb(h, ids[j], lab[j], x + j * w / 4, 220, w / 4 - 5);
+      row(S_SC_ENABLE, local(L"Bật phím tắt", L"Enabled"), 264);
+      pair(S_SC_SAVE, tr(L"Save"), S_SC_RECORD, local(L"Ghi phím từ bàn phím…", L"Record from keyboard…"), 308);
+      row(S_SC_RESET, local(L"Khôi phục mặc định tất cả", L"Restore all defaults"), 352);
+      label(local(L"Phím tắt trùng hoặc không được Windows cấp sẽ giữ nguyên cấu hình cũ.", L"Conflicting or unavailable shortcuts keep the previous binding."), 398, 56);
+    }
+  } else if (settingsPage == 4) {
+    row(S_PRIV_PAUSE, local(L"Tạm dừng ghi nhận & LAN", L"Pause capture & LAN"), 108);
+    label(local(L"Loại trừ ứng dụng", L"Excluded applications"), 154);
+    label(local(L"Nhập tên file EXE, ngăn cách bằng dấu chấm phẩy. Ví dụ: app.exe; other.exe", L"Enter executable names separated by semicolons, e.g. app.exe; other.exe"), 182, 42);
+    HWND e = settingChild(h, L"EDIT", excludedApps, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 232, w, 30);
+    SendMessageW(e, EM_SETLIMITTEXT, 2000, 0);
+    row(S_EXCLUDED_SAVE, tr(L"Save"), 272);
+    label(local(L"Nội dung được Windows đánh dấu riêng tư và trình quản lý mật khẩu luôn bị loại trừ. Lịch sử và ghi chú mã hóa DPAPI.", L"Windows privacy markers and password managers are always excluded. History and notes use DPAPI encryption."), 318, 66);
+    row(S_BULK, local(L"Chọn nhiều mục để xóa…", L"Select multiple to delete…"), 396);
+    row(S_CLEAR, local(L"Xóa lịch sử không ghim/yêu thích", L"Clear unpinned, non-favorite history"), 438);
+  } else if (settingsPage == 5) {
+    label(local(L"Đồng bộ thiết bị", L"Device sync"), 108);
+    row(S_LAN, livePaired ? local(L"Đã ghép đôi · Quản lý Wi-Fi / LAN", L"Paired · Manage Wi-Fi / LAN") : local(L"Ghép đôi Wi-Fi / LAN", L"Pair Wi-Fi / LAN"), 134);
+    label(local(L"Mã hóa LAN v3 · Ghép đôi và giới hạn tệp trong cửa sổ LAN.", L"LAN v3 encryption · Pairing and file limits in LAN settings."), 176, 44);
+    label(local(L"Sao lưu cục bộ", L"Local backup"), 234, 24);
+    pair(S_BACKUP_EXPORT, tr(L"Export backup"), S_BACKUP_IMPORT, tr(L"Import backup"), 262);
+    label(local(L"Bản sao lưu DPAPI chỉ khôi phục bằng cùng tài khoản Windows.", L"DPAPI backup restores on the same Windows account."), 304, 46);
+    row(S_DATA_DIR, local(L"Mở thư mục dữ liệu", L"Open data folder"), 364);
+    label(local(L"Quản lý trên điện thoại qua QR", L"Phone clipboard manager via QR"), 414, 24);
+    row(S_PHONE_INFO, local(L"Mở quản lý qua QR · Nội bộ & Internet", L"Open QR manager · Local & Internet"), 442);
+    label(local(L"Chia sẻ văn bản, ảnh, tệp và thư mục qua mạng nội bộ hoặc Cloudflare HTTPS.", L"Share text, images, files and folders over local LAN or Cloudflare HTTPS."), 484, 44);
+  } else if (settingsPage == 6) {
+    label(L"Open Clipboard Pro v" OCP_VERSION, 108);
+    label(L"Build " OCP_BUILD, 138);
+    row(S_RELEASES, local(L"Mở trang Stable đã xác minh", L"Open verified Stable releases"), 182);
+    row(S_UPDATE_CHECK, local(L"Kiểm tra bản mới ngay", L"Check for updates now"), 224);
+    row(S_AUTO_UPDATE, local(L"Tự động kiểm tra khi ứng dụng đang chạy nền", L"Automatically check while in the background"), 266);
+    label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum SHA-256 trước khi thay thế.", L"Install only after confirmation. Downloads use install/windows.ps1 and verify SHA-256 checksum."), 312, 74);
+  } else {
+    label(L"Open Clipboard Pro", 108, 26);
+    label(L"Trisanghy · MIT · Native Win32 / C++", 138);
+    label(L"v" OCP_VERSION L" · build " OCP_BUILD, 168);
+    pair(S_REPO, L"GitHub", S_LICENSE, local(L"Giấy phép", L"License"), 208);
+    label(local(L"Ứng dụng trong hệ sinh thái", L"Ecosystem apps"), 262, 24);
+    for (size_t j = 0; j < sizeof(ocpDiscoverApps) / sizeof(ocpDiscoverApps[0]); j++)
+      row(2300 + (int)j, ocpDiscoverApps[j].name, 294 + (int)j * 40);
+  }
+  if (!settingsNotice.empty()) sl(h, settingsNotice, x + 4, height - 38, w - 8, 24);
+  SendMessageW(h, WM_SETREDRAW, TRUE, 0);
+  RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+static bool modifyColor(HWND h, bool app) {
+  static COLORREF custom[16]{};
+  CHOOSECOLORW c{};
+  c.lStructSize = sizeof(c);
+  c.hwndOwner = h;
+  c.rgbResult = app ? appCustom : accent();
+  c.lpCustColors = custom;
+  c.Flags = CC_RGBINIT | CC_FULLOPEN;
+  if (!ChooseColorW(&c)) return false;
+  if (app) { appCustom = c.rgbResult; theme = 20; }
+  else customAccent = c.rgbResult;
+  return true;
+}
+static void settingsPersist(HWND h, bool rebuild = true) {
+  writePrefs();
+  writeVisualPrefs();
+  applyPrefs();
+  if (rebuild) buildSettings(h);
+  else RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_CREATE:
+      settingsWindow = h;
+      applyBorderless(h);
+      if (!settingsHead)
+        settingsHead = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+      if (!shortcuts.empty()) draftSC = shortcuts[0];
+      buildSettings(h);
+      return 0;
+    case WM_NCCALCSIZE:
+    case WM_NCPAINT: return 0;
+    case WM_NCACTIVATE: return TRUE;
+    case WM_NCHITTEST: {
+      POINT p{(short)LOWORD(l), (short)HIWORD(l)};
+      ScreenToClient(h, &p);
+      if (p.y < 58 && p.x < 660) return HTCAPTION;
+      return HTCLIENT;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC screenDC = BeginPaint(h, &ps);
+      RECT r{};
+      GetClientRect(h, &r);
+      DoubleBuf db(screenDC, r);
+      HDC dc = db.dc();
+      solid(dc, r, baseColor());
+      solid(dc, {0, 59, 212, r.bottom - 42}, blendColor(baseColor(), panelColor(), 0.35));
+      solid(dc, {212, 59, 213, r.bottom - 42}, blendColor(baseColor(), inkColor(), 0.10));
+      glyph(dc, 28, 30, 9, accent());
+      textAt(dc, {49, 10, r.right - 130, 49}, tr(L"Settings"), settingsHead, inkColor());
+      solid(dc, {0, 58, r.right, 59}, blendColor(baseColor(), inkColor(), 0.10));
+      solid(dc, {0, r.bottom - 42, r.right, r.bottom - 41}, blendColor(baseColor(), inkColor(), 0.10));
+      textAt(dc, {16, r.bottom - 38, r.right - 16, r.bottom - 8},
+             L"Open Clipboard Pro v" OCP_VERSION L" · build " OCP_BUILD L" • Native Windows", smallFont, muted());
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+      SetTextColor((HDC)w, inkColor());
+      SetBkColor((HDC)w, baseColor());
+      return (LRESULT)baseBrush;
+    }
+    case WM_CTLCOLOREDIT: {
+      SetTextColor((HDC)w, inkColor());
+      SetBkColor((HDC)w, panelColor());
+      return (LRESULT)panelBrush;
+    }
+    case WM_DRAWITEM: {
+      auto* d = (DRAWITEMSTRUCT*)l;
+      int id = d->CtlID;
+      RECT r = d->rcItem;
+      DoubleBuf db(d->hDC, r);
+      HDC dc = db.dc();
+      RECT rect{0, 0, r.right - r.left, r.bottom - r.top};
+      bool nav = (id >= S_NAV && id < S_NAV + 8);
+      bool active = nav && (id == S_NAV + settingsPage);
+      bool hover = (hoveredButton == d->hwndItem);
+      bool down = (d->itemState & ODS_SELECTED) != 0;
+      COLORREF bg = nav ? blendColor(baseColor(), panelColor(), 0.35) : baseColor();
+
+      if (id >= S_MODE && id < S_MODE + 4) {
+        int n = id - S_MODE;
+        drawThemeModeCard(dc, rect, n, theme == n, hover);
+        return TRUE;
+      }
+      if (id >= S_PALETTE + 4 && id < S_PALETTE + 20) {
+        int n = id - S_PALETTE;
+        solid(dc, rect, bg);
+        int cx = rect.right / 2, cy = rect.bottom / 2;
+        if (theme == n) alphaCircle(dc, cx, cy, 12, rgbhex(palettes[n].accent), 56);
+        alphaCircle(dc, cx, cy, 9, rgbhex(palettes[n].accent), 255);
+        if (theme == n) glyph(dc, cx, cy, 28, RGB(20, 22, 28), false, 0.48f);
+        return TRUE;
+      }
+      if (id >= S_ACCENT && id < S_ACCENT + 7) {
+        int i = id - S_ACCENT;
+        COLORREF col = i ? accentOptions[i] : rgbhex(palettes[paletteIndex()].accent);
+        bool isAct = (i && customAccent == col) || (!i && customAccent == 0xFFFFFFFF);
+        solid(dc, rect, bg);
+        int cx = rect.right / 2, cy = rect.bottom / 2;
+        if (isAct) alphaCircle(dc, cx, cy, 13, col, 56);
+        alphaCircle(dc, cx, cy, 9, col, 255);
+        if (isAct) glyph(dc, cx, cy, 28, RGB(20, 22, 28), false, 0.48f);
+        return TRUE;
+      }
+
+      solid(dc, rect, bg);
+      RECT q = rect;
+      InflateRect(&q, -1, -1);
+
+      // macOS OCPFlatToggle rounded checkbox row
+      bool checked = false;
+      if (isSettingsToggle(id, checked)) {
+        alphaRect(dc, q, panelColor(), (hover || down) ? 255 : 220, 9);
+        if (hover || down) alphaRect(dc, q, accent(), down ? 32 : 16, 9);
+        RECT box{q.left + 10, (q.top + q.bottom) / 2 - 9, q.left + 28, (q.top + q.bottom) / 2 + 9};
+        if (checked) {
+          alphaRect(dc, box, accent(), 64, 5);
+          glyph(dc, box.left + 9, box.top + 9, 28, accent(), false, 0.56f);
+        } else {
+          alphaRect(dc, box, inkColor(), 24, 5);
+        }
+        RECT trRect{q.left + 36, q.top, q.right - 10, q.bottom};
+        textAt(dc, trRect, input(d->hwndItem), uiFont, inkColor(), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return TRUE;
+      }
+
+      bool primary = (id == S_DONE || id == S_SC_SAVE);
+      bool centerText = (id == S_DONE || id == S_ACCENT_CUSTOM || id == S_WALL_MINUS || id == S_WALL_PLUS ||
+                         id == S_FONT_MINUS || id == S_FONT_PLUS || id == S_ROW_MINUS || id == S_ROW_PLUS ||
+                         id == S_OP_MINUS || id == S_OP_PLUS || id == S_VOL_MINUS || id == S_VOL_PLUS ||
+                         (id >= S_SAMPLE && id < S_SAMPLE + 5));
+      if (nav) {
+        if (active) alphaRect(dc, q, accent(), 48, 8);
+        else if (hover || down) alphaRect(dc, q, inkColor(), down ? 26 : 14, 8);
+        static const int navGlyphs[] = {37, 14, 38, 39, 40, 30, 42, 41};
+        COLORREF fg = active ? accent() : inkColor();
+        glyph(dc, 22, (rect.top + rect.bottom) / 2, navGlyphs[id - S_NAV], fg, false, 0.78f);
+        textAt(dc, {42, 0, rect.right - 8, rect.bottom}, input(d->hwndItem), uiFont, fg, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return TRUE;
+      }
+
+      if (primary) {
+        alphaRect(dc, q, accent(), down ? 72 : hover ? 60 : 48, 8);
+      } else {
+        alphaRect(dc, q, panelColor(), 255, 8);
+        if (hover || down) alphaRect(dc, q, accent(), down ? 34 : 18, 8);
+      }
+      COLORREF fg = primary ? accent() : inkColor();
+      wstring t = input(d->hwndItem);
+      if (centerText) {
+        textAt(dc, q, t, uiFont, fg, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+      } else {
+        RECT trRect{q.left + 12, q.top, q.right - (isSettingsDropdown(id) ? 26 : 10), q.bottom};
+        textAt(dc, trRect, t, uiFont, fg, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (isSettingsDropdown(id)) glyph(dc, q.right - 14, (q.top + q.bottom) / 2, 43, accent(), false, 0.60f);
+      }
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      int id = LOWORD(w);
+      if (id == S_DONE) { DestroyWindow(h); return 0; }
+      if (id >= S_NAV && id < S_NAV + 8) {
+        settingsPage = id - S_NAV;
+        settingsNotice.clear();
+        if (settingsPage == 3 && !shortcuts.empty()) { settingsSC = 0; draftSC = shortcuts[0]; }
+        buildSettings(h);
+        return 0;
+      }
+      if (id == S_LANG) {
+        vector<wstring> a(begin(languages), end(languages));
+        int n = choice(h, GetDlgItem(h, id), a, uiLanguage);
+        if (n >= 0) { uiLanguage = n; vietnamese = (n == 0); settingsPersist(h, true); }
+        return 0;
+      }
+      if (id == S_LIMIT) {
+        vector<wstring> a = {L"100", L"1,000", L"5,000", L"10,000", local(L"Không giới hạn", L"Unlimited"), local(L"Tùy chỉnh…", L"Custom…")};
+        int n = choice(h, GetDlgItem(h, id), a);
+        int values[] = {100, 1000, 5000, 10000, 0};
+        if (n >= 0 && n < 5) { historyLimit = values[n]; settingsPersist(h, true); }
+        else if (n == 5 && promptCustomHistoryLimit(h)) { historyLimit = customLimitValue; settingsPersist(h, true); }
+        return 0;
+      }
+      if (id == S_PLAIN) { plain = !plain; settingsPersist(h, false); return 0; }
+      if (id == S_CLICK) { singleClickPaste = !singleClickPaste; settingsPersist(h, false); return 0; }
+      if (id == S_START) { settingsNotice = setLogin(!startAtLogin()) ? local(L"Đã lưu", L"Saved") : local(L"Không cập nhật được khởi động", L"Could not update startup"); settingsPersist(h, true); return 0; }
+      if (id == S_TOP) { keepOnTop = !keepOnTop; settingsPersist(h, false); return 0; }
+      if (id == S_TRAY) { setTrayVisibility(!showTrayIcon); settingsPersist(h, false); return 0; }
+      if (id >= S_MODE && id < S_MODE + 4) { theme = id - S_MODE; settingsPersist(h, false); return 0; }
+      if (id >= S_PALETTE + 4 && id < S_PALETTE + 20) { theme = id - S_PALETTE; settingsPersist(h, false); return 0; }
+      if (id >= S_ACCENT && id < S_ACCENT + 7) { customAccent = (id == S_ACCENT) ? 0xFFFFFFFF : accentOptions[id - S_ACCENT]; settingsPersist(h, false); return 0; }
+      if (id == S_ACCENT_CUSTOM || id == S_APP_CUSTOM) { if (modifyColor(h, id == S_APP_CUSTOM)) settingsPersist(h, false); return 0; }
+      if (id == S_RESET) { theme = 3; customAccent = 0xFFFFFFFF; settingsPersist(h, false); return 0; }
+      if (id == S_WALL) { chooseWallpaper(); SetForegroundWindow(h); settingsPersist(h, false); return 0; }
+      if (id == S_WALL_REMOVE) { removeWallpaper(); settingsPersist(h, false); return 0; }
+      if (id == S_WALL_MINUS || id == S_WALL_PLUS) { wallpaperOpacity = max(0, min(65, wallpaperOpacity + (id == S_WALL_PLUS ? 5 : -5))); settingsPersist(h, true); return 0; }
+      if (id == S_FONT_MINUS || id == S_FONT_PLUS) { textSize = max(11, min(20, textSize + (id == S_FONT_PLUS ? 1 : -1))); settingsPersist(h, true); return 0; }
+      if (id == S_ROW_MINUS || id == S_ROW_PLUS) { rowHeight = max(52, min(110, rowHeight + (id == S_ROW_PLUS ? 2 : -2))); settingsPersist(h, true); return 0; }
+      if (id == S_OP_MINUS || id == S_OP_PLUS) { windowOpacity = max(60, min(100, windowOpacity + (id == S_OP_PLUS ? 5 : -5))); settingsPersist(h, true); return 0; }
+      if (id == S_SOUND) { soundEnabled = !soundEnabled; if (!soundEnabled) PlaySoundW(nullptr, nullptr, 0); configurePasteHook(); settingsPersist(h, false); return 0; }
+      if (id == S_SOUND_THEME) {
+        vector<wstring> a(begin(soundNames), end(soundNames));
+        int n = choice(h, GetDlgItem(h, id), a, soundTheme);
+        if (n >= 0) { soundTheme = n; settingsPersist(h, true); }
+        return 0;
+      }
+      if (id == S_VOL_PLUS || id == S_VOL_MINUS) { soundVolume = max(0, min(100, soundVolume + (id == S_VOL_PLUS ? 5 : -5))); settingsPersist(h, true); return 0; }
+      if (id >= S_CUE && id < S_CUE + 5) { *cueFlag(id - S_CUE) = !*cueFlag(id - S_CUE); configurePasteHook(); settingsPersist(h, false); return 0; }
+      if (id >= S_SAMPLE && id < S_SAMPLE + 5) { playCue(id - S_SAMPLE, true); return 0; }
+      if (id == S_SYSTEM_SOUND) { ShellExecuteW(h, L"open", L"control.exe", L"mmsys.cpl,,2", nullptr, SW_SHOWNORMAL); return 0; }
+      if (id == S_SC_ACTION) {
+        vector<wstring> a;
+        for (auto& sc : shortcuts) a.push_back(scAction(sc));
+        int n = choice(h, GetDlgItem(h, id), a, settingsSC);
+        if (n >= 0) { settingsSC = n; draftSC = shortcuts[n]; buildSettings(h); }
+        return 0;
+      }
+      if (id == S_SC_KEY) {
+        auto keys = shortcutKeys();
+        vector<wstring> a;
+        for (auto k : keys) a.push_back(keyName(k));
+        int n = choice(h, GetDlgItem(h, id), a);
+        if (n >= 0) { draftSC.key = keys[n]; buildSettings(h); }
+        return 0;
+      }
+      if (id >= S_SC_CTRL && id <= S_SC_WIN) {
+        UINT mods[] = {MOD_CONTROL, MOD_ALT, MOD_SHIFT, MOD_WIN};
+        draftSC.mods ^= mods[id - S_SC_CTRL];
+        InvalidateRect(GetDlgItem(h, id), nullptr, FALSE);
+        return 0;
+      }
+      if (id == S_SC_ENABLE) { draftSC.enabled = !draftSC.enabled; InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
+      if (id == S_SC_SAVE) {
+        bool ok = applyShortcut(settingsSC, draftSC);
+        settingsNotice = ok ? local(L"Đã lưu", L"Saved") : local(L"Trùng hoặc không khả dụng; giữ phím cũ", L"Conflict or unavailable; old shortcut kept");
+        draftSC = shortcuts[settingsSC];
+        settingsPersist(h, true);
+        return 0;
+      }
+      if (id == S_SC_RECORD) { openShortcuts(); return 0; }
+      if (id == S_SC_RESET) {
+        if (MessageBoxW(h, local(L"Khôi phục toàn bộ phím tắt?", L"Reset all shortcuts?"), L"Open Clipboard Pro", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+        auto old = shortcuts;
+        shortcuts = defaultShortcuts();
+        if (!registerShortcuts()) { shortcuts = old; registerShortcuts(); settingsNotice = local(L"Không thể cấp phím tắt", L"Shortcut unavailable"); }
+        else saveShortcuts();
+        draftSC = shortcuts[settingsSC];
+        settingsPersist(h, true);
+        return 0;
+      }
+      if (id == S_PRIV_PAUSE) { SendMessageW(window, WM_COMMAND, PAUSE, 0); InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
+      if (id == S_EXCLUDED_SAVE) { excludedApps = input(GetDlgItem(h, S_EXCLUDED)); settingsNotice = local(L"Đã lưu", L"Saved"); settingsPersist(h, true); return 0; }
+      if (id == S_CLEAR || id == S_BULK) { SendMessageW(window, WM_COMMAND, id == S_CLEAR ? CLEAR : BULK_DELETE, 0); return 0; }
+      if (id == S_LAN) { openLAN(); return 0; }
+      if (id == S_PHONE_INFO) { openPhoneManager(); return 0; }
+      if (id == S_BACKUP_EXPORT || id == S_BACKUP_IMPORT) { backupDialog(id == S_BACKUP_EXPORT); return 0; }
+      if (id == S_DATA_DIR) { auto dir = path.substr(0, path.find_last_of(L"\\")); ShellExecuteW(h, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
+      if (id == S_UPDATE_CHECK) { settingsNotice = local(L"Đang kiểm tra bản Stable…", L"Checking for Stable updates…"); requestUpdateCheck(false); buildSettings(h); return 0; }
+      if (id == S_AUTO_UPDATE) { automaticUpdates = !automaticUpdates; settingsPersist(h, false); return 0; }
+      if (id == S_RELEASES || id == S_REPO || id == S_LICENSE) {
+        ShellExecuteW(h, L"open",
+                      id == S_RELEASES ? L"https://github.com/trisanghy/open-clipboard-pro/releases"
+                                       : id == S_REPO ? L"https://github.com/trisanghy/open-clipboard-pro"
+                                                      : L"https://github.com/trisanghy/open-clipboard-pro/blob/main/LICENSE",
+                      nullptr, nullptr, SW_SHOWNORMAL);
+        return 0;
+      }
+      if (id >= 2300 && id < 2300 + (int)(sizeof(ocpDiscoverApps) / sizeof(ocpDiscoverApps[0]))) {
+        wstring url = wstring(L"https://github.com/trisanghy/") + ocpDiscoverApps[id - 2300].repo;
+        ShellExecuteW(h, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return 0;
+      }
+      return 0;
+    }
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY:
+      if (settingsTips) { DestroyWindow(settingsTips); settingsTips = nullptr; }
+      settingsWindow = nullptr;
+      settingsNotice.clear();
+      return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
+
+static void openSettings() {
+  if (settingsWindow && IsWindow(settingsWindow)) { ShowWindow(settingsWindow, SW_SHOW); SetForegroundWindow(settingsWindow); return; }
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = settingsProc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = L"OCPSettings";
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  RegisterClassW(&wc);
+  RECT r{}, work{};
+  GetWindowRect(window, &r);
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  int width = 790, height = 640;
+  int x = max((int)work.left, min((int)work.right - width, (int)(r.left + r.right - width) / 2));
+  int y = max((int)work.top, min((int)work.bottom - height, (int)(r.top + r.bottom - height) / 2));
+  settingsPage = 0;
+  settingsWindow = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, tr(L"Settings"),
+                                   WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN, x, y, width, height, window, nullptr, wc.hInstance, nullptr);
+  if (settingsWindow) { applyWindowChrome(settingsWindow); ShowWindow(settingsWindow, SW_SHOW); SetForegroundWindow(settingsWindow); }
+}
+
+static void footerMenu() {
+  RECT r{};
+  GetWindowRect(GetDlgItem(window, UI_MORE), &r);
+  HMENU m = CreatePopupMenu();
+  AppendMenuW(m, MF_STRING, TRAY_TOGGLE, showTrayIcon ? local(L"Ẩn icon khay hệ thống", L"Hide tray icon") : local(L"Hiện icon khay hệ thống", L"Show tray icon"));
+  AppendMenuW(m, MF_STRING, UI_MENU, tr(L"Settings"));
+  AppendMenuW(m, MF_STRING, UI_RENAME, local(L"Đổi tên gợi nhớ", L"Rename clipping"));
+  AppendMenuW(m, MF_STRING, BULK_DELETE, local(L"Chọn nhiều mục để xóa…", L"Select multiple to delete…"));
+  AppendMenuW(m, MF_STRING, CLEAR, local(L"Xóa lịch sử không ghim/yêu thích", L"Clear unpinned, non-favorite history"));
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, QUIT, tr(L"Quit"));
+  UINT n = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, r.right, r.top, 0, window, nullptr);
+  DestroyMenu(m);
+  if (n) SendMessageW(window, WM_COMMAND, n, 0);
+}
+
+// Dedicated Preview and Notes Manager windows, double-buffered and matching macOS.
+static HWND nativePreview = nullptr, notesManager = nullptr;
 static Clip previewSnapshot;
-static HWND themedChild(HWND h,const wchar_t* cls,const wstring& t,DWORD style,int id,int x,int y,int w,int ht){return settingChild(h,cls,t,style,id,x,y,w,ht);}
-static LRESULT themedWindowColors(HWND h,UINT m,WPARAM w,LPARAM l){
- if(m==WM_CTLCOLORSTATIC||m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX){SetTextColor((HDC)w,inkColor());SetBkColor((HDC)w,m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLOREDIT?panelColor():baseColor());return (LRESULT)(m==WM_CTLCOLORLISTBOX||m==WM_CTLCOLOREDIT?panelBrush:baseBrush);}return DefWindowProcW(h,m,w,l);
+static HWND themedChild(HWND h, const wchar_t* cls, const wstring& t, DWORD style, int id, int x, int y, int w, int ht) {
+  return settingChild(h, cls, t, style, id, x, y, w, ht);
 }
-static void utilityHeader(HWND h,HDC dc,RECT r,const wchar_t* title,int icon){solid(dc,r,baseColor());glyph(dc,25,26,icon,accent());textAt(dc,{45,6,r.right-83,46},title,titleFont,inkColor());solid(dc,{12,49,r.right-12,50},panelColor());}
-static LRESULT CALLBACK nativePreviewProc(HWND h,UINT m,WPARAM w,LPARAM l){
- switch(m){
- case WM_CREATE:applyBorderless(h);sb(h,1,tr(L"Close"),0,0,70,30);if(!imagePart(previewSnapshot)){auto body=label(previewSnapshot);if(body.size()>100000)body.resize(100000);if(kindOf(previewSnapshot)==4){auto files=clipText(previewSnapshot);if(!files.empty())body=files;}themedChild(h,L"EDIT",body,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL|WS_TABSTOP,2,14,64,400,300);}return 0;
- case WM_NCCALCSIZE:case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;
- case WM_NCHITTEST:return borderHit(h,l,50);
- case WM_SIZE:{int a=LOWORD(l),b=HIWORD(l);MoveWindow(GetDlgItem(h,1),a-82,10,70,30,TRUE);if(auto e=GetDlgItem(h,2))MoveWindow(e,14,64,a-28,max(60,b-106),TRUE);InvalidateRect(h,nullptr,FALSE);return 0;}
- case WM_ERASEBKGND:return 1;
- case WM_PAINT:{PAINTSTRUCT ps;auto dc=BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);utilityHeader(h,dc,r,tr(L"Preview"),3);if(auto p=imagePart(previewSnapshot)){RECT frame{14,63,r.right-14,r.bottom-42};rounded(dc,frame,panelColor(),12);InflateRect(&frame,-8,-8);drawImage(dc,frame,*p);}textAt(dc,{14,r.bottom-36,r.right-14,r.bottom-9},previewSnapshot.source+L"  "+clipTime(previewSnapshot),smallFont,muted());EndPaint(h,&ps);return 0;}
- case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;buttonFace(d,tr(L"Close"),0,false,true,baseColor(),accent(),selectedColor());return TRUE;}
- case WM_COMMAND:if(LOWORD(w)==1){DestroyWindow(h);return 0;}break;
- case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={360,280};return 0;
- case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:nativePreview=nullptr;previewSnapshot=Clip{};return 0;
- }return themedWindowColors(h,m,w,l);
+static LRESULT themedWindowColors(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX) {
+    SetTextColor((HDC)w, inkColor());
+    SetBkColor((HDC)w, (m == WM_CTLCOLORLISTBOX || m == WM_CTLCOLOREDIT) ? panelColor() : baseColor());
+    return (LRESULT)((m == WM_CTLCOLORLISTBOX || m == WM_CTLCOLOREDIT) ? panelBrush : baseBrush);
+  }
+  return DefWindowProcW(h, m, w, l);
 }
-static void openNativePreview(){int i=selected();if(i<0||queueTab)return;if(nativePreview)DestroyWindow(nativePreview);previewSnapshot=history[i];WNDCLASSW c{};c.lpfnWndProc=nativePreviewProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPNativePreview";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&c);nativePreview=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Preview"),WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,530,460,window,nullptr,c.hInstance,nullptr);if(nativePreview){applyWindowChrome(nativePreview);ShowWindow(nativePreview,SW_SHOW);}}
-static void refreshNotesManager(HWND h){HWND list=GetDlgItem(h,1);SendMessageW(list,LB_RESETCONTENT,0,0);for(auto& n:notes){wstring t=n.title.empty()?clipText(n.content):n.title;if(t.empty())t=tr(L"New note");for(auto& c:t)if(c==L'\r'||c==L'\n'||c==L'\t')c=L' ';if(t.size()>180)t.resize(180);t=(n.visible?L"●  ":L"○  ")+t;auto row=SendMessageW(list,LB_ADDSTRING,0,(LPARAM)t.c_str());if(row!=LB_ERR&&row!=LB_ERRSPACE)SendMessageW(list,LB_SETITEMDATA,row,n.id);}if(!notes.empty())SendMessageW(list,LB_SETCURSEL,0,0);}
-static LRESULT CALLBACK notesManagerProc(HWND h,UINT m,WPARAM w,LPARAM l){
- switch(m){
- case WM_CREATE:applyBorderless(h);themedChild(h,L"LISTBOX",L"",LBS_NOTIFY|LBS_NOINTEGRALHEIGHT|WS_VSCROLL|WS_TABSTOP,1,13,58,400,250);sb(h,2,tr(L"New note"),13,315,100);sb(h,3,local(L"Mở ghi chú",L"Open note"),117,315,105);sb(h,4,tr(L"Delete"),226,315,80);sb(h,5,tr(L"Close"),310,315,80);refreshNotesManager(h);SetTimer(h,1,1200,nullptr);return 0;
- case WM_NCCALCSIZE:case WM_NCPAINT:return 0;case WM_NCACTIVATE:return TRUE;
- case WM_NCHITTEST:return borderHit(h,l,50);
- case WM_SIZE:{int a=LOWORD(l),b=HIWORD(l);MoveWindow(GetDlgItem(h,1),13,58,a-26,max(60,b-111),TRUE);for(int i=0;i<4;i++)MoveWindow(GetDlgItem(h,i+2),13+i*(a-26)/4,b-44,(a-26)/4-4,31,TRUE);return 0;}
- case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={390,275};return 0;
- case WM_ERASEBKGND:return 1;case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r{};GetClientRect(h,&r);utilityHeader(h,dc,r,tr(L"Notes"),13);EndPaint(h,&ps);return 0;}
- case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;buttonFace(d,input(d->hwndItem),0,false,d->CtlID==2,baseColor(),d->CtlID==2?accent():inkColor(),selectedColor());return TRUE;}
- case WM_TIMER:if(GetForegroundWindow()==h&&SendDlgItemMessageW(h,1,LB_GETCOUNT,0,0)!=(LRESULT)notes.size())refreshNotesManager(h);return 0;
- case WM_COMMAND:{int id=LOWORD(w);if(id==5){DestroyWindow(h);return 0;}if(id==2){createNote(nullptr);refreshNotesManager(h);return 0;}if(id==3||id==4||(id==1&&HIWORD(w)==LBN_DBLCLK)){auto row=SendDlgItemMessageW(h,1,LB_GETCURSEL,0,0);if(row<0)return 0;uint32_t noteId=(uint32_t)SendDlgItemMessageW(h,1,LB_GETITEMDATA,row,0);auto n=noteById(noteId);if(!n)return 0;if(id==4){if(!notesReadable||MessageBoxW(h,tr(L"Delete this note?"),L"Open Clipboard Pro",MB_YESNO|MB_ICONQUESTION)!=IDYES)return 0;auto found=noteWindows.find(noteId);if(found!=noteWindows.end())SendMessageW(found->second,WM_CLOSE,0,0);auto it=find_if(notes.begin(),notes.end(),[&](const Note& item){return item.id==noteId;});if(it!=notes.end()){Note backup=*it;auto index=it-notes.begin();notes.erase(it);if(!saveNotes())notes.insert(notes.begin()+index,move(backup));}refreshNotesManager(h);}else showNote(noteId);return 0;}break;}
- case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:KillTimer(h,1);notesManager=nullptr;return 0;
- }return themedWindowColors(h,m,w,l);
+static void utilityHeader(HWND h, HDC dc, RECT r, const wchar_t* title, int icon) {
+  solid(dc, r, baseColor());
+  glyph(dc, 25, 26, icon, accent());
+  textAt(dc, {45, 6, r.right - 92, 46}, title, titleFont, inkColor());
+  solid(dc, {12, 49, r.right - 12, 50}, blendColor(baseColor(), inkColor(), 0.10));
 }
-static void openNotesManager(){if(notesManager){refreshNotesManager(notesManager);SetForegroundWindow(notesManager);return;}WNDCLASSW c{};c.lpfnWndProc=notesManagerProc;c.hInstance=GetModuleHandleW(nullptr);c.lpszClassName=L"OCPNotesManager";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&c);notesManager=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,tr(L"Notes"),WS_POPUP|WS_THICKFRAME|WS_SYSMENU|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,490,420,window,nullptr,c.hInstance,nullptr);if(notesManager){applyWindowChrome(notesManager);ShowWindow(notesManager,SW_SHOW);}}
+
+static LRESULT CALLBACK nativePreviewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_CREATE: {
+      applyBorderless(h);
+      sb(h, 1, tr(L"Done"), 0, 0, 74, 30);
+      sb(h, 3, tr(L"Copy"), 0, 0, 92, 32);
+      sb(h, 4, local(L"Dán", L"Paste"), 0, 0, 92, 32);
+      if (!imagePart(previewSnapshot)) {
+        auto body = label(previewSnapshot);
+        if (body.size() > 100000) body.resize(100000);
+        if (kindOf(previewSnapshot) == 4) {
+          auto files = clipText(previewSnapshot);
+          if (!files.empty()) body = files;
+        }
+        HWND ed = themedChild(h, L"EDIT", body, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 2, 14, 64, 400, 300);
+        applyDarkScrollbar(ed);
+      }
+      return 0;
+    }
+    case WM_NCCALCSIZE:
+    case WM_NCPAINT: return 0;
+    case WM_NCACTIVATE: return TRUE;
+    case WM_NCHITTEST: return borderHit(h, l, 50);
+    case WM_SIZE: {
+      int a = LOWORD(l), b = HIWORD(l);
+      MoveWindow(GetDlgItem(h, 1), a - 86, 10, 74, 30, FALSE);
+      if (auto e = GetDlgItem(h, 2)) MoveWindow(e, 14, 62, a - 28, max(60, b - 116), FALSE);
+      MoveWindow(GetDlgItem(h, 3), 14, b - 42, 92, 32, FALSE);
+      MoveWindow(GetDlgItem(h, 4), 114, b - 42, 92, 32, FALSE);
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC screenDC = BeginPaint(h, &ps);
+      RECT r{};
+      GetClientRect(h, &r);
+      DoubleBuf db(screenDC, r);
+      HDC dc = db.dc();
+      wstring head = previewSnapshot.title.empty() ? wstring(tr(L"Preview")) : previewSnapshot.title;
+      utilityHeader(h, dc, r, head.c_str(), 3);
+      if (auto p = imagePart(previewSnapshot)) {
+        RECT frame{14, 62, r.right - 14, r.bottom - 54};
+        alphaRect(dc, frame, panelColor(), 255, 12);
+        InflateRect(&frame, -8, -8);
+        drawImage(dc, frame, *p);
+      }
+      textAt(dc, {216, r.bottom - 40, r.right - 14, r.bottom - 10},
+             previewSnapshot.source + L"  •  " + clipTime(previewSnapshot), smallFont, muted(),
+             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_DRAWITEM: {
+      auto* d = (DRAWITEMSTRUCT*)l;
+      bool prim = (d->CtlID == 1 || d->CtlID == 4);
+      buttonFace(d, input(d->hwndItem), 0, false, prim, baseColor(), prim ? accent() : inkColor(), selectedColor());
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      int id = LOWORD(w);
+      if (id == 1) { DestroyWindow(h); return 0; }
+      if (id == 3) { copyPayload(previewSnapshot); DestroyWindow(h); return 0; }
+      if (id == 4) { Clip snap = previewSnapshot; DestroyWindow(h); pastePayload(snap); return 0; }
+      break;
+    }
+    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {380, 300}; return 0;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: nativePreview = nullptr; previewSnapshot = Clip{}; return 0;
+  }
+  return themedWindowColors(h, m, w, l);
+}
+
+static void openNativePreview() {
+  int i = selected();
+  if (i < 0 || queueTab) return;
+  if (nativePreview) DestroyWindow(nativePreview);
+  previewSnapshot = history[i];
+  WNDCLASSW c{};
+  c.lpfnWndProc = nativePreviewProc;
+  c.hInstance = GetModuleHandleW(nullptr);
+  c.lpszClassName = L"OCPNativePreview";
+  c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  RegisterClassW(&c);
+  nativePreview = CreateWindowExW(WS_EX_TOOLWINDOW, c.lpszClassName, tr(L"Preview"),
+                                  WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, 560, 440, window, nullptr, c.hInstance, nullptr);
+  if (nativePreview) { applyWindowChrome(nativePreview); ShowWindow(nativePreview, SW_SHOW); }
+}
+
+static void refreshNotesManager(HWND h) {
+  HWND list = GetDlgItem(h, 1);
+  SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  for (auto& n : notes) {
+    wstring t = n.title.empty() ? clipText(n.content) : n.title;
+    if (t.empty()) t = tr(L"New note");
+    for (auto& c : t) if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+    if (t.size() > 180) t.resize(180);
+    auto row = SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)t.c_str());
+    if (row != LB_ERR && row != LB_ERRSPACE) SendMessageW(list, LB_SETITEMDATA, row, n.id);
+  }
+  if (!notes.empty()) SendMessageW(list, LB_SETCURSEL, 0, 0);
+  SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(list, nullptr, FALSE);
+}
+
+static LRESULT CALLBACK notesManagerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_CREATE: {
+      applyBorderless(h);
+      HWND lb = themedChild(h, L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 1, 13, 58, 400, 250);
+      SendMessageW(lb, LB_SETITEMHEIGHT, 0, 42);
+      applyDarkScrollbar(lb);
+      sb(h, 2, tr(L"New note"), 13, 315, 100);
+      sb(h, 3, local(L"Mở ghi chú", L"Open note"), 117, 315, 105);
+      sb(h, 4, tr(L"Delete"), 226, 315, 80);
+      sb(h, 5, tr(L"Close"), 310, 315, 80);
+      refreshNotesManager(h);
+      SetTimer(h, 1, 1200, nullptr);
+      return 0;
+    }
+    case WM_NCCALCSIZE:
+    case WM_NCPAINT: return 0;
+    case WM_NCACTIVATE: return TRUE;
+    case WM_NCHITTEST: return borderHit(h, l, 50);
+    case WM_SIZE: {
+      int a = LOWORD(l), b = HIWORD(l);
+      MoveWindow(GetDlgItem(h, 1), 13, 58, a - 26, max(60, b - 114), FALSE);
+      int bw = (a - 26 - 18) / 4;
+      for (int i = 0; i < 4; i++) MoveWindow(GetDlgItem(h, i + 2), 13 + i * (bw + 6), b - 44, bw, 32, FALSE);
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    }
+    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {400, 280}; return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC screenDC = BeginPaint(h, &ps);
+      RECT r{};
+      GetClientRect(h, &r);
+      DoubleBuf db(screenDC, r);
+      utilityHeader(h, db.dc(), r, tr(L"Notes"), 13);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_DRAWITEM: {
+      auto* d = (DRAWITEMSTRUCT*)l;
+      if (d->CtlID == 1) {
+        RECT r = d->rcItem;
+        DoubleBuf db(d->hDC, r);
+        HDC dc = db.dc();
+        RECT lr{0, 0, r.right - r.left, r.bottom - r.top};
+        solid(dc, lr, baseColor());
+        if (d->itemID == (UINT)-1) return TRUE;
+        uint32_t noteId = (uint32_t)SendMessageW(d->hwndItem, LB_GETITEMDATA, d->itemID, 0);
+        auto* n = noteById(noteId);
+        bool sel = (d->itemState & ODS_SELECTED) != 0;
+        RECT card{0, 2, lr.right - 2, lr.bottom - 2};
+        alphaRect(dc, card, sel ? selectedColor() : panelColor(), 255, 9);
+        int mid = (card.top + card.bottom) / 2;
+        alphaCircle(dc, card.left + 16, mid, 5, (n && n->visible) ? RGB(86, 204, 126) : muted(), 255);
+        int len = (int)SendMessageW(d->hwndItem, LB_GETTEXTLEN, d->itemID, 0);
+        wstring txt(max(0, len) + 1, L'\0');
+        if (len > 0) SendMessageW(d->hwndItem, LB_GETTEXT, d->itemID, (LPARAM)txt.data());
+        txt.resize(max(0, len));
+        textAt(dc, {card.left + 30, card.top, card.right - 10, card.bottom}, txt, uiFont, inkColor());
+        return TRUE;
+      }
+      bool prim = (d->CtlID == 2);
+      buttonFace(d, input(d->hwndItem), 0, false, prim, baseColor(), prim ? accent() : inkColor(), selectedColor());
+      return TRUE;
+    }
+    case WM_CTLCOLORLISTBOX: {
+      SetTextColor((HDC)w, inkColor());
+      SetBkColor((HDC)w, baseColor());
+      return (LRESULT)baseBrush;
+    }
+    case WM_TIMER:
+      if (GetForegroundWindow() == h && SendDlgItemMessageW(h, 1, LB_GETCOUNT, 0, 0) != (LRESULT)notes.size())
+        refreshNotesManager(h);
+      return 0;
+    case WM_COMMAND: {
+      int id = LOWORD(w);
+      if (id == 5) { DestroyWindow(h); return 0; }
+      if (id == 2) { createNote(nullptr); refreshNotesManager(h); return 0; }
+      if (id == 3 || id == 4 || (id == 1 && HIWORD(w) == LBN_DBLCLK)) {
+        auto row = SendDlgItemMessageW(h, 1, LB_GETCURSEL, 0, 0);
+        if (row < 0) return 0;
+        uint32_t noteId = (uint32_t)SendDlgItemMessageW(h, 1, LB_GETITEMDATA, row, 0);
+        auto n = noteById(noteId);
+        if (!n) return 0;
+        if (id == 4) {
+          if (!notesReadable || MessageBoxW(h, tr(L"Delete this note?"), L"Open Clipboard Pro", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+          auto found = noteWindows.find(noteId);
+          if (found != noteWindows.end()) SendMessageW(found->second, WM_CLOSE, 0, 0);
+          auto it = find_if(notes.begin(), notes.end(), [&](const Note& item) { return item.id == noteId; });
+          if (it != notes.end()) {
+            Note backup = *it;
+            auto index = it - notes.begin();
+            notes.erase(it);
+            if (!saveNotes()) notes.insert(notes.begin() + index, move(backup));
+          }
+          refreshNotesManager(h);
+        } else {
+          showNote(noteId);
+        }
+        return 0;
+      }
+      break;
+    }
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: KillTimer(h, 1); notesManager = nullptr; return 0;
+  }
+  return themedWindowColors(h, m, w, l);
+}
+
+static void openNotesManager() {
+  if (notesManager) { refreshNotesManager(notesManager); SetForegroundWindow(notesManager); return; }
+  WNDCLASSW c{};
+  c.lpfnWndProc = notesManagerProc;
+  c.hInstance = GetModuleHandleW(nullptr);
+  c.lpszClassName = L"OCPNotesManager";
+  c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  RegisterClassW(&c);
+  notesManager = CreateWindowExW(WS_EX_TOOLWINDOW, c.lpszClassName, tr(L"Notes"),
+                                 WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN,
+                                 CW_USEDEFAULT, CW_USEDEFAULT, 490, 420, window, nullptr, c.hInstance, nullptr);
+  if (notesManager) { applyWindowChrome(notesManager); ShowWindow(notesManager, SW_SHOW); }
+}
