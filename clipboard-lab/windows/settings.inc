@@ -206,7 +206,7 @@ enum {
   S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
   S_SC_LIST = 2140, S_SC_ACTION = 2150, S_SC_KEY = 2141, S_SC_CTRL = 2142, S_SC_ALT = 2143, S_SC_SHIFT = 2144, S_SC_WIN = 2145, S_SC_ENABLE = 2146, S_SC_SAVE = 2147, S_SC_RECORD = 2148, S_SC_RESET = 2149,
   S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH, S_PRIV_BROWSE,
-  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO, S_UPDATE_CHECK_LAB
+  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO, S_UPDATE_CHECK_LAB, S_PRIV_SAVE
 };
 static int settingsPage = 0, settingsSC = 0, scHoverRow = -1;
 static Shortcut draftSC{};
@@ -330,11 +330,12 @@ static void toggleExcludedApp(const wstring& exe) {
   if (lo.empty()) return;
   auto items = parseExcludedList();
   auto it = find_if(items.begin(), items.end(), [&](const wstring& x) { return lower(x) == lo; });
-  if (it != items.end()) items.erase(it);
-  else items.push_back(exe);
+  bool adding = (it == items.end());
+  if (adding) items.push_back(exe);
+  else items.erase(it);
   saveExcludedList(items);
   for (auto& a : privacyApps) {
-    if (lower(a.exe) == lo) a.excluded = (it == items.end());
+    if (lower(a.exe) == lo) a.excluded = adding;
   }
 }
 
@@ -513,10 +514,14 @@ static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, 
       size_t idx = privacyVisible[LOWORD(hit)];
       if (idx < privacyApps.size()) {
         toggleExcludedApp(privacyApps[idx].exe);
-        RECT rr{};
-        if (SendMessageW(h, LB_GETITEMRECT, LOWORD(hit), (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
-        settingsNotice = local(L"Đã cập nhật danh sách loại trừ", L"Updated excluded apps");
-        InvalidateRect(GetParent(h), nullptr, FALSE);
+        settingsNotice = local(L"Đã tự lưu danh sách loại trừ (", L"Saved excluded apps (") + to_wstring(parseExcludedList().size()) + L")";
+        HWND parent = GetParent(h);
+        if (parent) {
+          int topIdx = (int)SendMessageW(h, LB_GETTOPINDEX, 0, 0);
+          buildSettings(parent);
+          HWND nlb = GetDlgItem(parent, S_PRIV_LIST);
+          if (nlb && topIdx > 0) SendMessageW(nlb, LB_SETTOPINDEX, topIdx, 0);
+        }
       }
     }
     return 0;
@@ -872,17 +877,18 @@ static void buildSettings(HWND h) {
     sl(h, privHead, x + 4, 152, w - 216, 24);
     sb(h, S_PRIV_BROWSE, local(L"Chọn .exe…", L"Browse…"), x + w - 208, 148, 104, 28);
     sb(h, S_PRIV_REFRESH, local(L"Quét lại", L"Refresh"), x + w - 96, 148, 96, 28);
-    HWND e = settingChild(h, L"EDIT", privacyFilter, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 182, w - 96, 28);
+    HWND e = settingChild(h, L"EDIT", privacyFilter, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 182, w - 168, 28);
     SendMessageW(e, EM_SETLIMITTEXT, 200, 0);
     SendMessageW(e, EM_SETCUEBANNER, TRUE, (LPARAM)local(L"Tìm ứng dụng hoặc nhập tên .exe…", L"Search apps or type .exe…"));
-    sb(h, S_EXCLUDED_SAVE, local(L"Thêm", L"Add"), x + w - 88, 180, 88, 32);
+    sb(h, S_EXCLUDED_SAVE, local(L"Thêm", L"Add"), x + w - 160, 180, 76, 32);
+    sb(h, S_PRIV_SAVE, local(L"Lưu", L"Save"), x + w - 76, 180, 76, 32);
     HWND lb = settingChild(h, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, S_PRIV_LIST, x, 218, w, 198);
     SendMessageW(lb, LB_SETITEMHEIGHT, 0, 42);
     SetWindowSubclass(lb, privacyListSubclass, 75, 0);
     applyDarkScrollbar(lb);
     refreshPrivacyList(h);
-    label(local(L"Tích chọn để bỏ qua ứng dụng đó. Dữ liệu riêng tư Windows và trình quản lý mật khẩu luôn được loại trừ · Mã hóa DPAPI.",
-                L"Check apps to skip clipboard capture. Windows privacy markers and password managers are always excluded · DPAPI encrypted."), 422, 42);
+    label(local(L"Tích chọn là tự lưu ngay (hoặc bấm Lưu). Dữ liệu riêng tư Windows, trình quản lý mật khẩu & app đồ họa Adobe luôn được bảo vệ.",
+                L"Selections auto-save immediately (or click Save). Windows privacy markers, password managers & Adobe creative apps are always protected."), 422, 42);
     pair(S_BULK, local(L"Chọn nhiều mục xóa…", L"Bulk delete…"), S_CLEAR, local(L"Xóa lịch sử thường", L"Clear unpinned"), 472);
   } else if (settingsPage == 5) {
     label(local(L"Đồng bộ thiết bị", L"Device sync"), 108);
@@ -1165,11 +1171,11 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return TRUE;
       }
 
-      bool primary = (id == S_DONE || id == S_SC_SAVE || (id == S_SC_RECORD && settingsRecordingShortcut) || id == S_EXCLUDED_SAVE);
+      bool primary = (id == S_DONE || id == S_SC_SAVE || (id == S_SC_RECORD && settingsRecordingShortcut) || id == S_PRIV_SAVE);
       bool centerText = (id == S_DONE || id == S_ACCENT_CUSTOM || id == S_WALL_MINUS || id == S_WALL_PLUS ||
                          id == S_FONT_MINUS || id == S_FONT_PLUS || id == S_ROW_MINUS || id == S_ROW_PLUS ||
                          id == S_OP_MINUS || id == S_OP_PLUS || id == S_VOL_MINUS || id == S_VOL_PLUS ||
-                         id == S_PRIV_REFRESH || id == S_EXCLUDED_SAVE ||
+                         id == S_PRIV_REFRESH || id == S_EXCLUDED_SAVE || id == S_PRIV_SAVE ||
                          (id >= S_SAMPLE && id < S_SAMPLE + 5));
       if (nav) {
         if (active) alphaRect(dc, q, accent(), 48, 8);
@@ -1368,9 +1374,10 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         buildSettings(h);
         return 0;
       }
-      if (id == S_EXCLUDED_SAVE) {
+      if (id == S_EXCLUDED_SAVE || id == S_PRIV_SAVE) {
         wstring raw = input(GetDlgItem(h, S_EXCLUDED));
         size_t a = raw.find_first_not_of(L" \t\r\n"), b = raw.find_last_not_of(L" \t\r\n");
+        wstring addedTok;
         if (a != wstring::npos) {
           wstring tok = raw.substr(a, b - a + 1);
           if (tok.find(L'.') == wstring::npos) tok += L".exe";
@@ -1379,12 +1386,19 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
           if (none_of(items.begin(), items.end(), [&](const wstring& x) { return lower(x) == lo; })) {
             items.push_back(tok);
             saveExcludedList(items);
+            addedTok = tok;
+          } else if (id == S_PRIV_SAVE) {
+            writeVisualPrefs();
           }
           privacyFilter.clear();
           scanPrivacyApps();
-          settingsNotice = local(L"Đã thêm ", L"Added ") + tok;
-          buildSettings(h);
+        } else if (id == S_PRIV_SAVE) {
+          writeVisualPrefs();
         }
+        settingsNotice = !addedTok.empty()
+          ? (local(L"Đã thêm và lưu ", L"Added & saved ") + addedTok)
+          : (local(L"Đã lưu danh sách loại trừ (", L"Saved excluded apps (") + to_wstring(parseExcludedList().size()) + L")");
+        buildSettings(h);
         return 0;
       }
       if (id == S_CLEAR || id == S_BULK) { SendMessageW(window, WM_COMMAND, id == S_CLEAR ? CLEAR : BULK_DELETE, 0); return 0; }
