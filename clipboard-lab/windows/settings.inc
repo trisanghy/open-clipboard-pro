@@ -471,7 +471,7 @@ static void refreshPrivacyList(HWND h) {
   SendMessageW(lb, WM_SETREDRAW, TRUE, 0);
   InvalidateRect(lb, nullptr, FALSE);
 }
-
+static void buildSettings(HWND h);
 static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
   static int wheelCarry = 0;
   if (m == WM_ERASEBKGND) {
