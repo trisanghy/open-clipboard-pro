@@ -53,9 +53,17 @@ Stop-RunningClipboardPro
 
 $repo = 'trisanghy/open-clipboard-pro'
 $branch = 'windows-preview-builds'
-$baseUrl = "https://raw.githubusercontent.com/$repo/$branch/windows"
 $fresh = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
 $headers = @{ 'Cache-Control' = 'no-cache'; 'User-Agent' = 'OpenClipboardPro-Preview-Installer' }
+$ref = $branch
+try {
+    $apiHeaders = @{ 'Accept' = 'application/vnd.github+json'; 'Cache-Control' = 'no-cache'; 'User-Agent' = 'OpenClipboardPro-Preview-Installer' }
+    $commitInfo = Invoke-RestMethod -UseBasicParsing -Headers $apiHeaders -Uri "https://api.github.com/repos/$repo/commits/${branch}?fresh=$fresh"
+    if ($commitInfo -and $commitInfo.sha -match '^[a-f0-9]{40}$') {
+        $ref = $commitInfo.sha
+    }
+} catch { }
+$baseUrl = "https://raw.githubusercontent.com/$repo/$ref/windows"
 
 $arch = if ([Environment]::Is64BitOperatingSystem) { 'x86_64' } else { 'i686' }
 $name = "OpenClipboardPro-$arch.exe"
@@ -143,7 +151,7 @@ try {
         }
     }
 
-    # Keep Start-at-login and any legacy NSIS install location synchronized to the updated binary.
+    # Keep Start-at-login synchronized and remove stale legacy NSIS copy.
     try {
         $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
         $runVal = (Get-ItemProperty -Path $runKey -Name 'OpenClipboardPro' -ErrorAction SilentlyContinue).OpenClipboardPro
@@ -156,35 +164,46 @@ try {
     if (Test-Path -LiteralPath $legacyDest) {
         try {
             Wait-FileUnlocked -Path $legacyDest -TimeoutSeconds 5
-            Copy-Item -LiteralPath $dest -Destination $legacyDest -Force
+            Remove-Item -LiteralPath $legacyDest -Force -ErrorAction SilentlyContinue
         } catch { }
     }
 
-    # Permit only this executable on the Private network profile. Windows may show UAC.
+    # Refresh Windows Explorer icon cache so updated app icons appear immediately.
     try {
-        $ruleName = 'OpenClipboardPro-Private-In-TCP'
+        $sig = '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'
+        $shell32 = Add-Type -MemberDefinition $sig -Name 'OCPShell32Preview' -Namespace 'Win32' -PassThru -ErrorAction SilentlyContinue
+        if ($shell32) { $shell32::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) }
+        $ie4 = Join-Path $env:SystemRoot 'System32\ie4uinit.exe'
+        if (Test-Path -LiteralPath $ie4) { Start-Process -FilePath $ie4 -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue }
+    } catch { }
+
+    # Permit only this executable on LocalSubnet (Private + Public Wi-Fi profiles). Windows may show UAC.
+    try {
+        $ruleName = 'OpenClipboardPro-LAN-In-TCP'
         $rule = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
         $filter = if ($rule) { $rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue }
-        if (-not $rule -or $filter.Program -ne $dest -or $rule.Enabled -ne 'True' -or $rule.Profile -ne 'Private') {
+        if (-not $rule -or $filter.Program -ne $dest -or $rule.Enabled -ne 'True') {
             $quotedDest = "'" + $dest.Replace("'", "''") + "'"
             $firewallScript = @"
 `$ErrorActionPreference='Stop'
-`$name='OpenClipboardPro-Private-In-TCP'
+`$name='OpenClipboardPro-LAN-In-TCP'
 `$program=$quotedDest
-`$existing=Get-NetFirewallRule -Name `$name -ErrorAction SilentlyContinue
-if(`$existing){Remove-NetFirewallRule -Name `$name}
-New-NetFirewallRule -Name `$name -DisplayName 'Open Clipboard Pro (Private LAN)' -Direction Inbound -Action Allow -Profile Private -Protocol TCP -Program `$program | Out-Null
+foreach(`$old in @('OpenClipboardPro-Private-In-TCP','OpenClipboardPro-LAN-In-TCP')){
+ `$existing=Get-NetFirewallRule -Name `$old -ErrorAction SilentlyContinue
+ if(`$existing){Remove-NetFirewallRule -Name `$old}
+}
+New-NetFirewallRule -Name `$name -DisplayName 'Open Clipboard Pro (LAN)' -Direction Inbound -Action Allow -Profile Private,Public -RemoteAddress LocalSubnet -Protocol TCP -Program `$program | Out-Null
 "@
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($firewallScript))
             $permission = Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Wait -PassThru
-            if ($permission.ExitCode -ne 0) { Write-Warning 'Private LAN firewall permission was not granted.' }
+            if ($permission.ExitCode -ne 0) { Write-Warning 'LAN firewall permission was not granted.' }
         }
     } catch {
-        Write-Warning 'Private LAN firewall permission was not granted. LAN sharing may require firewall approval.'
+        Write-Warning 'LAN firewall permission was not granted. Local QR sharing may require firewall approval.'
     }
 
     Start-Process $dest
-    Write-Host "Installed Windows Preview ($arch): $dest"
+    Write-Host "Installed Windows Preview ($arch, $ref): $dest"
 } finally {
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }
