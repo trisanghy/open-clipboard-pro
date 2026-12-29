@@ -205,7 +205,7 @@ enum {
   S_WALL, S_WALL_REMOVE, S_WALL_MINUS, S_WALL_PLUS, S_FONT_MINUS, S_FONT_PLUS, S_ROW_MINUS, S_ROW_PLUS, S_OP_MINUS, S_OP_PLUS,
   S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
   S_SC_ACTION = 2140, S_SC_KEY, S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN, S_SC_ENABLE, S_SC_SAVE, S_SC_RECORD, S_SC_RESET,
-  S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH,
+  S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH, S_PRIV_BROWSE,
   S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO
 };
 static int settingsPage = 0, settingsSC = 0;
@@ -216,7 +216,9 @@ static HWND settingsTips = nullptr;
 
 struct PrivacyAppEntry {
   wstring exe;      // e.g. "Illustrator.exe"
-  wstring label;    // friendly window/app name
+  wstring fullPath; // full path to .exe for icon extraction
+  wstring label;    // clean application name (never raw document title)
+  HICON icon = nullptr;
   bool running = false;
   bool excluded = false;
 };
@@ -224,6 +226,76 @@ static vector<PrivacyAppEntry> privacyApps;
 static vector<size_t> privacyVisible;
 static wstring privacyFilter;
 static int privacyHoverRow = -1;
+
+static void clearPrivacyApps() {
+  for (auto& a : privacyApps) {
+    if (a.icon) { DestroyIcon(a.icon); a.icon = nullptr; }
+  }
+  privacyApps.clear();
+}
+
+static wstring knownAppLabel(const wstring& exe) {
+  wstring lo = lower(exe);
+  static const pair<const wchar_t*, const wchar_t*> kKnown[] = {
+    {L"illustrator.exe", L"Adobe Illustrator"},
+    {L"photoshop.exe", L"Adobe Photoshop"},
+    {L"indesign.exe", L"Adobe InDesign"},
+    {L"afterfx.exe", L"Adobe After Effects"},
+    {L"adobe premiere pro.exe", L"Adobe Premiere Pro"},
+    {L"acrobat.exe", L"Adobe Acrobat"},
+    {L"acrord32.exe", L"Adobe Acrobat Reader"},
+    {L"chrome.exe", L"Google Chrome"},
+    {L"msedge.exe", L"Microsoft Edge"},
+    {L"firefox.exe", L"Mozilla Firefox"},
+    {L"brave.exe", L"Brave Browser"},
+    {L"opera.exe", L"Opera"},
+    {L"coccoc.exe", L"Cốc Cốc"},
+    {L"explorer.exe", L"File Explorer"},
+    {L"code.exe", L"Visual Studio Code"},
+    {L"zalo.exe", L"Zalo"},
+    {L"telegram.exe", L"Telegram"},
+    {L"discord.exe", L"Discord"},
+    {L"slack.exe", L"Slack"},
+    {L"winword.exe", L"Microsoft Word"},
+    {L"excel.exe", L"Microsoft Excel"},
+    {L"powerpnt.exe", L"Microsoft PowerPoint"},
+    {L"outlook.exe", L"Microsoft Outlook"},
+    {L"olk.exe", L"Microsoft Outlook"},
+    {L"notepad.exe", L"Notepad"},
+    {L"notepad++.exe", L"Notepad++"},
+    {L"figma.exe", L"Figma"},
+    {L"obs64.exe", L"OBS Studio"},
+    {L"keepass.exe", L"KeePass"},
+    {L"keepassxc.exe", L"KeePassXC"},
+    {L"1password.exe", L"1Password"},
+    {L"bitwarden.exe", L"Bitwarden"},
+    {L"windowsterminal.exe", L"Windows Terminal"},
+    {L"powershell.exe", L"Windows PowerShell"},
+    {L"pwsh.exe", L"PowerShell"},
+    {L"snippingtool.exe", L"Snipping Tool"},
+    {L"mspaint.exe", L"Paint"},
+    {L"capcut.exe", L"CapCut"},
+    {L"vlc.exe", L"VLC Media Player"},
+    {L"spotify.exe", L"Spotify"},
+  };
+  for (const auto& kv : kKnown) {
+    if (lo == kv.first) return kv.second;
+  }
+  return L"";
+}
+
+static HICON extractAppIcon(const wstring& fullPath) {
+  if (fullPath.empty() || GetFileAttributesW(fullPath.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+  SHFILEINFOW sfi{};
+  if (SHGetFileInfoW(fullPath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+    return sfi.hIcon;
+  }
+  HICON smallIcon = nullptr;
+  if (ExtractIconExW(fullPath.c_str(), 0, nullptr, &smallIcon, 1) > 0 && smallIcon) {
+    return smallIcon;
+  }
+  return nullptr;
+}
 
 static vector<wstring> parseExcludedList() {
   vector<wstring> out;
@@ -275,20 +347,20 @@ static wstring friendlyExeTitle(const wstring& exe) {
 
 static void scanPrivacyApps() {
   map<wstring, PrivacyAppEntry> byKey;
-  auto upsert = [&](const wstring& exe, const wstring& title, bool running) {
+  auto upsert = [&](const wstring& exe, const wstring& fullPath, bool running) {
     if (exe.empty() || exe == L"Unknown") return;
     wstring lo = lower(exe);
     if (lo.find(L"openclipboardpro") != wstring::npos) return;
     auto& e = byKey[lo];
     if (e.exe.empty()) e.exe = exe;
-    if (e.label.empty() && !title.empty()) e.label = title;
+    if (e.fullPath.empty() && !fullPath.empty()) e.fullPath = fullPath;
     if (running) e.running = true;
   };
 
   // 1. Currently excluded apps (always visible)
   for (const auto& ex : parseExcludedList()) upsert(ex, L"", false);
 
-  // 2. Running desktop windows
+  // 2. Running desktop windows (extract real .exe path for icon, never raw document title)
   struct EnumCtx {
     map<wstring, PrivacyAppEntry>* byKey;
   } ctx{&byKey};
@@ -312,15 +384,9 @@ static void scanPrivacyApps() {
       if (lo.empty() || lo == L"unknown" || lo.find(L"openclipboardpro") != wstring::npos ||
           lo == L"applicationframehost.exe" || lo == L"textinputhost.exe" ||
           lo == L"shellexperiencehost.exe" || lo == L"searchhost.exe") return TRUE;
-      wchar_t wtitle[128]{};
-      GetWindowTextW(hwnd, wtitle, 128);
-      wstring wt(wtitle);
-      size_t dash = wt.rfind(L" - ");
-      if (dash != wstring::npos && dash + 3 < wt.size()) wt = wt.substr(dash + 3);
-      if (wt.size() > 42) wt.resize(42);
       auto& e = (*reinterpret_cast<EnumCtx*>(lp)->byKey)[lo];
       if (e.exe.empty()) e.exe = exe;
-      if (e.label.empty() && !wt.empty()) e.label = wt;
+      if (e.fullPath.empty()) e.fullPath = full;
       e.running = true;
       return TRUE;
     }
@@ -333,7 +399,7 @@ static void scanPrivacyApps() {
       upsert(c.source, L"", false);
   }
 
-  // 4. Installed apps from Windows App Paths registry (fast <2ms)
+  // 4. Installed apps from Windows App Paths registry (with executable path for icons)
   for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
     HKEY k = nullptr;
     if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths", 0, KEY_ENUMERATE_SUB_KEYS, &k) == ERROR_SUCCESS) {
@@ -342,18 +408,41 @@ static void scanPrivacyApps() {
         DWORD len = 260;
         if (RegEnumKeyExW(k, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
         wstring exe(name, len);
-        if (exe.size() > 4 && lower(exe.substr(exe.size() - 4)) == L".exe") upsert(exe, L"", false);
+        if (exe.size() > 4 && lower(exe.substr(exe.size() - 4)) == L".exe") {
+          wstring regPath;
+          HKEY sub = nullptr;
+          if (RegOpenKeyExW(k, name, 0, KEY_QUERY_VALUE, &sub) == ERROR_SUCCESS) {
+            wchar_t val[1024]{};
+            DWORD bytes = sizeof(val) - sizeof(wchar_t), type = 0;
+            if (RegQueryValueExW(sub, nullptr, nullptr, &type, (LPBYTE)val, &bytes) == ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ)) {
+              wstring raw(val);
+              if (!raw.empty() && raw.front() == L'"' && raw.back() == L'"' && raw.size() >= 2)
+                raw = raw.substr(1, raw.size() - 2);
+              if (type == REG_EXPAND_SZ) {
+                wchar_t exp[1024]{};
+                DWORD en = ExpandEnvironmentStringsW(raw.c_str(), exp, 1024);
+                if (en > 0 && en < 1024) raw = exp;
+              }
+              regPath = raw;
+            }
+            RegCloseKey(sub);
+          }
+          upsert(exe, regPath, false);
+        }
       }
       RegCloseKey(k);
     }
   }
 
   auto excluded = parseExcludedList();
-  privacyApps.clear();
+  clearPrivacyApps();
   privacyApps.reserve(byKey.size());
   for (auto& kv : byKey) {
     auto& e = kv.second;
-    if (e.label.empty()) e.label = friendlyExeTitle(e.exe);
+    wstring known = knownAppLabel(e.exe);
+    e.label = !known.empty() ? known : friendlyExeTitle(e.exe);
+    e.icon = extractAppIcon(e.fullPath);
     e.excluded = any_of(excluded.begin(), excluded.end(), [&](const wstring& x) { return lower(x) == kv.first; });
     privacyApps.push_back(move(e));
   }
@@ -666,19 +755,20 @@ static void buildSettings(HWND h) {
     row(S_PRIV_PAUSE, local(L"Tạm dừng ghi nhận & LAN", L"Pause capture & LAN"), 108);
     size_t exCount = parseExcludedList().size();
     wstring privHead = wstring(local(L"Loại trừ ứng dụng", L"Excluded applications")) + L" (" + to_wstring(exCount) + L")";
-    sl(h, privHead, x + 4, 152, w - 108, 24);
+    sl(h, privHead, x + 4, 152, w - 216, 24);
+    sb(h, S_PRIV_BROWSE, local(L"Chọn .exe…", L"Browse…"), x + w - 208, 148, 104, 28);
     sb(h, S_PRIV_REFRESH, local(L"Quét lại", L"Refresh"), x + w - 96, 148, 96, 28);
     HWND e = settingChild(h, L"EDIT", privacyFilter, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 182, w - 96, 28);
     SendMessageW(e, EM_SETLIMITTEXT, 200, 0);
-    SendMessageW(e, EM_SETCUEBANNER, TRUE, (LPARAM)local(L"Tìm app hoặc nhập tên .exe…", L"Filter apps or type .exe…"));
+    SendMessageW(e, EM_SETCUEBANNER, TRUE, (LPARAM)local(L"Tìm ứng dụng hoặc nhập tên .exe…", L"Search apps or type .exe…"));
     sb(h, S_EXCLUDED_SAVE, local(L"Thêm", L"Add"), x + w - 88, 180, 88, 32);
     HWND lb = settingChild(h, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, S_PRIV_LIST, x, 218, w, 198);
-    SendMessageW(lb, LB_SETITEMHEIGHT, 0, 38);
+    SendMessageW(lb, LB_SETITEMHEIGHT, 0, 42);
     SetWindowSubclass(lb, privacyListSubclass, 75, 0);
     applyDarkScrollbar(lb);
     refreshPrivacyList(h);
-    label(local(L"Tích chọn để không lưu lịch sử từ app đó. Dữ liệu riêng tư Windows & trình quản lý mật khẩu luôn bị loại trừ · Mã hóa DPAPI.",
-                L"Check apps to skip clipboard capture. Windows privacy markers & password managers are always excluded · DPAPI encrypted."), 422, 42);
+    label(local(L"Tích chọn để bỏ qua ứng dụng đó. Dữ liệu riêng tư Windows và trình quản lý mật khẩu luôn được loại trừ · Mã hóa DPAPI.",
+                L"Check apps to skip clipboard capture. Windows privacy markers and password managers are always excluded · DPAPI encrypted."), 422, 42);
     pair(S_BULK, local(L"Chọn nhiều mục xóa…", L"Bulk delete…"), S_CLEAR, local(L"Xóa lịch sử thường", L"Clear unpinned"), 472);
   } else if (settingsPage == 5) {
     label(local(L"Đồng bộ thiết bị", L"Device sync"), 108);
@@ -847,12 +937,21 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else {
           alphaRect(dc, box, inkColor(), 24, 5);
         }
-        int nameLeft = card.left + 36;
-        if (app.running) {
-          alphaCircle(dc, nameLeft + 4, mid, 3, RGB(86, 204, 126), 255);
-          nameLeft += 14;
+        int iconX = card.left + 36;
+        int iconY = mid - 10;
+        if (app.icon) {
+          DrawIconEx(dc, iconX, iconY, app.icon, 20, 20, 0, nullptr, DI_NORMAL);
+        } else {
+          RECT ib{iconX, iconY, iconX + 20, iconY + 20};
+          alphaRect(dc, ib, inkColor(), 20, 6);
+          glyph(dc, iconX + 10, mid, 35, muted(), false, 0.52f);
         }
-        int exeW = min(170, max(90, (int)(card.right - card.left) / 3));
+        if (app.running) {
+          alphaCircle(dc, iconX + 18, iconY + 18, 4, panelColor(), 255);
+          alphaCircle(dc, iconX + 18, iconY + 18, 3, RGB(86, 204, 126), 255);
+        }
+        int nameLeft = iconX + 28;
+        int exeW = min(160, max(86, (int)(card.right - card.left) / 3));
         textAt(dc, {nameLeft, card.top, card.right - exeW - 10, card.bottom}, app.label, uiFont, inkColor(),
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         textAt(dc, {card.right - exeW - 6, card.top, card.right - 10, card.bottom}, app.exe, smallFont, muted(),
@@ -1062,6 +1161,40 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       if (id == S_PRIV_PAUSE) { SendMessageW(window, WM_COMMAND, PAUSE, 0); InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
+      if (id == S_PRIV_BROWSE) {
+        wchar_t fileBuf[MAX_PATH]{};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = h;
+        ofn.lpstrFilter = L"Applications (*.exe)\0*.exe\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = fileBuf;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+        if (GetOpenFileNameW(&ofn) && fileBuf[0]) {
+          wstring full(fileBuf);
+          size_t slash = full.find_last_of(L"\\/");
+          wstring exe = (slash != wstring::npos) ? full.substr(slash + 1) : full;
+          if (!exe.empty()) {
+            auto items = parseExcludedList();
+            wstring lo = lower(exe);
+            if (none_of(items.begin(), items.end(), [&](const wstring& x) { return lower(x) == lo; })) {
+              items.push_back(exe);
+              saveExcludedList(items);
+            }
+            privacyFilter.clear();
+            scanPrivacyApps();
+            for (auto& a : privacyApps) {
+              if (lower(a.exe) == lo && a.fullPath.empty()) {
+                a.fullPath = full;
+                a.icon = extractAppIcon(full);
+              }
+            }
+            settingsNotice = local(L"Đã thêm ", L"Added ") + exe;
+            buildSettings(h);
+          }
+        }
+        return 0;
+      }
       if (id == S_PRIV_REFRESH) {
         scanPrivacyApps();
         settingsNotice = local(L"Đã quét lại danh sách ứng dụng", L"App list refreshed");

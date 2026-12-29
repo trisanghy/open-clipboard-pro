@@ -877,12 +877,31 @@ async function copyAsset(item,asset){
 }
 function editCard(card,item){const area=node("textarea");area.value=item.text;const row=node("div",undefined,"row");row.append(btn(tr("Lưu","Save"),()=>run({action:"edit",id:item.id,text:area.value,revision:item.revision}),"primary"),btn(tr("Hủy","Cancel"),()=>render()));card.replaceChildren(area,row);area.focus()}
 function render(){previewEpoch++;previewQueue=[];if(previewObserver)previewObserver.disconnect();previewObserver=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{for(const e of entries){if(!e.isIntersecting)continue;previewObserver.unobserve(e.target);const job=e.target._previewJob;if(job&&job.epoch===previewEpoch)previewQueue.push(job)}pumpPreviews()},{rootMargin:"300px"}):null;for(const u of urls)URL.revokeObjectURL(u);urls=[];items.replaceChildren();const query=$("search").value.toLowerCase();const shown=list.filter(x=>(x.title+" "+x.text+" "+x.app+" "+x.kind+" "+x.assets.map(a=>a.name).join(" ")).toLowerCase().includes(query));if(!shown.length){items.append(node("div",tr("Chưa có mục phù hợp","No matching items"),"empty"));return}
-for(const x of shown){const card=node("article"),head=node("div",undefined,"head"),meta=node("div"),icon=node("span",({Text:"Aa","Rich text":"RT",Image:"IMG",Files:"FILE",Other:"•••"})[x.kind]||"•••","glyph");const title=node("div",x.title,"title");meta.append(title,node("small",x.app||"OCP"));head.append(icon,meta,node("span",x.kind,"pill"));card.append(head);
-let snippet=null;if(x.text){snippet=node("div",x.text,"snippet");card.append(snippet)}const seen=new Set();for(const a of x.assets.filter(a=>a.preview)){const group=a.format==="file"?"file:"+a.index:(a.name.match(/^clipboard-\d+-/)||[a.name])[0];if(seen.has(group))continue;seen.add(group);card.append(autoPreview(x,a))}
-const files=x.assets.filter(a=>a.format==="file");const imageAsset=x.kind==="Image"&&(x.assets.find(a=>a.mediaKind==="image"&&a.mime==="image/png")||x.assets.find(a=>a.mediaKind==="image"));const primaryAssets=files.length?files:(imageAsset?[imageAsset]:[]);for(const a of primaryAssets){const row=node("div",undefined,"row actions");if(files.length>1)row.append(node("small",a.name));row.append(btn(tr("Sao chép","Copy"),()=>copyAsset(x,a)),btn(tr("Tải xuống","Download"),()=>transfer(x,a,false,null)));card.append(row)}
-if(x.assets.length){const details=node("details"),summary=node("summary",tr("Định dạng và tệp gốc","Original formats and files")+" ("+x.assets.length+")");details.append(summary);for(const a of x.assets){const r=node("div",undefined,"asset"),d=node("div");d.append(node("div",a.name),node("small",a.format+" · "+bytes(a.size)));r.append(d,btn(tr("Tải","Download"),()=>transfer(x,a,false,null)));details.append(r)}card.append(details)}
+for(const x of shown){const card=node("article"),head=node("div",undefined,"head"),meta=node("div");
+const files=x.assets.filter(a=>a.format==="file");
+const firstFile=files[0]||null;
+const ext=firstFile&&firstFile.name.includes(".")?firstFile.name.split(".").pop().toUpperCase().slice(0,4):"";
+const glyphText=(x.kind==="Files"&&ext)?ext:({Text:"Aa","Rich text":"RT",Image:"IMG",Files:"FILE",Other:"•••"})[x.kind]||"•••";
+const icon=node("span",glyphText,"glyph");
+const isGenericFileTitle=!x.title||x.title==="Tệp / thư mục"||x.title==="Files / folders";
+const displayTitle=(x.kind==="Files"&&firstFile&&isGenericFileTitle)?(firstFile.name+(files.length>1?" (+"+(files.length-1)+")":"")):x.title;
+const subParts=[x.app||"OCP"];
+if(x.kind==="Files"&&firstFile)subParts.push(files.length>1?(files.length+" "+tr("tệp","files")):bytes(firstFile.size));
+const title=node("div",displayTitle,"title");meta.append(title,node("small",subParts.join(" · ")));
+head.append(icon,meta,node("span",ext||x.kind,"pill"));card.append(head);
+let snippet=null;if(x.text&&x.kind!=="Files"){snippet=node("div",x.text,"snippet");card.append(snippet)}
+const seen=new Set();for(const a of x.assets.filter(a=>a.preview)){const group=a.format==="file"?"file:"+a.index:(a.name.match(/^clipboard-\d+-/)||[a.name])[0];if(seen.has(group))continue;seen.add(group);card.append(autoPreview(x,a))}
+const imageAsset=x.kind==="Image"&&(x.assets.find(a=>a.mediaKind==="image"&&a.mime==="image/png")||x.assets.find(a=>a.mediaKind==="image"));
+if(files.length>1){for(const a of files){const row=node("div",undefined,"row actions");row.append(node("small",a.name+" · "+bytes(a.size)),btn(tr("Tải xuống","Download"),()=>transfer(x,a,false,null)));card.append(row)}}
+if(x.assets.length>1||(x.assets.length===1&&x.kind!=="Files"&&x.kind!=="Image")){const details=node("details"),summary=node("summary",tr("Định dạng và tệp gốc","Original formats and files")+" ("+x.assets.length+")");details.append(summary);for(const a of x.assets){const r=node("div",undefined,"asset"),d=node("div");d.append(node("div",a.name),node("small",a.format+" · "+bytes(a.size)));r.append(d,btn(tr("Tải","Download"),()=>transfer(x,a,false,null)));details.append(r)}card.append(details)}
 if(x.omitted)card.append(node("div",tr("Một số tệp không truy cập được, là thư mục hoặc vượt số định dạng hỗ trợ.","Some files are unavailable, folders or exceed the supported format count."),"hint"));
-const actions=node("div",undefined,"row actions");if(x.text)actions.append(btn(tr("Sao chép","Copy"),()=>copyText(x.text,snippet)));if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),x.title);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Windows?","Delete this item on Windows?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));card.append(actions);items.append(card)}}
+const actions=node("div",undefined,"row actions");
+if(x.kind==="Files"&&files.length===1){actions.append(btn(tr("Tải xuống","Download"),()=>transfer(x,firstFile,false,null),"primary"));if(firstFile.mediaKind==="image")actions.append(btn(tr("Sao chép","Copy"),()=>copyAsset(x,firstFile)))}
+else if(imageAsset){actions.append(btn(tr("Sao chép","Copy"),()=>copyAsset(x,imageAsset),"primary"),btn(tr("Tải xuống","Download"),()=>transfer(x,imageAsset,false,null)))}
+else if(x.text){actions.append(btn(tr("Sao chép","Copy"),()=>copyText(x.text,snippet),"primary"))}
+if(x.editable)actions.append(btn(tr("Sửa","Edit"),()=>editCard(card,x)));
+actions.append(btn(tr("Đổi tên","Rename"),()=>{const v=prompt(tr("Tên mới","New name"),displayTitle);if(v!==null)run({action:"rename",id:x.id,text:v,revision:x.revision})}),btn(tr("Xóa","Delete"),()=>{if(confirm(tr("Xóa mục này trên Windows?","Delete this item on Windows?")))run({action:"delete",id:x.id,revision:x.revision})},"danger"));
+card.append(actions);items.append(card)}}
 $("duration").onclick=()=>{const v=$("minutes").value.trim();if(!/^[0-9]+$/.test(v)||/^0+$/.test(v)){msg(tr("Nhập số phút lớn hơn 0.","Enter positive minutes."),true);return}run({action:"duration",text:v})};$("minutes").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();$("duration").click()}};$("unlimited").onclick=()=>run({action:"duration",text:"0"});$("stop").onclick=()=>{if(confirm(tr("Dừng chia sẻ trên Windows?","Stop sharing on Windows?")))run({action:"stop"})};
 $("add").onclick=()=>{if(input.value.trim())run({action:"add",text:input.value})};$("refresh").onclick=()=>run();$("search").oninput=render;$("upload").onclick=()=>{$("files").value="";$("files").click()};$("folderupload").onclick=()=>$("folders").click();
 const isFileDrag=e=>Array.from(e.dataTransfer?.types||[]).includes("Files");
@@ -1139,6 +1158,7 @@ static int gHoverRow = -1;
 static int gLinkCopyState = 0; // 0=idle, 1=copied, -1=failed
 static int gFirewallState = 0; // 0=idle, 1=allowed, -1=cancelled
 static bool gActiveLayout = false;
+static int gLastLayoutDevCount = 0;
 static std::string gCachedLocalIP;
 static ULONGLONG gLastIPCheck = 0;
 static std::atomic<unsigned> gActiveClients{0};
@@ -1834,6 +1854,8 @@ static bool handleRequest(SOCKET sock, const std::shared_ptr<Session>& s, const 
             Clip c;
             c.uid = makeUUID();
             c.source = L"Open Clipboard Phone";
+            size_t slash = finalPath.find_last_of(L"\\/");
+            c.title = (slash != std::wstring::npos) ? finalPath.substr(slash + 1) : finalPath;
             c.captured = nowStamp();
             c.updated = c.captured;
             c.parts = {{L"files", std::move(drop)}};
@@ -2674,21 +2696,37 @@ static void layoutPhoneDialog(HWND h, bool resizeWindow = false) {
     std::lock_guard<std::mutex> lock(gSession->mutex);
     devCount = (int)gSession->connectedDevices.size();
   }
-  int targetW = activeView ? 460 : 560;
-  int targetH = activeView ? (hasQR ? (660 + (devCount > 0 ? 44 + min(devCount, 3) * 20 : 0))
-                                    : (455 + (gConnectionFailed ? 46 : 0)))
-                           : (showFallback ? 692 : 654);
+  int shownDevs = min(devCount, 5);
+  int devCardH = (devCount > 0) ? (34 + shownDevs * 20 + (devCount > shownDevs ? 18 : 0)) : 0;
+  int durCardYCalc = (hasQR ? 462 : 244) + 10;
+  int devYCalc = durCardYCalc + 98 + (gConnectionFailed ? 92 : 48);
+  int activeBaseH = hasQR ? 660 : (455 + (gConnectionFailed ? 46 : 0));
+  int activeTargetH = (devCount > 0) ? max(activeBaseH, devYCalc + devCardH + 16) : activeBaseH;
 
-  if (resizeWindow || activeView != gActiveLayout) {
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  int maxWorkH = max(480, (int)(work.bottom - work.top) - 16);
+  int targetW = activeView ? 460 : 560;
+  int targetH = min(maxWorkH, activeView ? activeTargetH : (showFallback ? 692 : 654));
+
+  bool devCountChanged = (devCount != gLastLayoutDevCount);
+  if (resizeWindow || activeView != gActiveLayout || devCountChanged) {
+    bool viewChanged = (activeView != gActiveLayout);
     gActiveLayout = activeView;
+    gLastLayoutDevCount = devCount;
     RECT wr{};
     GetWindowRect(h, &wr);
-    int cx = (wr.left + wr.right) / 2;
-    int cy = (wr.top + wr.bottom) / 2;
-    RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int nx = max((int)work.left + 8, min((int)work.right - targetW - 8, cx - targetW / 2));
-    int ny = max((int)work.top + 8, min((int)work.bottom - targetH - 8, cy - targetH / 2));
+    int nx, ny;
+    if (!viewChanged && devCountChanged) {
+      // Keep top-left anchored when growing/shrinking for connected devices, clamping to work area.
+      nx = max((int)work.left + 8, min((int)work.right - targetW - 8, (int)wr.left));
+      ny = max((int)work.top + 8, min((int)work.bottom - targetH - 8, (int)wr.top));
+    } else {
+      int cx = (wr.left + wr.right) / 2;
+      int cy = (wr.top + wr.bottom) / 2;
+      nx = max((int)work.left + 8, min((int)work.right - targetW - 8, cx - targetW / 2));
+      ny = max((int)work.top + 8, min((int)work.bottom - targetH - 8, cy - targetH / 2));
+    }
     SetWindowPos(h, nullptr, nx, ny, targetW, targetH, SWP_NOZORDER | SWP_NOACTIVATE);
   }
 
@@ -2962,8 +3000,9 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
     // Connected devices card
     if (!devs.empty()) {
       int devY = durCardY + 98 + (gConnectionFailed ? 92 : 48);
-      int shown = min((int)devs.size(), 3);
-      RECT devCard{pad, devY, w - pad, devY + 32 + shown * 20};
+      int shown = min((int)devs.size(), 5);
+      int extra = (int)devs.size() - shown;
+      RECT devCard{pad, devY, w - pad, devY + 34 + shown * 20 + (extra > 0 ? 18 : 0)};
       alphaRect(dc, devCard, panelColor(), 255, 12);
       glyph(dc, pad + 20, devY + 16, 36, muted(), false, 0.72f);
       std::wstring devHead = std::wstring(local(L"Thiết bị đã kết nối", L"Connected devices")) + L" (" + std::to_wstring(devs.size()) + L")";
@@ -2972,6 +3011,11 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
         int dy = devY + 30 + i * 20;
         alphaCircle(dc, pad + 18, dy + 8, 3, RGB(86, 204, 126), 255);
         textAt(dc, {pad + 28, dy, w - pad - 12, dy + 18}, fromUtf8(devs[i]), smallFont, inkColor());
+      }
+      if (extra > 0) {
+        int dy = devY + 30 + shown * 20;
+        std::wstring moreStr = L"+" + std::to_wstring(extra) + local(L" thiết bị khác", L" more devices");
+        textAt(dc, {pad + 28, dy, w - pad - 12, dy + 18}, moreStr, smallFont, muted());
       }
     }
   }
@@ -3208,12 +3252,12 @@ static void drawPhoneClipRow(DRAWITEMSTRUCT* d) {
   RECT thumb{card.left + 8, mid - 18, card.left + 44, mid + 18};
   alphaRect(dc, thumb, accent(), 30, 9);
   int k = kindOf(c);
-  if (k == 3 && imagePart(c)) {
+  if ((k == 3 && imagePart(c)) || k == 4) {
     RECT inner = thumb;
     InflateRect(&inner, -2, -2);
-    if (!drawThumb(dc, inner, c)) glyph(dc, (thumb.left + thumb.right) / 2, mid, 33, accent(), false, 0.8f);
+    if (!drawThumb(dc, inner, c)) glyph(dc, (thumb.left + thumb.right) / 2, mid, (k == 4) ? 35 : 33, accent(), false, 0.8f);
   } else {
-    int ic = (k == 4) ? 35 : (k == 3) ? 33 : (k == 1) ? 34 : 2;
+    int ic = (k == 3) ? 33 : (k == 1) ? 34 : 2;
     glyph(dc, (thumb.left + thumb.right) / 2, mid, ic, accent(), false, 0.8f);
   }
 
@@ -3339,6 +3383,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       if (gSession) {
+        int devCount = 0;
+        {
+          std::lock_guard<std::mutex> lock(gSession->mutex);
+          devCount = (int)gSession->connectedDevices.size();
+        }
+        if (devCount != gLastLayoutDevCount) {
+          layoutPhoneDialog(h, true);
+        }
         // Refresh countdown / progress / connected devices smoothly
         InvalidateRect(h, nullptr, FALSE);
       }
@@ -3510,6 +3562,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 static void open() {
   if (gDialog && IsWindow(gDialog)) {
     if (!gSession) rebuildVisibleClips(gDialog);
+    layoutPhoneDialog(gDialog, true);
     ShowWindow(gDialog, SW_SHOW);
     SetForegroundWindow(gDialog);
     return;
@@ -3536,6 +3589,7 @@ static void open() {
                             WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN, x, y, w, h, window, nullptr, wc.hInstance, nullptr);
   if (gDialog) {
     applyWindowIcon(gDialog);
+    layoutPhoneDialog(gDialog, true);
     ShowWindow(gDialog, SW_SHOW);
     SetForegroundWindow(gDialog);
   }
