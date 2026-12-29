@@ -206,7 +206,7 @@ enum {
   S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
   S_SC_LIST = 2140, S_SC_ACTION = 2150, S_SC_KEY = 2141, S_SC_CTRL = 2142, S_SC_ALT = 2143, S_SC_SHIFT = 2144, S_SC_WIN = 2145, S_SC_ENABLE = 2146, S_SC_SAVE = 2147, S_SC_RECORD = 2148, S_SC_RESET = 2149,
   S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH, S_PRIV_BROWSE,
-  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO
+  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO, S_UPDATE_CHECK_LAB
 };
 static int settingsPage = 0, settingsSC = 0, scHoverRow = -1;
 static Shortcut draftSC{};
@@ -898,10 +898,10 @@ static void buildSettings(HWND h) {
   } else if (settingsPage == 6) {
     label(L"Open Clipboard Pro v" OCP_VERSION, 108);
     label(L"Build " OCP_BUILD, 138);
-    row(S_RELEASES, local(L"Mở trang Stable đã xác minh", L"Open verified Stable releases"), 182);
-    row(S_UPDATE_CHECK, local(L"Kiểm tra bản mới ngay", L"Check for updates now"), 224);
-    row(S_AUTO_UPDATE, local(L"Tự động kiểm tra khi ứng dụng đang chạy nền", L"Automatically check while in the background"), 266);
-    label(local(L"Chỉ cài sau khi bạn xác nhận. Bản tải xuống dùng install/windows.ps1 và kiểm checksum SHA-256 trước khi thay thế.", L"Install only after confirmation. Downloads use install/windows.ps1 and verify SHA-256 checksum."), 312, 74);
+    pair(S_UPDATE_CHECK, local(L"Quét bản Stable mới nhất", L"Scan latest Stable"), S_UPDATE_CHECK_LAB, local(L"Quét bản Lab mới nhất", L"Scan latest Lab"), 178);
+    row(S_RELEASES, local(L"Mở trang phát hành GitHub", L"Open GitHub releases"), 222);
+    row(S_AUTO_UPDATE, local(L"Tự động kiểm tra khi ứng dụng đang chạy nền", L"Automatically check while in the background"), 264);
+    label(local(L"Cả bản Lab và Stable đều hỗ trợ quét & cài bản Lab mới nhất (install/windows-preview.ps1) hoặc bản Stable mới nhất (install/windows.ps1) kèm xác minh SHA-256.", L"Both Lab and Stable builds can scan and install the latest Lab (install/windows-preview.ps1) or latest Stable (install/windows.ps1) with SHA-256 verification."), 310, 84);
   } else {
     label(L"Open Clipboard Pro", 108, 26);
     label(L"Trisanghy · MIT · Native Win32 / C++", 138);
@@ -1392,7 +1392,8 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (id == S_PHONE_INFO) { openPhoneManager(); return 0; }
       if (id == S_BACKUP_EXPORT || id == S_BACKUP_IMPORT) { backupDialog(id == S_BACKUP_EXPORT); return 0; }
       if (id == S_DATA_DIR) { auto dir = path.substr(0, path.find_last_of(L"\\")); ShellExecuteW(h, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
-      if (id == S_UPDATE_CHECK) { settingsNotice = local(L"Đang kiểm tra bản Stable…", L"Checking for Stable updates…"); requestUpdateCheck(false); buildSettings(h); return 0; }
+      if (id == S_UPDATE_CHECK) { settingsNotice = local(L"Đang quét bản Stable mới nhất…", L"Scanning latest Stable…"); requestUpdateCheck(false, false); buildSettings(h); return 0; }
+      if (id == S_UPDATE_CHECK_LAB) { settingsNotice = local(L"Đang quét bản Lab mới nhất…", L"Scanning latest Lab…"); requestUpdateCheck(false, true); buildSettings(h); return 0; }
       if (id == S_AUTO_UPDATE) { automaticUpdates = !automaticUpdates; settingsPersist(h, false); return 0; }
       if (id == S_RELEASES || id == S_REPO || id == S_LICENSE) {
         ShellExecuteW(h, L"open",
