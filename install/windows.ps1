@@ -70,30 +70,41 @@ try {
    Set-ItemProperty -Path $runKey -Name 'OpenClipboardPro' -Value "`"$dest`" --background"
   }
  } catch { }
- $legacyDest=Join-Path $env:LOCALAPPDATA 'Open Clipboard Pro\OpenClipboardPro.exe'
+ $legacyDir=Join-Path $env:LOCALAPPDATA 'Open Clipboard Pro'
+ $legacyDest=Join-Path $legacyDir 'OpenClipboardPro.exe'
  if(Test-Path -LiteralPath $legacyDest){
-  try { Copy-Item -LiteralPath $dest -Destination $legacyDest -Force } catch { }
+  try { Remove-Item -LiteralPath $legacyDest -Force -ErrorAction SilentlyContinue } catch { }
  }
- # Permit only this executable on the Private network profile. Windows may show UAC.
+ # Refresh Windows Explorer icon cache so updated app icons appear immediately on Desktop/Start Menu.
  try {
-  $ruleName='OpenClipboardPro-Private-In-TCP'
+  $sig='[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'
+  $shell32=Add-Type -MemberDefinition $sig -Name 'OCPShell32' -Namespace 'Win32' -PassThru -ErrorAction SilentlyContinue
+  if($shell32){ $shell32::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) }
+  $ie4=Join-Path $env:SystemRoot 'System32\ie4uinit.exe'
+  if(Test-Path -LiteralPath $ie4){ Start-Process -FilePath $ie4 -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue }
+ } catch { }
+ # Permit only this executable on LocalSubnet (Private + Public Wi-Fi profiles). Windows may show UAC.
+ try {
+  $ruleName='OpenClipboardPro-LAN-In-TCP'
   $rule=Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
   $filter=if($rule){$rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue}
-  if(-not $rule -or $filter.Program -ne $dest -or $rule.Enabled -ne 'True' -or $rule.Profile -ne 'Private'){
+  if(-not $rule -or $filter.Program -ne $dest -or $rule.Enabled -ne 'True'){
    $quotedDest="'"+$dest.Replace("'","''")+"'"
    $firewallScript=@"
 `$ErrorActionPreference='Stop'
-`$name='OpenClipboardPro-Private-In-TCP'
+`$name='OpenClipboardPro-LAN-In-TCP'
 `$program=$quotedDest
-`$existing=Get-NetFirewallRule -Name `$name -ErrorAction SilentlyContinue
-if(`$existing){Remove-NetFirewallRule -Name `$name}
-New-NetFirewallRule -Name `$name -DisplayName 'Open Clipboard Pro (Private LAN)' -Direction Inbound -Action Allow -Profile Private -Protocol TCP -Program `$program | Out-Null
+foreach(`$old in @('OpenClipboardPro-Private-In-TCP','OpenClipboardPro-LAN-In-TCP')){
+ `$existing=Get-NetFirewallRule -Name `$old -ErrorAction SilentlyContinue
+ if(`$existing){Remove-NetFirewallRule -Name `$old}
+}
+New-NetFirewallRule -Name `$name -DisplayName 'Open Clipboard Pro (LAN)' -Direction Inbound -Action Allow -Profile Private,Public -RemoteAddress LocalSubnet -Protocol TCP -Program `$program | Out-Null
 "@
    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($firewallScript))
    $permission=Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Wait -PassThru
-   if($permission.ExitCode -ne 0){Write-Warning 'Private LAN firewall permission was not granted.'}
+   if($permission.ExitCode -ne 0){Write-Warning 'LAN firewall permission was not granted.'}
   }
- } catch { Write-Warning 'Private LAN firewall permission was not granted. LAN sharing may require firewall approval.' }
+ } catch { Write-Warning 'LAN firewall permission was not granted. Local QR sharing may require firewall approval.' }
  Start-Process $dest
  Write-Host "Installed $($r.tag_name): $dest"
 } finally {

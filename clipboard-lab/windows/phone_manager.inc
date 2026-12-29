@@ -48,7 +48,8 @@ enum {
   ID_SWITCH_MODE = 2816,
   ID_STOP = 2817,
   ID_RETRY = 2818,
-  ID_LAN_PAIR = 2819
+  ID_LAN_PAIR = 2819,
+  ID_FIREWALL = 2820
 };
 
 static constexpr size_t kMaxTextBytes = 65536;
@@ -1136,11 +1137,48 @@ static std::set<std::wstring> gSelectedUIDs;
 static std::vector<size_t> gVisibleClipIdx;
 static int gHoverRow = -1;
 static int gLinkCopyState = 0; // 0=idle, 1=copied, -1=failed
+static int gFirewallState = 0; // 0=idle, 1=allowed, -1=cancelled
 static bool gActiveLayout = false;
 static std::string gCachedLocalIP;
 static ULONGLONG gLastIPCheck = 0;
 static std::atomic<unsigned> gActiveClients{0};
 static HFONT gBoldFont = nullptr, gMonoFont = nullptr;
+
+static void onThumbReady() {
+  if (gDialog && IsWindow(gDialog)) {
+    HWND lb = GetDlgItem(gDialog, ID_LIST);
+    if (lb && IsWindowVisible(lb)) InvalidateRect(lb, nullptr, FALSE);
+  }
+}
+
+static bool allowLanFirewallRule(HWND owner) {
+  wchar_t exe[MAX_PATH]{};
+  DWORD len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (!len || len >= MAX_PATH) return false;
+  std::wstring p(exe, len);
+  if (p.find(L'"') != std::wstring::npos) return false;
+  std::wstring params =
+      L"/c netsh advfirewall firewall delete rule name=\"Open Clipboard Pro (LAN)\" & "
+      L"netsh advfirewall firewall delete rule name=\"OpenClipboardPro-Private-In-TCP\" & "
+      L"netsh advfirewall firewall add rule name=\"Open Clipboard Pro (LAN)\" dir=in action=allow "
+      L"program=\"" + p + L"\" protocol=TCP profile=private,public remoteip=localsubnet";
+  SHELLEXECUTEINFOW sei{};
+  sei.cbSize = sizeof(sei);
+  sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+  sei.hwnd = owner;
+  sei.lpVerb = L"runas";
+  sei.lpFile = L"cmd.exe";
+  sei.lpParameters = params.c_str();
+  sei.nShow = SW_HIDE;
+  if (!ShellExecuteExW(&sei)) return false;
+  DWORD exitCode = 1;
+  if (sei.hProcess) {
+    WaitForSingleObject(sei.hProcess, 15000);
+    GetExitCodeProcess(sei.hProcess, &exitCode);
+    CloseHandle(sei.hProcess);
+  }
+  return exitCode == 0;
+}
 
 static std::string currentLocalIP(bool force = false) {
   ULONGLONG now = GetTickCount64();
@@ -2045,8 +2083,17 @@ static DWORD WINAPI serverLoop(void* ctx) {
     int n = select(0, &f, nullptr, nullptr, &tv);
     if (n < 0) break;
     if (n == 0) continue;
-    SOCKET client = accept(s->listener, nullptr, nullptr);
+    sockaddr_in peer{};
+    int plen = sizeof(peer);
+    SOCKET client = accept(s->listener, (sockaddr*)&peer, &plen);
     if (client == INVALID_SOCKET) continue;
+    uint32_t peerIP = ntohl(peer.sin_addr.s_addr);
+    bool isLoopback = ((peerIP >> 24) == 127);
+    if (s->effectiveMode == MODE_INTERNET) {
+      if (!isLoopback) { closesocket(client); continue; }
+    } else {
+      if (!isPrivateIPv4(peerIP) && !isLoopback) { closesocket(client); continue; }
+    }
     if (gActiveClients.fetch_add(1) >= 40) {
       gActiveClients.fetch_sub(1);
       closesocket(client);
@@ -2463,6 +2510,7 @@ static std::shared_ptr<Session> createLocalListener(const std::string& bindIP, b
   addr.sin_family = AF_INET;
   if (InetPtonA(AF_INET, bindIP.c_str(), &addr.sin_addr) != 1) return fail();
   if (!isPrivateIPv4(ntohl(addr.sin_addr.s_addr)) && !(allowLoopback && bindIP == "127.0.0.1")) return fail();
+  if (!allowLoopback) addr.sin_addr.s_addr = htonl(INADDR_ANY);
   BOOL excl = TRUE;
   setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&excl, sizeof(excl));
   if (bind(listener, (sockaddr*)&addr, sizeof(addr)) != 0 || listen(listener, 32) != 0) return fail();
@@ -2497,6 +2545,7 @@ static void stop() {
   gQR.clear();
   gQRUrl.clear();
   gLinkCopyState = 0;
+  gFirewallState = 0;
   gConnectionFailed = false;
 }
 
@@ -2533,6 +2582,7 @@ static void startSession(bool allowDownload) {
   gConnectionFailed = false;
   gNotice.clear();
   gLinkCopyState = 0;
+  gFirewallState = 0;
 
   if (resolved == MODE_LOCAL) {
     s->address = "http://" + bindIP + ":" + std::to_string(s->port) + "/#" + s->token;
@@ -2597,7 +2647,7 @@ static void rebuildVisibleClips(HWND dlg = nullptr) {
       SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
       SendMessageW(lb, LB_RESETCONTENT, 0, 0);
       for (size_t idx : gVisibleClipIdx) {
-        std::wstring s = displayLabel(history[idx]);
+        std::wstring s = displayLabelPreview(history[idx], 140);
         if (s.size() > 140) s.resize(140);
         SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)s.c_str());
       }
@@ -2682,7 +2732,10 @@ static void layoutPhoneDialog(HWND h, bool resizeWindow = false) {
 
   // Active controls
   int qrBottom = hasQR ? 462 : 244;
-  place(ID_COPY_LINK, pad, 420, innerW, 36, activeView && hasQR);
+  int halfW = (innerW - 8) / 2;
+  bool isLocalQR = activeView && hasQR && gSession && gSession->effectiveMode == MODE_LOCAL;
+  place(ID_COPY_LINK, pad, 420, isLocalQR ? halfW : innerW, 36, activeView && hasQR);
+  place(ID_FIREWALL, pad + halfW + 8, 420, halfW, 36, isLocalQR);
 
   int durCardY = qrBottom + 10;
   place(ID_MINUTES, pad + 20, durCardY + 44, 58, 28, activeView);
@@ -2690,7 +2743,6 @@ static void layoutPhoneDialog(HWND h, bool resizeWindow = false) {
   place(ID_UNLIMITED, pad + 260, durCardY + 40, innerW - 272, 36, activeView);
 
   int actY = durCardY + 98;
-  int halfW = (innerW - 8) / 2;
   place(ID_SWITCH_MODE, pad, actY, halfW, 38, activeView);
   place(ID_STOP, pad + halfW + 8, actY, halfW, 38, activeView);
   place(ID_RETRY, pad, actY + 46, innerW, 36, activeView && gConnectionFailed);
@@ -2701,6 +2753,7 @@ static void layoutPhoneDialog(HWND h, bool resizeWindow = false) {
   EnableWindow(GetDlgItem(h, ID_SEL_ALL), hasUnselectedVisible());
   EnableWindow(GetDlgItem(h, ID_SEL_CLEAR), !gSelectedUIDs.empty());
   EnableWindow(GetDlgItem(h, ID_COPY_LINK), hasQR);
+  EnableWindow(GetDlgItem(h, ID_FIREWALL), isLocalQR);
 
   InvalidateRect(h, nullptr, FALSE);
 }
@@ -2846,7 +2899,7 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
       textAt(dc, {pad + 108, infoY + 2, w - pad, infoY + 20}, statusStr, smallFont, conn ? RGB(86, 204, 126) : muted(), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
       textAt(dc, {pad, infoY + 21, w - pad, infoY + 38},
              em == MODE_INTERNET ? local(L"Quét mã QR để kết nối ngay qua Cloudflare HTTPS.", L"Scan QR to connect directly over Cloudflare HTTPS.")
-                                 : local(L"Cùng Wi-Fi (Mạng riêng tư) rồi quét QR · Hoặc chọn Internet.", L"Same Wi-Fi (Private network) then scan QR · Or switch to Internet."),
+                                 : local(L"Cùng Wi-Fi rồi quét QR · Nếu bị chặn, nhấn Mở tường lửa LAN.", L"Same Wi-Fi then scan QR · If blocked, click Allow LAN firewall."),
              smallFont, muted(), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else {
       // Cloudflared / Connecting / Failed progress card
@@ -2925,6 +2978,7 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
 }
 
 static LRESULT CALLBACK phoneListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+  static int wheelCarry = 0;
   if (m == WM_ERASEBKGND) {
     HDC dc = (HDC)w;
     RECT rc{};
@@ -2938,6 +2992,10 @@ static LRESULT CALLBACK phoneListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UI
       solid(dc, rem, panelColor());
     }
     return 1;
+  }
+  if (m == WM_MOUSEWHEEL) {
+    handleSmoothListWheel(h, w, wheelCarry);
+    return 0;
   }
   if (m == WM_MOUSEMOVE) {
     TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
@@ -2977,7 +3035,10 @@ static LRESULT CALLBACK phoneListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UI
     }
     return 0;
   }
-  if (m == WM_NCDESTROY) RemoveWindowSubclass(h, phoneListSubclass, 71);
+  if (m == WM_NCDESTROY) {
+    wheelCarry = 0;
+    RemoveWindowSubclass(h, phoneListSubclass, 71);
+  }
   return DefSubclassProc(h, m, w, l);
 }
 
@@ -3091,6 +3152,10 @@ static void drawPhoneButton(DRAWITEMSTRUCT* d) {
   else if (id == ID_COPY_LINK) {
     icon = (gLinkCopyState == 1) ? 28 : 24;
     labelTxt = (gLinkCopyState == 1) ? local(L"Đã sao chép link", L"Link copied") : local(L"Sao chép link", L"Copy link");
+  } else if (id == ID_FIREWALL) {
+    icon = (gFirewallState == 1) ? 28 : 40;
+    labelTxt = (gFirewallState == 1) ? local(L"Đã mở tường lửa LAN", L"LAN firewall allowed")
+                                     : local(L"Mở tường lửa LAN", L"Allow LAN firewall");
   } else if (id == ID_APPLY_DUR) { icon = 28; labelTxt = local(L"Áp dụng", L"Apply"); }
   else if (id == ID_UNLIMITED) { icon = 32; labelTxt = local(L"Không giới hạn", L"Unlimited"); }
   else if (id == ID_SWITCH_MODE) {
@@ -3152,7 +3217,7 @@ static void drawPhoneClipRow(DRAWITEMSTRUCT* d) {
     glyph(dc, (thumb.left + thumb.right) / 2, mid, ic, accent(), false, 0.8f);
   }
 
-  std::wstring title = displayLabel(c);
+  std::wstring title = displayLabelPreview(c, 180);
   for (auto& ch : title) if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
   textAt(dc, {card.left + 54, card.top + 6, card.right - 38, mid + 3}, title, uiFont, inkColor());
   std::wstring sub = std::wstring(typeLabel(k)) + L" · " + (c.source.empty() ? L"OCP" : c.source);
@@ -3207,6 +3272,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
       // Active controls
       sb(h, ID_COPY_LINK, local(L"Sao chép link", L"Copy link"), 0, 0, 400, 36);
+      sb(h, ID_FIREWALL, local(L"Mở tường lửa LAN", L"Allow LAN firewall"), 0, 0, 200, 36);
       HWND minEdit = themedChild(h, L"EDIT", std::to_wstring(gDurationMinutes), ES_NUMBER | ES_CENTER | WS_TABSTOP, ID_MINUTES, 0, 0, 58, 28);
       SendMessageW(minEdit, EM_SETLIMITTEXT, 4, 0);
       sb(h, ID_APPLY_DUR, local(L"Áp dụng", L"Apply"), 0, 0, 120, 36);
@@ -3359,6 +3425,18 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         bool ok = copyTextTransient(fromUtf8(gQRUrl));
         gLinkCopyState = ok ? 1 : -1;
         InvalidateRect(GetDlgItem(h, ID_COPY_LINK), nullptr, FALSE);
+        return 0;
+      }
+      if (id == ID_FIREWALL && gSession && gSession->effectiveMode == MODE_LOCAL) {
+        bool ok = allowLanFirewallRule(h);
+        gFirewallState = ok ? 1 : -1;
+        InvalidateRect(GetDlgItem(h, ID_FIREWALL), nullptr, FALSE);
+        if (!ok) {
+          MessageBoxW(h,
+                      local(L"Chưa cấp quyền tường lửa LAN. Hãy chọn Có (Yes) ở hộp thoại UAC hoặc chuyển sang chế độ Internet.",
+                            L"LAN firewall rule was not added. Accept the UAC prompt or switch to Internet mode."),
+                      L"Open Clipboard Pro", MB_OK | MB_ICONWARNING);
+        }
         return 0;
       }
       if (id == ID_APPLY_DUR) {

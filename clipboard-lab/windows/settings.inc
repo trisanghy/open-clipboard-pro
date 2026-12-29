@@ -383,6 +383,7 @@ static void refreshPrivacyList(HWND h) {
 }
 
 static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+  static int wheelCarry = 0;
   if (m == WM_ERASEBKGND) {
     HDC dc = (HDC)w;
     RECT rc{};
@@ -393,6 +394,10 @@ static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, 
     int usedBottom = (cnt > top && itemH > 0) ? (cnt - top) * itemH : 0;
     if (usedBottom < rc.bottom) solid(dc, {0, usedBottom, rc.right, rc.bottom}, baseColor());
     return 1;
+  }
+  if (m == WM_MOUSEWHEEL) {
+    handleSmoothListWheel(h, w, wheelCarry);
+    return 0;
   }
   if (m == WM_MOUSEMOVE) {
     TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
@@ -427,7 +432,10 @@ static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, 
     }
     return 0;
   }
-  if (m == WM_NCDESTROY) RemoveWindowSubclass(h, privacyListSubclass, 75);
+  if (m == WM_NCDESTROY) {
+    wheelCarry = 0;
+    RemoveWindowSubclass(h, privacyListSubclass, 75);
+  }
   return DefSubclassProc(h, m, w, l);
 }
 
