@@ -4,7 +4,12 @@ on:
     branches: [main]
     paths:
       - 'install/**'
-      - '.github/workflows/validate-installers.yml'
+      - '.github/workflows/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'install/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 permissions:
   contents: read
