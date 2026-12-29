@@ -1,0 +1,159 @@
+name: Release Open Clipboard Pro Stable
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 0.3.2)'
+        required: true
+        type: string
+      mac_run_id:
+        description: 'Optional macOS CI run ID (blank = latest passing run on main)'
+        required: false
+        type: string
+      win_run_id:
+        description: 'Optional Windows CI run ID (blank = latest passing run on main)'
+        required: false
+        type: string
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: ocp-release-stable-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve verified CI artifacts and publish Stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_MAC_RUN_ID: ${{ inputs.mac_run_id }}
+          INPUT_WIN_RUN_ID: ${{ inputs.win_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version: '$version' (expected X.Y.Z)" >&2
+            exit 1
+          fi
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; exiting cleanly (idempotent)."
+            exit 0
+          fi
+
+          find_latest_run_with_artifact() {
+            local artifact_name="$1"
+            local runs_json
+            runs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=main&status=success&per_page=50" --jq '.workflow_runs[].id')"
+            for rid in $runs_json; do
+              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$rid/artifacts" \
+                --jq --arg name "$artifact_name" '.artifacts[] | select(.name==$name and .expired==false) | .id' | grep -q .; then
+                echo "$rid"
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          mac_run="$INPUT_MAC_RUN_ID"
+          if [[ -z "$mac_run" ]]; then
+            mac_run="$(find_latest_run_with_artifact 'clipboard-lab-macos')"
+          fi
+          if [[ -z "$mac_run" ]]; then
+            echo "Could not find a passing macOS run with non-expired clipboard-lab-macos artifact." >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$mac_run" \
+            | jq -e '.status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null
+
+          win_run="$INPUT_WIN_RUN_ID"
+          win_artifact=""
+          if [[ -n "$win_run" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$win_run" \
+              | jq -e '.status=="completed" and .conclusion=="success" and .head_branch=="main"' >/dev/null
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$win_run/artifacts" \
+              --jq '.artifacts[] | select(.name=="windows-ui-compiled" and .expired==false) | .id' | grep -q .; then
+              win_artifact="windows-ui-compiled"
+            elif gh api "repos/$GITHUB_REPOSITORY/actions/runs/$win_run/artifacts" \
+              --jq '.artifacts[] | select(.name=="clipboard-windows-tested" and .expired==false) | .id' | grep -q .; then
+              win_artifact="clipboard-windows-tested"
+            else
+              echo "Specified win_run_id=$win_run has neither windows-ui-compiled nor clipboard-windows-tested." >&2
+              exit 1
+            fi
+          else
+            if win_run="$(find_latest_run_with_artifact 'windows-ui-compiled')"; then
+              win_artifact="windows-ui-compiled"
+            elif win_run="$(find_latest_run_with_artifact 'clipboard-windows-tested')"; then
+              win_artifact="clipboard-windows-tested"
+            else
+              echo "Could not find a passing Windows run with non-expired artifact." >&2
+              exit 1
+            fi
+          fi
+
+          win_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$win_run" --jq '.head_sha')"
+          echo "Using mac_run=$mac_run and win_run=$win_run ($win_artifact, sha=$win_sha) for $tag"
+
+          mkdir -p stage/mac stage/win release
+          gh run download "$mac_run" -n clipboard-lab-macos -D stage/mac
+          gh run download "$win_run" -n "$win_artifact" -D stage/win
+
+          if [[ ! -s stage/win/OpenClipboardPro-i686.exe ]] \
+            || [[ ! -s stage/win/OpenClipboardPro-x86_64.exe ]] \
+            || [[ ! -s stage/win/OpenClipboardPro-x86_64-setup.exe ]] \
+            || [[ ! -s stage/win/SHA256SUMS.txt ]]; then
+            echo "Primary Windows artifact incomplete; trying fallback clipboard-windows-tested..."
+            rm -rf stage/win && mkdir -p stage/win
+            fallback_run="$(find_latest_run_with_artifact 'clipboard-windows-tested')"
+            gh run download "$fallback_run" -n clipboard-windows-tested -D stage/win
+            win_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$fallback_run" --jq '.head_sha')"
+          fi
+
+          (cd stage/mac && sha256sum -c OpenClipboardPro-universal.dmg.sha256)
+          (cd stage/win && sha256sum -c SHA256SUMS.txt)
+
+          cp stage/mac/OpenClipboardPro-universal.dmg stage/mac/OpenClipboardPro-universal.dmg.sha256 release/
+          cp stage/win/OpenClipboardPro-i686.exe stage/win/OpenClipboardPro-x86_64.exe stage/win/OpenClipboardPro-x86_64-setup.exe release/
+          (
+            cd release
+            for arch in i686 x86_64; do
+              zip -j "OpenClipboardPro-$arch-portable.zip" "OpenClipboardPro-$arch.exe"
+            done
+            sha256sum \
+              OpenClipboardPro-i686.exe \
+              OpenClipboardPro-x86_64.exe \
+              OpenClipboardPro-x86_64-setup.exe \
+              OpenClipboardPro-i686-portable.zip \
+              OpenClipboardPro-x86_64-portable.zip > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          notes_file="docs/RELEASE-STABLE-$version.md"
+          create_args=("$tag" release/* --latest --title "Open Clipboard Pro $tag Stable")
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            create_args+=(--target "$win_sha")
+          fi
+          if [[ -f "$notes_file" ]]; then
+            create_args+=(--notes-file "$notes_file")
+          else
+            create_args+=(--generate-notes)
+          fi
+          gh release create "${create_args[@]}"
