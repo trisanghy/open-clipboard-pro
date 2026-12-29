@@ -206,7 +206,7 @@ enum {
   S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
   S_SC_LIST = 2140, S_SC_ACTION = 2150, S_SC_KEY = 2141, S_SC_CTRL = 2142, S_SC_ALT = 2143, S_SC_SHIFT = 2144, S_SC_WIN = 2145, S_SC_ENABLE = 2146, S_SC_SAVE = 2147, S_SC_RECORD = 2148, S_SC_RESET = 2149,
   S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH, S_PRIV_BROWSE,
-  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO, S_UPDATE_CHECK_LAB, S_PRIV_SAVE
+  S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO, S_UPDATE_CHECK_LAB, S_PRIV_SAVE, S_PRIV_SKIP_CREATIVE, S_PRIV_DEFER_CREATIVE, S_PRIV_KEEP_VECTOR
 };
 static int settingsPage = 0, settingsSC = 0, scHoverRow = -1;
 static Shortcut draftSC{};
@@ -728,6 +728,9 @@ static bool isSettingsToggle(int id, bool& checkedOut) {
   if (id == S_SC_WIN) { checkedOut = (draftSC.mods & MOD_WIN) != 0; return true; }
   if (id == S_SC_ENABLE) { checkedOut = draftSC.enabled; return true; }
   if (id == S_PRIV_PAUSE) { checkedOut = paused; return true; }
+  if (id == S_PRIV_SKIP_CREATIVE) { checkedOut = skipCreativeApps; return true; }
+  if (id == S_PRIV_DEFER_CREATIVE) { checkedOut = deferCreativeCapture; return true; }
+  if (id == S_PRIV_KEEP_VECTOR) { checkedOut = preserveCreativeVectors; return true; }
   if (id == S_AUTO_UPDATE) { checkedOut = automaticUpdates; return true; }
   return false;
 }
@@ -871,25 +874,28 @@ static void buildSettings(HWND h) {
     }
   } else if (settingsPage == 4) {
     if (privacyApps.empty()) scanPrivacyApps();
-    row(S_PRIV_PAUSE, local(L"Tạm dừng ghi nhận & LAN", L"Pause capture & LAN"), 108);
+    row(S_PRIV_PAUSE, local(L"Tạm dừng ghi nhận & LAN", L"Pause capture & LAN"), 104);
+    row(S_PRIV_SKIP_CREATIVE, local(L"Bỏ qua app đồ họa (Illustrator, Photoshop…)", L"Skip creative apps (Illustrator, Photoshop…)"), 140);
+    row(S_PRIV_DEFER_CREATIVE, local(L"Chờ rời app / 1,8s mới chụp ảnh từ app đồ họa", L"Defer heavy image capture from creative apps"), 176);
+    row(S_PRIV_KEEP_VECTOR, local(L"Lưu thêm định dạng vector gốc (PDF/AI)", L"Keep native vector formats (PDF/AI)"), 212);
     size_t exCount = parseExcludedList().size();
     wstring privHead = wstring(local(L"Loại trừ ứng dụng", L"Excluded applications")) + L" (" + to_wstring(exCount) + L")";
-    sl(h, privHead, x + 4, 152, w - 216, 24);
-    sb(h, S_PRIV_BROWSE, local(L"Chọn .exe…", L"Browse…"), x + w - 208, 148, 104, 28);
-    sb(h, S_PRIV_REFRESH, local(L"Quét lại", L"Refresh"), x + w - 96, 148, 96, 28);
-    HWND e = settingChild(h, L"EDIT", privacyFilter, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 182, w - 168, 28);
+    sl(h, privHead, x + 4, 252, w - 216, 24);
+    sb(h, S_PRIV_BROWSE, local(L"Chọn .exe…", L"Browse…"), x + w - 208, 248, 104, 28);
+    sb(h, S_PRIV_REFRESH, local(L"Quét lại", L"Refresh"), x + w - 96, 248, 96, 28);
+    HWND e = settingChild(h, L"EDIT", privacyFilter, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S_EXCLUDED, x, 282, w - 168, 28);
     SendMessageW(e, EM_SETLIMITTEXT, 200, 0);
     SendMessageW(e, EM_SETCUEBANNER, TRUE, (LPARAM)local(L"Tìm ứng dụng hoặc nhập tên .exe…", L"Search apps or type .exe…"));
-    sb(h, S_EXCLUDED_SAVE, local(L"Thêm", L"Add"), x + w - 160, 180, 76, 32);
-    sb(h, S_PRIV_SAVE, local(L"Lưu", L"Save"), x + w - 76, 180, 76, 32);
-    HWND lb = settingChild(h, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, S_PRIV_LIST, x, 218, w, 198);
+    sb(h, S_EXCLUDED_SAVE, local(L"Thêm", L"Add"), x + w - 160, 280, 76, 32);
+    sb(h, S_PRIV_SAVE, local(L"Lưu", L"Save"), x + w - 76, 280, 76, 32);
+    HWND lb = settingChild(h, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, S_PRIV_LIST, x, 318, w, 160);
     SendMessageW(lb, LB_SETITEMHEIGHT, 0, 42);
     SetWindowSubclass(lb, privacyListSubclass, 75, 0);
     applyDarkScrollbar(lb);
     refreshPrivacyList(h);
-    label(local(L"Tích chọn là tự lưu ngay (hoặc bấm Lưu). Dữ liệu riêng tư Windows, trình quản lý mật khẩu & app đồ họa Adobe luôn được bảo vệ.",
-                L"Selections auto-save immediately (or click Save). Windows privacy markers, password managers & Adobe creative apps are always protected."), 422, 42);
-    pair(S_BULK, local(L"Chọn nhiều mục xóa…", L"Bulk delete…"), S_CLEAR, local(L"Xóa lịch sử thường", L"Clear unpinned"), 472);
+    label(local(L"Mọi thay đổi đều tự lưu ngay (hoặc bấm Lưu). Dữ liệu riêng tư Windows & trình quản lý mật khẩu luôn được bảo vệ.",
+                L"All changes auto-save immediately (or click Save). Windows privacy markers & password managers are always protected."), 486, 36);
+    pair(S_BULK, local(L"Chọn nhiều mục xóa…", L"Bulk delete…"), S_CLEAR, local(L"Xóa lịch sử thường", L"Clear unpinned"), 528);
   } else if (settingsPage == 5) {
     label(local(L"Đồng bộ thiết bị", L"Device sync"), 108);
     row(S_LAN, livePaired ? local(L"Đã ghép đôi · Quản lý Wi-Fi / LAN", L"Paired · Manage Wi-Fi / LAN") : local(L"Ghép đôi Wi-Fi / LAN", L"Pair Wi-Fi / LAN"), 134);
@@ -1334,6 +1340,9 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       if (id == S_PRIV_PAUSE) { SendMessageW(window, WM_COMMAND, PAUSE, 0); InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
+      if (id == S_PRIV_SKIP_CREATIVE) { skipCreativeApps = !skipCreativeApps; writeVisualPrefs(); settingsNotice = local(L"Đã lưu thiết lập app đồ họa", L"Saved creative app setting"); buildSettings(h); return 0; }
+      if (id == S_PRIV_DEFER_CREATIVE) { deferCreativeCapture = !deferCreativeCapture; writeVisualPrefs(); settingsNotice = local(L"Đã lưu chế độ chờ chụp đồ họa", L"Saved deferred capture setting"); buildSettings(h); return 0; }
+      if (id == S_PRIV_KEEP_VECTOR) { preserveCreativeVectors = !preserveCreativeVectors; writeVisualPrefs(); settingsNotice = local(L"Đã lưu tùy chọn định dạng vector", L"Saved native vector setting"); buildSettings(h); return 0; }
       if (id == S_PRIV_BROWSE) {
         wchar_t fileBuf[MAX_PATH]{};
         OPENFILENAMEW ofn{};
