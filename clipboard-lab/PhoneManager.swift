@@ -89,6 +89,9 @@ struct OCPPrivacySettings: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Toggle(store.tr("Ignore concealed, transient and Handoff data"),isOn:$store.skipPrivate)
+            Toggle(store.local("Bỏ qua app đồ họa (Illustrator, Photoshop…)","Skip creative apps (Illustrator, Photoshop…)"),isOn:$store.skipCreativeApps)
+            Toggle(store.local("Chờ rời app / 1,8s mới chụp ảnh từ app đồ họa","Defer heavy image capture from creative apps"),isOn:$store.deferCreativeCapture)
+            Toggle(store.local("Lưu thêm định dạng vector gốc (PDF/AI)","Keep native vector formats (PDF/AI)"),isOn:$store.preserveCreativeVectors)
             Divider()
             Text(store.local("Không ghi clipboard từ các app này","Ignore clipboard from these apps")).font(.headline)
             HStack {
