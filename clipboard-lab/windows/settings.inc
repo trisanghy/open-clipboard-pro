@@ -204,11 +204,11 @@ enum {
   S_MODE = 2030, S_PALETTE = 2040, S_ACCENT = 2070, S_ACCENT_CUSTOM = 2080, S_APP_CUSTOM, S_RESET,
   S_WALL, S_WALL_REMOVE, S_WALL_MINUS, S_WALL_PLUS, S_FONT_MINUS, S_FONT_PLUS, S_ROW_MINUS, S_ROW_PLUS, S_OP_MINUS, S_OP_PLUS,
   S_SOUND = 2100, S_SOUND_THEME, S_VOL_MINUS, S_VOL_PLUS, S_CUE = 2110, S_SAMPLE = 2120, S_SYSTEM_SOUND = 2130,
-  S_SC_ACTION = 2140, S_SC_KEY, S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN, S_SC_ENABLE, S_SC_SAVE, S_SC_RECORD, S_SC_RESET,
+  S_SC_ACTION = 2140, S_SC_KEY, S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN, S_SC_ENABLE, S_SC_SAVE, S_SC_RECORD, S_SC_RESET, S_SC_LIST,
   S_PRIV_PAUSE = 2160, S_EXCLUDED, S_EXCLUDED_SAVE, S_CLEAR, S_BULK, S_PRIV_LIST, S_PRIV_REFRESH, S_PRIV_BROWSE,
   S_LAN = 2180, S_BACKUP_EXPORT, S_BACKUP_IMPORT, S_DATA_DIR, S_RELEASES, S_UPDATE_CHECK, S_AUTO_UPDATE, S_LICENSE, S_REPO, S_PHONE_INFO
 };
-static int settingsPage = 0, settingsSC = 0;
+static int settingsPage = 0, settingsSC = 0, scHoverRow = -1;
 static Shortcut draftSC{};
 static wstring settingsNotice;
 static HFONT settingsHead = nullptr;
@@ -528,6 +528,115 @@ static LRESULT CALLBACK privacyListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, 
   return DefSubclassProc(h, m, w, l);
 }
 
+static wstring shortcutComboText(const Shortcut& s) {
+  wstring t;
+  if (s.mods & MOD_CONTROL) t += L"Ctrl+";
+  if (s.mods & MOD_ALT) t += L"Alt+";
+  if (s.mods & MOD_SHIFT) t += L"Shift+";
+  if (s.mods & MOD_WIN) t += L"Win+";
+  return t + keyName(s.key);
+}
+
+static LRESULT CALLBACK shortcutListSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+  static int wheelCarry = 0;
+  if (m == WM_ERASEBKGND) {
+    HDC dc = (HDC)w;
+    RECT rc{};
+    GetClientRect(h, &rc);
+    int cnt = (int)SendMessageW(h, LB_GETCOUNT, 0, 0);
+    int top = (int)SendMessageW(h, LB_GETTOPINDEX, 0, 0);
+    int itemH = (int)SendMessageW(h, LB_GETITEMHEIGHT, 0, 0);
+    int usedBottom = (cnt > top && itemH > 0) ? (cnt - top) * itemH : 0;
+    if (usedBottom < rc.bottom) solid(dc, {0, usedBottom, rc.right, rc.bottom}, baseColor());
+    return 1;
+  }
+  if (m == WM_MOUSEWHEEL) {
+    handleSmoothListWheel(h, w, wheelCarry);
+    return 0;
+  }
+  if (m == WM_MOUSEMOVE) {
+    TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
+    TrackMouseEvent(&t);
+    LRESULT hit = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+    int row = HIWORD(hit) ? -1 : LOWORD(hit);
+    if (row != scHoverRow) {
+      int old = scHoverRow;
+      scHoverRow = row;
+      RECT rr{};
+      if (old >= 0 && SendMessageW(h, LB_GETITEMRECT, old, (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+      if (row >= 0 && SendMessageW(h, LB_GETITEMRECT, row, (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+    }
+  }
+  if (m == WM_MOUSELEAVE) {
+    int old = scHoverRow;
+    scHoverRow = -1;
+    RECT rr{};
+    if (old >= 0 && SendMessageW(h, LB_GETITEMRECT, old, (LPARAM)&rr) != LB_ERR) InvalidateRect(h, &rr, FALSE);
+  }
+  if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) {
+    LRESULT hit = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+    if (!HIWORD(hit) && LOWORD(hit) < shortcuts.size()) {
+      int row = (int)LOWORD(hit);
+      int px = (short)LOWORD(l);
+      RECT rc{};
+      GetClientRect(h, &rc);
+      HWND parent = GetParent(h);
+      settingsSC = row;
+      draftSC = shortcuts[row];
+      if (m == WM_LBUTTONDOWN && px <= 38) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
+        Shortcut next = shortcuts[row];
+        next.enabled = !next.enabled;
+        bool ok = applyShortcut(row, next);
+        draftSC = shortcuts[row];
+        if (ok) {
+          settingsNotice = next.enabled
+            ? (local(L"Đã bật ", L"Enabled ") + scAction(shortcuts[row]) + L" (" + shortcutComboText(shortcuts[row]) + L")")
+            : (local(L"Đã tắt ", L"Disabled ") + scAction(shortcuts[row]));
+        } else {
+          settingsNotice = local(L"Phím tắt bị trùng hoặc hệ thống đang giữ", L"Shortcut conflicts or is reserved by Windows");
+        }
+        InvalidateRect(h, nullptr, FALSE);
+        if (HWND btn = GetDlgItem(parent, S_SC_ENABLE)) InvalidateRect(btn, nullptr, FALSE);
+        InvalidateRect(parent, nullptr, FALSE);
+        refresh();
+        return 0;
+      }
+      if (m == WM_LBUTTONDBLCLK || px >= rc.right - 134) {
+        suspendShortcuts();
+        settingsRecordingShortcut = true;
+        settingsNotice = local(L"Nhấn tổ hợp phím mới cho ", L"Press new shortcut for ") + scAction(shortcuts[row]) + local(L" (Esc hủy)…", L" (Esc cancel)…");
+        InvalidateRect(h, nullptr, FALSE);
+        if (HWND rec = GetDlgItem(parent, S_SC_RECORD)) {
+          SetWindowTextW(rec, local(L"Nhấn tổ hợp phím… (Esc hủy)", L"Press keys… (Esc cancel)"));
+          InvalidateRect(rec, nullptr, FALSE);
+        }
+        InvalidateRect(parent, nullptr, FALSE);
+        SetFocus(parent);
+        return 0;
+      }
+      if (settingsRecordingShortcut) {
+        settingsRecordingShortcut = false;
+        registerShortcuts();
+        if (HWND rec = GetDlgItem(parent, S_SC_RECORD)) {
+          SetWindowTextW(rec, local(L"Ghi phím từ bàn phím…", L"Record from keyboard…"));
+          InvalidateRect(rec, nullptr, FALSE);
+        }
+      }
+      InvalidateRect(h, nullptr, FALSE);
+      if (HWND btn = GetDlgItem(parent, S_SC_ENABLE)) InvalidateRect(btn, nullptr, FALSE);
+      InvalidateRect(parent, nullptr, FALSE);
+    }
+    return 0;
+  }
+  if (m == WM_NCDESTROY) {
+    wheelCarry = 0;
+    scHoverRow = -1;
+    RemoveWindowSubclass(h, shortcutListSubclass, 76);
+  }
+  return DefSubclassProc(h, m, w, l);
+}
+
 static wstring shortcutActionWithKey(const Shortcut& s) {
   return scAction(s) + L"   [" + (s.enabled ? shortcutLabel(s) : local(L"Đang tắt", L"Off")) + L"]";
 }
@@ -735,20 +844,25 @@ static void buildSettings(HWND h) {
     label(local(L"Âm tự tổng hợp ngoại tuyến; nhận biết phím tắt không xác nhận dán thành công.", L"Offline synthesized sounds; shortcut cues do not confirm paste completion."), 458, 38);
     row(S_SYSTEM_SOUND, local(L"Mở cài đặt âm thanh Windows", L"Open Windows sound settings"), 504);
   } else if (settingsPage == 3) {
-    label(local(L"26 phím tắt toàn cục (gồm Sao chép, Dán, Cắt tùy chọn)", L"26 global shortcuts (including optional Copy, Paste, Cut)"), 108);
+    wstring scHead = to_wstring(shortcuts.size()) + local(L" phím tắt toàn cục (gồm Alt+A/C/V/X tùy chọn)", L" global shortcuts (incl. optional Alt+A/C/V/X)");
+    sl(h, scHead, x + 4, 108, w - 154, 24);
+    sb(h, S_SC_RESET, local(L"Mặc định tất cả", L"Reset all"), x + w - 144, 104, 144, 28);
     if (!shortcuts.empty()) {
       settingsSC = max(0, min((int)shortcuts.size() - 1, settingsSC));
-      row(S_SC_ACTION, shortcutActionWithKey(shortcuts[settingsSC]), 136);
-      row(S_SC_KEY, keyName(draftSC.key), 178);
-      int ids[] = {S_SC_CTRL, S_SC_ALT, S_SC_SHIFT, S_SC_WIN};
-      const wchar_t* lab[] = {L"Ctrl", L"Alt", L"Shift", L"Win"};
-      for (int j = 0; j < 4; j++) sb(h, ids[j], lab[j], x + j * w / 4, 220, w / 4 - 5);
-      row(S_SC_ENABLE, local(L"Bật phím tắt", L"Enabled"), 264);
+      draftSC = shortcuts[settingsSC];
+      HWND lb = settingChild(h, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, S_SC_LIST, x, 140, w, 260);
+      SendMessageW(lb, LB_SETITEMHEIGHT, 0, 40);
+      SetWindowSubclass(lb, shortcutListSubclass, 76, 0);
+      applyDarkScrollbar(lb);
+      SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
+      for (const auto& sc : shortcuts) SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)scAction(sc).c_str());
+      SendMessageW(lb, WM_SETREDRAW, TRUE, 0);
+      if (settingsSC > 0) SendMessageW(lb, LB_SETTOPINDEX, max(0, settingsSC - 2), 0);
       wstring recLbl = settingsRecordingShortcut ? local(L"Nhấn tổ hợp phím… (Esc hủy)", L"Press keys… (Esc cancel)") : local(L"Ghi phím từ bàn phím…", L"Record from keyboard…");
-      pair(S_SC_SAVE, tr(L"Save"), S_SC_RECORD, recLbl, 308);
-      row(S_SC_RESET, local(L"Khôi phục mặc định tất cả", L"Restore all defaults"), 352);
-      label(local(L"Sao chép/Dán/Cắt tùy chọn mặc định tắt; hãy chọn tổ hợp khác Ctrl+C/V/X (vd Alt+C/V/X hoặc F2–F4) rồi bật và bấm Lưu.",
-                  L"Custom Copy/Paste/Cut shortcuts start disabled; pick a combo other than Ctrl+C/V/X (e.g. Alt+C/V/X or F2–F4), enable, and Save."), 396, 64);
+      sb(h, S_SC_RECORD, recLbl, x, 408, w - 148, 34);
+      sb(h, S_SC_ENABLE, local(L"Bật phím tắt", L"Enabled"), x + w - 140, 408, 140, 34);
+      label(local(L"Tích ô vuông để bật/tắt nhanh (vd Alt+A/C/V/X). Bấm đúp dòng hoặc bấm vào ô phím để gán phím mới tự động lưu.",
+                  L"Click the checkbox to toggle quickly (e.g. Alt+A/C/V/X). Double-click a row or click its key pill to record & save."), 448, 40);
     }
   } else if (settingsPage == 4) {
     if (privacyApps.empty()) scanPrivacyApps();
@@ -900,14 +1014,17 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (settingsSC >= 0 && (size_t)settingsSC < shortcuts.size()) {
         Shortcut cand{shortcuts[settingsSC].id, mods, k, true};
         if (validShortcut(cand)) {
-          draftSC = cand;
           settingsRecordingShortcut = false;
-          registerShortcuts();
-          settingsNotice = local(L"Đã nhận ", L"Captured ") + shortcutLabel(draftSC) + local(L" — bấm Lưu để áp dụng", L" — press Save to apply");
-          buildSettings(h);
+          bool ok = applyShortcut(settingsSC, cand);
+          if (!ok) registerShortcuts();
+          draftSC = shortcuts[settingsSC];
+          settingsNotice = ok
+            ? (local(L"Đã lưu ", L"Saved ") + scAction(shortcuts[settingsSC]) + L": " + shortcutComboText(shortcuts[settingsSC]))
+            : local(L"Phím tắt bị trùng hoặc Windows đang giữ; giữ phím cũ", L"Conflict or reserved by Windows; old shortcut kept");
+          settingsPersist(h, true);
         } else {
-          settingsNotice = local(L"Cần Ctrl/Alt/Win hoặc phím F (và khác Ctrl+C/V/X)", L"Use Ctrl/Alt/Win or F-key (not raw Ctrl+C/V/X)");
-          buildSettings(h);
+          settingsNotice = local(L"Cần Ctrl/Alt/Win hoặc phím F (và khác Ctrl+A/C/V/X)", L"Use Ctrl/Alt/Win or F-key (not raw Ctrl+A/C/V/X)");
+          InvalidateRect(h, nullptr, FALSE);
         }
       }
       return 0;
@@ -919,6 +1036,42 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       DoubleBuf db(d->hDC, r);
       HDC dc = db.dc();
       RECT rect{0, 0, r.right - r.left, r.bottom - r.top};
+
+      if (id == S_SC_LIST) {
+        solid(dc, rect, baseColor());
+        if (d->itemID == (UINT)-1 || d->itemID >= shortcuts.size()) return TRUE;
+        const auto& sc = shortcuts[d->itemID];
+        bool sel = ((int)d->itemID == settingsSC);
+        bool hov = ((int)d->itemID == scHoverRow);
+        bool rec = (sel && settingsRecordingShortcut);
+        RECT card{0, 2, rect.right - 2, rect.bottom - 2};
+        if (rec) alphaRect(dc, card, accent(), 64, 9);
+        else if (sel) alphaRect(dc, card, accent(), 34, 9);
+        else alphaRect(dc, card, panelColor(), hov ? 255 : 220, 9);
+        if (hov && !rec) alphaRect(dc, card, accent(), 18, 9);
+        int mid = (card.top + card.bottom) / 2;
+        RECT box{card.left + 10, mid - 9, card.left + 28, mid + 9};
+        if (sc.enabled) {
+          alphaRect(dc, box, accent(), 78, 5);
+          glyph(dc, box.left + 9, box.top + 9, 28, accent(), false, 0.56f);
+        } else {
+          alphaRect(dc, box, inkColor(), 24, 5);
+        }
+        int pillW = 122;
+        RECT pill{card.right - pillW - 8, mid - 12, card.right - 8, mid + 12};
+        if (rec) {
+          alphaRect(dc, pill, accent(), 220, 7);
+          textAt(dc, pill, local(L"Nhấn phím…", L"Press keys…"), smallFont, RGB(20, 22, 28),
+                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        } else {
+          alphaRect(dc, pill, sc.enabled ? accent() : inkColor(), sc.enabled ? 36 : 16, 7);
+          textAt(dc, pill, shortcutComboText(sc), smallFont, sc.enabled ? inkColor() : muted(),
+                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        textAt(dc, {card.left + 38, card.top, pill.left - 8, card.bottom}, scAction(sc), uiFont,
+               sc.enabled ? inkColor() : muted(), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return TRUE;
+      }
 
       if (id == S_PRIV_LIST) {
         solid(dc, rect, baseColor());
@@ -1126,7 +1279,21 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         InvalidateRect(GetDlgItem(h, id), nullptr, FALSE);
         return 0;
       }
-      if (id == S_SC_ENABLE) { draftSC.enabled = !draftSC.enabled; InvalidateRect(GetDlgItem(h, id), nullptr, FALSE); return 0; }
+      if (id == S_SC_ENABLE && settingsSC >= 0 && (size_t)settingsSC < shortcuts.size()) {
+        if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
+        Shortcut next = shortcuts[settingsSC];
+        next.enabled = !next.enabled;
+        bool ok = applyShortcut(settingsSC, next);
+        draftSC = shortcuts[settingsSC];
+        settingsNotice = ok
+          ? (next.enabled ? (local(L"Đã bật ", L"Enabled ") + scAction(shortcuts[settingsSC])) : (local(L"Đã tắt ", L"Disabled ") + scAction(shortcuts[settingsSC])))
+          : local(L"Phím tắt bị trùng hoặc Windows đang giữ", L"Shortcut conflicts or is reserved by Windows");
+        if (HWND lb = GetDlgItem(h, S_SC_LIST)) InvalidateRect(lb, nullptr, FALSE);
+        InvalidateRect(GetDlgItem(h, id), nullptr, FALSE);
+        InvalidateRect(h, nullptr, FALSE);
+        refresh();
+        return 0;
+      }
       if (id == S_SC_SAVE) {
         if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
         bool ok = applyShortcut(settingsSC, draftSC);
