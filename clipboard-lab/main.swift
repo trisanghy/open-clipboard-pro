@@ -3705,8 +3705,10 @@ enum OCPUpdater {
         guard let choice = previewChoice(p,revision:revision), let id = p.run_id, id > 0,
               let attempt = p.run_attempt, attempt > 0 else { throw fail("Invalid CI metadata") }
         let run = try await json(URL(string:"https://api.github.com/repos/\(repo)/actions/runs/\(id)")!,as:CIRun.self)
-        guard run.path == ".github/workflows/ocp-experimental-transfer.yml",run.head_sha == p.source_sha,
-              run.head_branch == "experiment/ocp-double-buffering",run.status == "completed",run.conclusion == "success",
+        let validWorkflow = (run.path == ".github/workflows/clipboard-lab.yml" || run.path == ".github/workflows/ocp-experimental-transfer.yml")
+        let validBranch = (run.head_branch == "main" || run.head_branch == "lab" || run.head_branch == "experiment/ocp-double-buffering")
+        guard validWorkflow,validBranch,run.head_sha == p.source_sha,
+              run.status == "completed",run.conclusion == "success",
               run.run_number == p.build,run.run_attempt == attempt else { throw fail("CI build has not passed verification") }
         return choice
     }
@@ -3799,6 +3801,26 @@ enum OCPUpdater {
             let key=c.build.isEmpty || c.commit.isEmpty ? "digest:"+c.digest : c.version+"/"+c.build+"/"+c.commit
             guard !identities.contains(key),!digests.contains(c.digest) else {return false}
             identities.insert(key);digests.insert(c.digest);return true
+        }
+    }
+    enum Channel: String, CaseIterable {
+        case lab
+        case stable
+    }
+    static func latestStableRelease() async throws -> OCPUpdateChoice {
+        var endpoint=URLComponents()
+        endpoint.scheme="https"
+        endpoint.host="api.github.com"
+        endpoint.path="/repos/\(repo)/releases/latest"
+        endpoint.queryItems=[URLQueryItem(name:"refresh",value:UUID().uuidString)]
+        let r=try await json(endpoint.url!,as:Release.self)
+        guard let choice=releaseChoice(r) else { throw fail("No verified Stable DMG found") }
+        return choice
+    }
+    static func scanLatest(channel:Channel) async throws -> UpdateScan {
+        switch channel {
+        case .lab: return try await scanLatest()
+        case .stable: return UpdateScan(choice:try await latestStableRelease(),warnings:[])
         }
     }
     struct UpdateScan {
@@ -4169,6 +4191,7 @@ exit 1
 }
 struct OCPUpdateView: View {
     @ObservedObject var store:Store
+    @ClipboardViewState private var channel:OCPUpdater.Channel = OCPUpdater.Channel(rawValue: UserDefaults.standard.string(forKey: "ocp.update.channel") ?? "") ?? .lab
     @ClipboardViewState private var choices:[OCPUpdateChoice]=[]
     @ClipboardViewState private var selected:String=""
     @ClipboardViewState private var busy=false
@@ -4191,25 +4214,37 @@ struct OCPUpdateView: View {
         if let p=previous,let same=choices.first(where:{$0.version==p.version && $0.build==p.build && $0.commit==p.commit}){selected=same.id}
         else if !choices.contains(where:{$0.id==selected}){selected=choices.first?.id ?? ""}
     }
+    private func switchChannel(_ next:OCPUpdater.Channel) {
+        guard !locked else { return }
+        channel=next
+        UserDefaults.standard.set(next.rawValue,forKey:"ocp.update.channel")
+        choices=[]
+        selected=""
+        scanWarning=""
+        notice=""
+        check(refreshHistory:next == .lab)
+    }
     private func check(refreshHistory:Bool=true){
         guard !loadingList,!locked else { return }
+        let activeChannel=channel
         loadingList=true
-        notice=store.local("Đang kiểm tra bản mới…","Checking for a new build…")
+        notice=activeChannel == .lab ? store.local("Đang quét bản Lab mới nhất…","Scanning latest Lab build…") : store.local("Đang quét bản Stable mới nhất…","Scanning latest Stable release…")
         Task { @MainActor in
             do {
-                let scan=try await OCPUpdater.scanLatest()
+                let scan=try await OCPUpdater.scanLatest(channel:activeChannel)
+                guard self.channel == activeChannel else { loadingList=false; return }
                 scanWarning=scan.warnings.joined(separator:"; ")
                 lastScan=Date()
-                mergeChoices([scan.choice],preserveExisting:!refreshHistory)
+                mergeChoices([scan.choice],preserveExisting:activeChannel == .lab && !refreshHistory)
                 if refreshHistory || selected.isEmpty { selected=choices.first?.id ?? "" }
                 notice=scanWarning.isEmpty ? "" : scanWarning
                 loadingList=false
-                // History is supplemental: do not block the newest verified update.
-                if refreshHistory {
+                if activeChannel == .lab && refreshHistory {
                     let (items,_)=await OCPUpdater.catalog()
-                    if !locked,!loadingList { mergeChoices(items) }
+                    if !locked,!loadingList,self.channel == .lab { mergeChoices(items) }
                 }
             } catch {
+                guard self.channel == activeChannel else { loadingList=false; return }
                 scanWarning=error.localizedDescription
                 lastScan=Date()
                 notice=scanWarning
@@ -4219,18 +4254,26 @@ struct OCPUpdateView: View {
     }
     private func latest(){
         guard !locked else { return }
+        let activeChannel=channel
         busy=true
-        notice=store.local("Đang lấy DMG mới nhất…","Finding latest DMG…")
+        notice=activeChannel == .lab ? store.local("Đang lấy bản Lab mới nhất…","Finding latest Lab DMG…") : store.local("Đang lấy bản Stable mới nhất…","Finding latest Stable DMG…")
         Task { @MainActor in
             do {
-                let scan=try await OCPUpdater.scanLatest()
+                let scan=try await OCPUpdater.scanLatest(channel:activeChannel)
+                guard self.channel == activeChannel else { busy=false; return }
                 scanWarning=scan.warnings.joined(separator:"; ")
                 lastScan=Date()
                 let c=scan.choice
-                mergeChoices([c])
+                mergeChoices([c],preserveExisting:activeChannel == .lab)
                 selected=choices.first(where:{$0.version==c.version && $0.build==c.build && $0.commit==c.commit})?.id ?? c.id
                 busy=false
-                if OCPUpdater.isInstalled(c) || OCPUpdater.isDowngrade(c) {
+                if activeChannel == .stable {
+                    if OCPUpdater.isInstalled(c) {
+                        notice=store.local("Bạn đang dùng bản Stable mới nhất.","You are already on the latest Stable release.")
+                    } else {
+                        selectForInstall(c,local:nil)
+                    }
+                } else if OCPUpdater.isInstalled(c) || OCPUpdater.isDowngrade(c) {
                     notice=scanWarning.isEmpty ? store.local("Bạn đang dùng bản mới nhất hoặc mới hơn DMG hiện có.","You are already on the latest available build or newer.") : store.local("Chưa xác minh được tất cả kênh cập nhật. Bấm làm mới để thử lại.","Not all update channels were verified. Refresh to retry.")
                 } else { selectForInstall(c,local:nil) }
             } catch { scanWarning=error.localizedDescription;lastScan=Date();notice="";busy=false }
@@ -4280,7 +4323,7 @@ struct OCPUpdateView: View {
                     .foregroundStyle(selected==c.id ? store.themeAccent : Color.secondary)
                 VStack(alignment:.leading,spacing:3) {
                     Text("v"+c.version).font(.system(size:13,weight:.semibold))
-                    Text("Build "+c.build+" · "+c.commit).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(c.build.isEmpty ? c.label : ("Build "+c.build+" · "+c.commit)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer(minLength:4)
                 if installed { Text(store.local("Đang dùng","Installed")).font(.caption).foregroundStyle(.green) }
@@ -4300,8 +4343,20 @@ struct OCPUpdateView: View {
                 Button { check() } label: { Image(systemName:"arrow.clockwise").font(.system(size:16)) }
                     .help(store.local("Làm mới","Refresh")).disabled(loadingList || locked)
             }
+            HStack(spacing:8) {
+                Button { switchChannel(.lab) } label: {
+                    Label(store.local("Bản Lab mới nhất","Latest Lab"), systemImage:"flask")
+                        .frame(maxWidth:.infinity)
+                }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:channel == .lab)).disabled(locked || loadingList)
+                Button { switchChannel(.stable) } label: {
+                    Label(store.local("Bản Stable mới nhất","Latest Stable"), systemImage:"checkmark.seal")
+                        .frame(maxWidth:.infinity)
+                }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:channel == .stable)).disabled(locked || loadingList)
+            }
             Button { latest() } label: {
-                Label(upToDate ? store.local("Kiểm tra lại bản mới","Check again for updates") : store.local("Cập nhật bản mới nhất","Update latest"),
+                Label(upToDate
+                      ? (channel == .lab ? store.local("Kiểm tra lại bản Lab","Check again for Lab") : store.local("Kiểm tra lại bản Stable","Check again for Stable"))
+                      : (channel == .lab ? store.local("Cập nhật bản Lab mới nhất","Update latest Lab") : store.local("Cập nhật bản Stable mới nhất","Update latest Stable")),
                       systemImage:upToDate ? "checkmark.circle" : "arrow.down.circle.fill")
                     .frame(maxWidth:.infinity)
             }.buttonStyle(OCPFlatButton(accent:store.themeAccent,primary:true)).controlSize(.regular).disabled(locked || loadingList)
