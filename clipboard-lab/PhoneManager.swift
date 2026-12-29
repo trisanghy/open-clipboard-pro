@@ -955,6 +955,8 @@ private final class OCPPhoneSession:ObservableObject {
     @Published private(set) var connected=false
     @Published private(set) var connectedDevices:[String]=[]
     private var connectedDeviceMap:[String:String]=[:]
+    private var connectedDeviceLastSeen:[String:Date]=[:]
+    private static let connectedDeviceTimeout:TimeInterval=45
     private static func deviceLabel(from ua:String?)->String {
         let u=(ua ?? "")
         let device:String
@@ -977,10 +979,27 @@ private final class OCPPhoneSession:ObservableObject {
     private func recordConnectedDevice(_ headers:[String:String]) {
         let key=Self.validDeviceIdentifier(headers["x-ocp-device-id"]) ?? (headers["user-agent"] ?? "device")
         let label=Self.deviceLabel(from:headers["user-agent"])
+        connectedDeviceLastSeen[key]=Date()
         if connectedDeviceMap[key] != label {
             connectedDeviceMap[key]=label
             connectedDevices=Array(connectedDeviceMap.values).sorted()
         }
+        if !connected { connected=true }
+    }
+    private func pruneConnectedDevices(now:Date=Date()) {
+        guard !connectedDeviceMap.isEmpty || !connectedDeviceLastSeen.isEmpty || connected else { return }
+        let cutoff=now.addingTimeInterval(-Self.connectedDeviceTimeout)
+        var changed=false
+        for (key,lastSeen) in connectedDeviceLastSeen where lastSeen < cutoff {
+            connectedDeviceLastSeen.removeValue(forKey:key)
+            if connectedDeviceMap.removeValue(forKey:key) != nil { changed=true }
+        }
+        for key in Array(connectedDeviceMap.keys) where connectedDeviceLastSeen[key]==nil {
+            connectedDeviceMap.removeValue(forKey:key);changed=true
+        }
+        if changed { connectedDevices=Array(connectedDeviceMap.values).sorted() }
+        let hasConnected = !connectedDeviceMap.isEmpty
+        if connected != hasConnected { connected=hasConnected }
     }
     @Published private(set) var networkAvailable=false
     @Published private(set) var address=""
@@ -995,6 +1014,12 @@ private final class OCPPhoneSession:ObservableObject {
     private var tunnelTask:Task<Void,Never>?
     private var monitor:NWPathMonitor?
     private var terminateObserver:Any?
+    private var healthCheckTask:Task<Void,Never>?
+    private var sleepObserver:Any?
+    private var wakeObserver:Any?
+    private var boundLocalIP=""
+    private var lastTimerTick=Date()
+    private var lastHealthCheckAt=Date.distantPast
     private var connections:[UUID:NWConnection]=[:]
     private var scope=Set<UUID>()
     private var token=""
@@ -1124,11 +1149,15 @@ private final class OCPPhoneSession:ObservableObject {
         }
         monitor=pathMonitor;pathMonitor.start(queue:DispatchQueue(label:"OCPPhoneNetwork"))
         terminateObserver=NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main){[weak self] _ in self?.stop()}
+        sleepObserver=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self] _ in self?.handleSystemSleep()}
+        wakeObserver=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.handleSystemWake()}
     }
     func finish() {
         stop();monitor?.cancel();monitor=nil
         if let observer=terminateObserver {NotificationCenter.default.removeObserver(observer)}
         terminateObserver=nil
+        if let observer=sleepObserver {NSWorkspace.shared.notificationCenter.removeObserver(observer)};sleepObserver=nil
+        if let observer=wakeObserver {NSWorkspace.shared.notificationCenter.removeObserver(observer)};wakeObserver=nil
     }
     func chooseMode(_ value:OCPPhoneMode) {
         if let pending=upload {retiredSelectionFloor=max(retiredSelectionFloor,pending.selectionGeneration);pending.abandonForReplacement();upload=nil}
@@ -1156,7 +1185,8 @@ private final class OCPPhoneSession:ObservableObject {
         guard resolved==consentMode else {setConsent(false);notice="Kết nối đã thay đổi. Xác nhận lại phương thức chia sẻ.";return}
         effectiveMode=resolved;downloadAuthorized=allowDownload;connectingSince=nil;connectionFailed=false
         let ip=resolved == .internet ? "127.0.0.1" : (localIP ?? "")
-        connected=false;connectedDeviceMap.removeAll();connectedDevices=[]
+        boundLocalIP=resolved == .local ? ip : "";lastTimerTick=Date();lastHealthCheckAt=Date.distantPast
+        connected=false;connectedDeviceMap.removeAll();connectedDeviceLastSeen.removeAll();connectedDevices=[]
         var bytes=[UInt8](repeating:0,count:32)
         guard bytes.withUnsafeMutableBytes({SecRandomCopyBytes(kSecRandomDefault,32,$0.baseAddress!)})==errSecSuccess else { notice="Cannot generate session key.";return }
         token=bytes.map{String(format:"%02x",$0)}.joined()
@@ -1212,14 +1242,104 @@ private final class OCPPhoneSession:ObservableObject {
     }
     private func startExpiryTimer(_ current:UUID){
         expiryTimer?.invalidate()
+        lastTimerTick=Date()
         let timer=Timer(timeInterval:1,repeats:true){[weak self] _ in
             guard let self,self.active,self.generation==current else{return}
+            let now=Date()
+            let gap=now.timeIntervalSince(self.lastTimerTick)
+            self.lastTimerTick=now
             if !self.isUnexpired {self.stop();self.notice="Phiên đã hết hạn. / Session expired.";return}
-            if let pending=self.upload,self.active,Date().timeIntervalSince(pending.lastActivity)>=90 {
+            self.pruneConnectedDevices(now:now)
+            if let pending=self.upload,self.active,now.timeIntervalSince(pending.lastActivity)>=90 {
                 pending.abandonForReplacement();self.upload=nil
             }
+            if gap>=60 && !self.address.isEmpty { self.handleSystemWake() }
         }
         expiryTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    private func handleSystemSleep(){ healthCheckTask?.cancel();healthCheckTask=nil }
+    private func handleSystemWake(){
+        pruneConnectedDevices()
+        guard active else{return}
+        if !isUnexpired {stop();notice="Phiên đã hết hạn. / Session expired.";return}
+        for id in Array(connections.keys) {close(id)}
+        if !address.isEmpty {verifyActiveSession(force:true)}
+    }
+    func refreshOnAppear(){
+        pruneConnectedDevices()
+        guard active,!address.isEmpty else{return}
+        if !isUnexpired {stop();notice="Phiên đã hết hạn. / Session expired.";return}
+        verifyActiveSession(force:false)
+    }
+    private func restartActiveSession(){
+        guard active,let owner=store else{return}
+        let previous=effectiveMode,download=downloadAuthorized,fallback=allowLocalFallback
+        let refreshing=owner.local("Phiên cũ đã mất kết nối. Đang tạo lại mã QR mới…","Previous session disconnected. Creating a new QR…")
+        stop()
+        mode=previous;setConsent(true);allowLocalFallback=fallback
+        start(owner,allowDownload:download)
+        if active && notice.isEmpty {notice=refreshing}
+    }
+    private func verifyActiveSession(force:Bool){
+        guard active,!address.isEmpty else{return}
+        let now=Date()
+        if !force && now.timeIntervalSince(lastHealthCheckAt)<30 {return}
+        lastHealthCheckAt=now
+        let current=generation,modeAtCheck=effectiveMode,currentAddress=address
+        healthCheckTask?.cancel()
+        healthCheckTask=Task { @MainActor [weak self] in
+            guard let self else{return}
+            if modeAtCheck == .local {
+                var ip=Self.privateIP()
+                if ip==nil && force {
+                    for _ in 0..<5 {
+                        try? await Task.sleep(nanoseconds:1_000_000_000)
+                        if Task.isCancelled {return}
+                        guard self.active,self.generation==current else{return}
+                        ip=Self.privateIP();if ip != nil {break}
+                    }
+                }
+                guard self.active,self.generation==current else{return}
+                if ip==nil {
+                    let message=self.store?.local("Mạng nội bộ đã ngắt sau khi máy ngủ. Kết nối lại rồi tạo mã QR mới.","Local network disconnected after sleep. Reconnect and start a new QR.") ?? "Local network disconnected after sleep."
+                    self.stop();self.notice=message
+                } else if ip != self.boundLocalIP { self.restartActiveSession() }
+                return
+            }
+            if force {
+                for _ in 0..<10 {
+                    if self.networkAvailable {break}
+                    try? await Task.sleep(nanoseconds:1_000_000_000)
+                    if Task.isCancelled {return}
+                    guard self.active,self.generation==current else{return}
+                }
+            }
+            guard self.active,self.generation==current else{return}
+            guard let process=self.tunnel,process.isRunning,
+                  let baseString=currentAddress.components(separatedBy:"/#").first,
+                  let baseURL=URL(string:baseString) else{ self.restartActiveSession();return }
+            let probe=baseURL.appendingPathComponent("ocp-health").appendingPathComponent(current.uuidString)
+            let probeSession=OCPQuickTunnel.probeSession()
+            defer{probeSession.invalidateAndCancel()}
+            var alive=false
+            for attempt in 0..<2 {
+                if Task.isCancelled {return}
+                var request=URLRequest(url:probe,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:OCPQuickTunnel.probeTimeout)
+                request.httpMethod="GET";request.setValue("no-cache, no-store",forHTTPHeaderField:"Cache-Control")
+                do {
+                    let (body,response)=try await probeSession.data(for:request)
+                    if OCPQuickTunnel.isReady(body,response,expected:probe,id:current) { alive=true;break }
+                } catch {
+                    if OCPQuickTunnel.dnsFailure((error as NSError).code),let host=baseURL.host {
+                        let (state,ip)=await OCPQuickTunnel.publicDNSResult(host,session:probeSession)
+                        if state == .ready,let ip,await OCPQuickTunnel.probeViaResolvedIP(probe:probe,host:host,ip:ip,id:current) { alive=true;break }
+                    }
+                }
+                if attempt==0 {try? await Task.sleep(nanoseconds:2_000_000_000)}
+            }
+            guard !Task.isCancelled,self.active,self.generation==current else{return}
+            if !alive {self.restartActiveSession()}
+        }
     }
     private func scheduleExpiry(_ current:UUID){
         guard active,generation==current else{return}
@@ -1452,7 +1572,8 @@ private final class OCPPhoneSession:ObservableObject {
         store?.phoneSharingActive=false;store?.phoneSharedIDs.removeAll()
         upload?.abandonForReplacement()
         connections.removeAll();lastActivity.removeAll();continuedRequests.removeAll();pendingHTTPBytes.removeAll();downloadTickets.removeAll();thumbnailCache.removeAllObjects();upload=nil;retiredSelectionFloor=0;recoverySelectionFloor.removeAll();recoverySelectionOwner.removeAll();seenUploadRequests.removeAll();latestUploadSelection.removeAll();latestUploadSelectionID.removeAll();completedUploads.removeAll();completedUploadReports.removeAll();scope.removeAll();snapshots.removeAll();token="";address="";active=false;store=nil
-        connected=false
+        connected=false;connectedDeviceMap.removeAll();connectedDeviceLastSeen.removeAll();connectedDevices=[];boundLocalIP=""
+        healthCheckTask?.cancel();healthCheckTask=nil
         tunnelTask?.cancel();tunnelTask=nil
         if let process=tunnel {
             if process.isRunning {process.terminate()}
@@ -2848,7 +2969,7 @@ struct OCPPhoneManagerView: View {
                 Button(store.local("Tải và cài đặt","Download and install")){session.start(store,allowDownload:true)}
                 Button(store.local("Hủy","Cancel"),role:.cancel){}
             }message:{Text(store.local("Chia sẻ Internet cần Cloudflared (khoảng ","Internet sharing requires Cloudflared (about ")+OCPQuickTunnel.downloadSizeLabel+store.local("). Chỉ tải khi bạn đồng ý, xác minh SHA-256 và lưu bộ nhớ đệm để dùng lại. Không cần quyền quản trị.","). Downloads only with your approval, verifies SHA-256 and caches it for reuse. No administrator access required."))}
-            .onAppear{session.observeNetwork();minutesDraft=String(session.durationMinutes)}
+            .onAppear{session.observeNetwork();session.refreshOnAppear();minutesDraft=String(session.durationMinutes)}
             .onChange(of:session.durationMinutes){minutesDraft=String($0)}
             .onChange(of:session.address){_ in linkCopySucceeded=nil}
             .onChange(of:session.suggestedMode){_ in if !session.active {session.setConsent(false)}}
