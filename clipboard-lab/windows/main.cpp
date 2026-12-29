@@ -57,6 +57,7 @@ static void runOnUIThread(std::function<void()> fn);
 static bool copyTextTransient(const wstring& text);
 static bool copyFilesToClipboardTransient(const wstring& filePath);
 static void cleanupOrphanedFiles();
+static void scheduleStorage();
 static void applyDarkScrollbar(HWND h);
 static bool drawThumb(HDC dc, RECT rect, const Clip& c);
 static void invalidateBgCache();
