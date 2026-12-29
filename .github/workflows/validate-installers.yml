@@ -38,14 +38,33 @@ jobs:
         with:
           ref: experiment/ocp-double-buffering
           path: lab-src
-      - name: Parse Windows installers
+      - name: Parse Windows installers (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($dir in @('main-src', 'lab-src')) {
+            $scripts = @(Get-ChildItem -Path "$dir/install" -Filter '*.ps1' -File | Sort-Object Name)
+            if ($scripts.Count -eq 0) { throw "No PowerShell installer scripts found in $dir/install" }
+            foreach ($script in $scripts) {
+              $tokens = $null
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+              if ($errors.Count -gt 0) { throw ("PS 5.1 syntax error in $($script.FullName):`n" + ($errors | Out-String)) }
+              Write-Host "PowerShell 5.1 syntax OK: $dir/install/$($script.Name)"
+            }
+          }
+      - name: Parse Windows installers (PowerShell 7)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($dir in @('main-src', 'lab-src')) {
-            $tokens = $null
-            $errors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$dir/install/windows.ps1").Path, [ref]$tokens, [ref]$errors) | Out-Null
-            if ($errors.Count -gt 0) { throw ($errors | Out-String) }
-            Write-Host "PowerShell syntax OK: $dir"
+            $scripts = @(Get-ChildItem -Path "$dir/install" -Filter '*.ps1' -File | Sort-Object Name)
+            if ($scripts.Count -eq 0) { throw "No PowerShell installer scripts found in $dir/install" }
+            foreach ($script in $scripts) {
+              $tokens = $null
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+              if ($errors.Count -gt 0) { throw ("PS 7 syntax error in $($script.FullName):`n" + ($errors | Out-String)) }
+              Write-Host "PowerShell 7 syntax OK: $dir/install/$($script.Name)"
+            }
           }
