@@ -23,7 +23,13 @@ curl -fsSL https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/i
 **Windows**
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
+```
+
+**Windows (Preview mới nhất)**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows-preview.ps1 | iex"
 ```
 
 Trình cài tự thiết lập quyền tường lửa cho ứng dụng khi cần. macOS có thể hỏi mật khẩu quản trị, Windows có thể hiện UAC. Quyền Trợ năng và Giám sát đầu vào trên macOS cần bạn chấp thuận trong Cài đặt hệ thống.
@@ -126,7 +132,7 @@ Cài đặt hoặc cập nhật bằng Terminal sẽ giữ nguyên vị trí b�
 **Windows — PowerShell**
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
 ```
 
 ### Khắc phục âm thanh khi dán

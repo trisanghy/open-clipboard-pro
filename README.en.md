@@ -23,7 +23,7 @@ Close the app before updating. The commands below download and verify the latest
 **Windows — CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
 ```
 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
@@ -122,7 +122,7 @@ The Terminal installer updates the existing application in `/Applications` or `~
 **Windows — PowerShell**
 
 ```powershell
-$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
 ```
 
 ## Sound feedback

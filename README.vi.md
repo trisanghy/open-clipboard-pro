@@ -18,8 +18,14 @@ Thoát ứng dụng trước khi cập nhật. Không cần cài thêm công c�
 
 **Windows — CMD / PowerShell**
 
-```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))"
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
+```
+
+**Windows — Preview mới nhất**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows-preview.ps1 | iex"
 ```
 
 [Stable Releases](https://github.com/trisanghy/open-clipboard-pro/releases/latest)
@@ -124,7 +130,7 @@ Cài đặt hoặc cập nhật bằng Terminal sẽ giữ nguyên vị trí b�
 **Windows — PowerShell**
 
 ```powershell
-$ErrorActionPreference="Stop"; $p=Join-Path $env:TEMP ([Guid]::NewGuid().ToString()+".ps1"); try { Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p } finally { Remove-Item $p -ErrorAction SilentlyContinue }
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1 | iex"
 ```
 
 ### Khắc phục âm thanh khi dán
