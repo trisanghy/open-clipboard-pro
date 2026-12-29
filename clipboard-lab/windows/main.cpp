@@ -2184,14 +2184,14 @@ static bool ocpDiscoverCommand(HWND h,int id) {
 }
 
 static LONG updateBusy=0;
-static void requestUpdateCheck(bool silent);
+static void requestUpdateCheck(bool silent,bool lab=false);
 static void openPhoneManager();
 #include "settings.inc"
 #include "phone_manager.inc"
 static void openPhoneManager(){ocpphone::open();}
 
 
-struct UpdateResult{bool silent=false,success=false,newer=false;wstring version,error;};
+struct UpdateResult{bool silent=false,lab=false,success=false,newer=false;wstring version,buildLabel,error;};
 static bool parseVersion(const wstring& value,int out[3]){
  size_t a=value.find_first_not_of(L"vV");if(a==wstring::npos)return false;
  wstring s=value.substr(a),part;size_t p=0;
@@ -2219,14 +2219,55 @@ static bool fetchLatestStable(wstring& version,wstring& error){
  }
  if(conn)WinHttpCloseHandle(conn);WinHttpCloseHandle(session);if(!ok)error=L"Không đọc được bản Stable mới nhất.";return ok;
 }
+static bool fetchLatestLab(wstring& buildLabel,wstring& sha7Out,wstring& error){
+ HINTERNET session=WinHttpOpen(L"OpenClipboardPro/" OCP_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+ if(!session){error=L"Không mở được kết nối cập nhật.";return false;}
+ HINTERNET conn=WinHttpConnect(session,L"raw.githubusercontent.com",INTERNET_DEFAULT_HTTPS_PORT,0);
+ HINTERNET req=conn?WinHttpOpenRequest(conn,L"GET",L"/trisanghy/open-clipboard-pro/windows-preview-builds/windows/latest.json",nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE):nullptr;
+ bool ok=false;vector<BYTE> body;
+ if(req){
+  WinHttpAddRequestHeaders(req,L"Cache-Control: no-cache\r\nUser-Agent: OpenClipboardPro\r\n",-1,WINHTTP_ADDREQ_FLAG_ADD|WINHTTP_ADDREQ_FLAG_REPLACE);
+  if(WinHttpSendRequest(req,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)&&WinHttpReceiveResponse(req,nullptr)){
+   DWORD status=0,size=sizeof(status);
+   if(WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&size,WINHTTP_NO_HEADER_INDEX)&&status==200){
+    for(;;){DWORD available=0;if(!WinHttpQueryDataAvailable(req,&available)||!available)break;size_t old=body.size();body.resize(old+available);DWORD read=0;if(!WinHttpReadData(req,body.data()+old,available,&read)){body.clear();break;}body.resize(old+read);if(read==0)break;}
+    if(!body.empty()){
+     int n=MultiByteToWideChar(CP_UTF8,0,(LPCCH)body.data(),(int)body.size(),nullptr,0);
+     if(n>0){
+      wstring json(n,L'\0');MultiByteToWideChar(CP_UTF8,0,(LPCCH)body.data(),(int)body.size(),json.data(),n);
+      wstring sha,macBuild;
+      size_t ks=json.find(L"\"source_sha\"");
+      if(ks!=wstring::npos){size_t c=json.find(L':',ks),q=json.find(L'\"',c+1),e=q==wstring::npos?wstring::npos:json.find(L'\"',q+1);if(q!=wstring::npos&&e!=wstring::npos)sha=json.substr(q+1,e-q-1);}
+      size_t kb=json.find(L"\"mac_build\"");
+      if(kb!=wstring::npos){size_t c=json.find(L':',kb);if(c!=wstring::npos){size_t a=json.find_first_of(L"0123456789",c+1);if(a!=wstring::npos){size_t b=json.find_first_not_of(L"0123456789",a);macBuild=json.substr(a,b==wstring::npos?json.size()-a:b-a);}}}
+      if(sha.size()>=7){sha7Out=sha.substr(0,7);buildLabel=macBuild.empty()?sha7Out:(L"build "+macBuild+L"-"+sha7Out);ok=true;}
+     }
+    }
+   }
+  }
+  WinHttpCloseHandle(req);
+ }
+ if(conn)WinHttpCloseHandle(conn);WinHttpCloseHandle(session);if(!ok)error=L"Không đọc được bản Lab mới nhất.";return ok;
+}
 static void launchStableUpdater(){
- wstring args=L"-NoProfile -ExecutionPolicy Bypass -Command \"Start-Sleep -Seconds 2; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))\"";
+ wstring args=L"-NoProfile -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Start-Sleep -Seconds 2; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))\"";
+ ShellExecuteW(window,L"open",L"powershell.exe",args.c_str(),nullptr,SW_SHOWNORMAL);quitting=true;DestroyWindow(window);
+}
+static void launchLabUpdater(){
+ wstring args=L"-NoProfile -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Start-Sleep -Seconds 2; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows-preview.ps1').Content))\"";
  ShellExecuteW(window,L"open",L"powershell.exe",args.c_str(),nullptr,SW_SHOWNORMAL);quitting=true;DestroyWindow(window);
 }
 static DWORD WINAPI updateWorker(void* p){
- bool silent=(INT_PTR)p!=0;auto* result=new UpdateResult;result->silent=silent;result->success=fetchLatestStable(result->version,result->error);result->newer=result->success&&newerVersion(result->version);InterlockedExchange(&updateBusy,0);if(window)PostMessageW(window,WM_APP+20,0,(LPARAM)result);else delete result;return 0;
+ INT_PTR flags=(INT_PTR)p;bool silent=(flags&1)!=0,lab=(flags&2)!=0;auto* result=new UpdateResult;result->silent=silent;result->lab=lab;
+ if(lab){
+  wstring sha7;result->success=fetchLatestLab(result->buildLabel,sha7,result->error);
+  wstring curBuild=OCP_BUILD;result->newer=result->success&&(curBuild.find(sha7)==wstring::npos);
+ }else{
+  result->success=fetchLatestStable(result->version,result->error);result->newer=result->success&&newerVersion(result->version);
+ }
+ InterlockedExchange(&updateBusy,0);if(window)PostMessageW(window,WM_APP+20,0,(LPARAM)result);else delete result;return 0;
 }
-static void requestUpdateCheck(bool silent){if(InterlockedCompareExchange(&updateBusy,1,0)!=0)return;if(!QueueUserWorkItem(updateWorker,(void*)(INT_PTR)(silent?1:0),WT_EXECUTEDEFAULT))InterlockedExchange(&updateBusy,0);}
+static void requestUpdateCheck(bool silent,bool lab){if(InterlockedCompareExchange(&updateBusy,1,0)!=0)return;INT_PTR flags=(silent?1:0)|(lab?2:0);if(!QueueUserWorkItem(updateWorker,(void*)flags,WT_EXECUTEDEFAULT))InterlockedExchange(&updateBusy,0);}
 
 
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(taskbarCreated&&m==taskbarCreated){trayAdded=false;applyTrayVisibility();return 0;}switch(m){
@@ -2355,9 +2396,11 @@ case WM_SIZE:if(w!=SIZE_MINIMIZED&&listbox){invalidateBgCache();layout(LOWORD(l)
 case WM_GETMINMAXINFO:((MINMAXINFO*)l)->ptMinTrackSize={460,550};return 0;
 case WM_CLIPBOARDUPDATE:capture();return 0;
 case WM_APP+12:storageBytes=(ULONGLONG(DWORD(l))<<32)|DWORD(w);storageKnown=true;updateStorageFooter();if(window&&IsWindowVisible(window))InvalidateRect(window,nullptr,FALSE);return 0;
-case WM_APP+20:{auto* result=(UpdateResult*)l;if(result){if(result->success&&result->newer){wstring msg=local(L"Có bản Stable mới v",L"A new Stable release v")+result->version+local(L". Cài ngay?",L" is available. Install now?");if(MessageBoxW(h,msg.c_str(),L"Open Clipboard Pro",MB_YESNO|MB_ICONINFORMATION)==IDYES)launchStableUpdater();}else if(!result->silent){wstring msg=result->success?local(L"Bạn đang dùng bản Stable mới nhất.",L"You are using the latest Stable release."):result->error;MessageBoxW(h,msg.c_str(),L"Open Clipboard Pro",MB_OK|(result->success?MB_ICONINFORMATION:MB_ICONWARNING));}delete result;}return 0;}
+case WM_APP+20:{auto* result=(UpdateResult*)l;if(result){if(result->lab){if(result->success&&result->newer){wstring msg=local(L"Có bản Lab mới (",L"A new Lab build (")+result->buildLabel+local(L"). Cài ngay?",L") is available. Install now?");if(MessageBoxW(h,msg.c_str(),L"Open Clipboard Pro",MB_YESNO|MB_ICONINFORMATION)==IDYES)launchLabUpdater();}else if(!result->silent){wstring msg=result->success?(local(L"Bạn đang dùng bản Lab mới nhất (",L"You are using the latest Lab build (")+result->buildLabel+L")."):result->error;MessageBoxW(h,msg.c_str(),L"Open Clipboard Pro",MB_OK|(result->success?MB_ICONINFORMATION:MB_ICONWARNING));}}else{if(result->success&&result->newer){wstring msg=local(L"Có bản Stable mới v",L"A new Stable release v")+result->version+local(L". Cài ngay?",L" is available. Install now?");if(MessageBoxW(h,msg.c_str(),L"Open Clipboard Pro",MB_YESNO|MB_ICONINFORMATION)==IDYES)launchStableUpdater();}else if(!result->silent){if(result->success){wstring msg=local(L"Bản Stable mới nhất là v",L"Latest Stable release is v")+result->version+local(L". Cài / chuyển sang bản Stable này ngay?",L". Install / switch to this Stable release now?");if(MessageBoxW(h,msg.c_str(),L"Open Clipboard Pro",MB_YESNO|MB_ICONINFORMATION)==IDYES)launchStableUpdater();}else{MessageBoxW(h,result->error.c_str(),L"Open Clipboard Pro",MB_OK|MB_ICONWARNING);}}}delete result;}return 0;}
 case WM_APP+25:{if(l){(*reinterpret_cast<std::function<void()>*>(l))();}return 0;}
 case WM_APP+26:drainReadyThumbs();ocpphone::onThumbReady();return 0;
+case WM_APP+27:ocpphone::onWakeRestartRequested();return 0;
+case WM_POWERBROADCAST:if(w==PBT_APMRESUMEAUTOMATIC||w==PBT_APMRESUMESUSPEND){ocpphone::onPowerResume();}return TRUE;
 case WM_MOUSEWHEEL:{HWND targetList=queueTab?inlineQueue:listbox;if(targetList&&IsWindowVisible(targetList)){SendMessageW(targetList,WM_MOUSEWHEEL,w,l);return 0;}return DefWindowProcW(h,m,w,l);}
 
 case WM_TIMER:if(w==4){if(automaticUpdates&&!IsWindowVisible(h))requestUpdateCheck(true);}else if(w==3){scheduleStorage();if(soundEnabled&&(soundPaste||soundSelectAll||soundCut)&&InterlockedCompareExchange(&hookRunning,1,1)==0)configurePasteHook();}else if(w==2)pasteKeys();else if(w==1){capture();liveTick();updateStorageFooter();HWND f=GetForegroundWindow();if(externalWindow(f))previous=f;}return 0;
