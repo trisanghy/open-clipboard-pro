@@ -1083,6 +1083,8 @@ struct Session {
   // Shared clipboard snapshots & state
   std::vector<SharedClip> shared;
   std::map<std::string, std::string> deviceMap;
+  std::map<std::string, ULONGLONG> deviceLastSeen;
+  static constexpr ULONGLONG kConnectedDeviceTtlMs = 45000ULL;
   std::vector<std::string> connectedDevices;
   std::map<std::string, DownloadTicket> tickets;
   std::map<std::string, Bytes> thumbCache;
@@ -1502,12 +1504,43 @@ static void recordConnectedDevice(Session& s, const HttpReq& req) {
   std::string key = (itDev != req.headers.end() && validDeviceID(itDev->second)) ? itDev->second :
                     (itUA != req.headers.end() ? itUA->second : "device");
   std::string label = deviceLabelFromUA(itUA != req.headers.end() ? itUA->second : "");
+  s.deviceLastSeen[key] = GetTickCount64();
   if (s.deviceMap[key] != label) {
     s.deviceMap[key] = label;
     s.connectedDevices.clear();
     for (const auto& kv : s.deviceMap) s.connectedDevices.push_back(kv.second);
     std::sort(s.connectedDevices.begin(), s.connectedDevices.end());
   }
+  s.connected = true;
+}
+
+static bool pruneConnectedDevicesLocked(Session& s, ULONGLONG now) {
+  bool changed = false;
+  for (auto it = s.deviceLastSeen.begin(); it != s.deviceLastSeen.end(); ) {
+    if (now >= it->second && (now - it->second) >= Session::kConnectedDeviceTtlMs) {
+      if (s.deviceMap.erase(it->first) > 0) changed = true;
+      it = s.deviceLastSeen.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (auto it = s.deviceMap.begin(); it != s.deviceMap.end(); ) {
+    if (s.deviceLastSeen.find(it->first) == s.deviceLastSeen.end()) {
+      it = s.deviceMap.erase(it);
+      changed = true;
+    } else {
+      ++it;
+    }
+  }
+  if (changed) {
+    s.connectedDevices.clear();
+    for (const auto& kv : s.deviceMap) s.connectedDevices.push_back(kv.second);
+    std::sort(s.connectedDevices.begin(), s.connectedDevices.end());
+  }
+  if (s.deviceMap.empty()) {
+    s.connected = false;
+  }
+  return changed;
 }
 
 static void stop();
@@ -2560,6 +2593,10 @@ static void stop() {
     {
       std::lock_guard<std::mutex> lock(gSession->mutex);
       if (gSession->upload) { gSession->upload->closeAndRemove(); gSession->upload.reset(); }
+      gSession->deviceMap.clear();
+      gSession->deviceLastSeen.clear();
+      gSession->connectedDevices.clear();
+      gSession->connected = false;
       gSession->killTunnelLocked();
     }
     gSession.reset();
@@ -2645,6 +2682,149 @@ static void startSession(bool allowDownload) {
     }
   }
   refreshDialogUI();
+}
+
+static ULONGLONG currentWallMs() {
+  FILETIME ft{};
+  GetSystemTimeAsFileTime(&ft);
+  ULARGE_INTEGER uli{};
+  uli.LowPart = ft.dwLowDateTime;
+  uli.HighPart = ft.dwHighDateTime;
+  return uli.QuadPart / 10000ULL;
+}
+
+static ULONGLONG gLastTimerWallMs = 0;
+static LONG gWakeVerifyBusy = 0;
+
+static DWORD WINAPI wakeVerifyWorker(void* param) {
+  std::unique_ptr<std::shared_ptr<Session>> holder(reinterpret_cast<std::shared_ptr<Session>*>(param));
+  auto s = *holder;
+  if (!s || s->stopFlag.load()) {
+    InterlockedExchange(&gWakeVerifyBusy, 0);
+    return 0;
+  }
+  if (!s->active()) {
+    if (window && IsWindow(window)) PostMessageW(window, WM_APP + 27, 0, 0);
+    InterlockedExchange(&gWakeVerifyBusy, 0);
+    return 0;
+  }
+  ULONGLONG deadline = GetTickCount64() + 10000ULL;
+  while (GetTickCount64() < deadline) {
+    if (s->stopFlag.load()) { InterlockedExchange(&gWakeVerifyBusy, 0); return 0; }
+    if (!currentLocalIP(true).empty()) break;
+    Sleep(500);
+  }
+  if (s->stopFlag.load()) { InterlockedExchange(&gWakeVerifyBusy, 0); return 0; }
+  if (!s->active()) {
+    if (window && IsWindow(window)) PostMessageW(window, WM_APP + 27, 0, 0);
+    InterlockedExchange(&gWakeVerifyBusy, 0);
+    return 0;
+  }
+  bool needsRestart = false;
+  Mode em = s->effectiveMode;
+  std::string addr, gen, lip;
+  SOCKET lst = INVALID_SOCKET;
+  bool tunnelAlive = false;
+  {
+    std::lock_guard<std::mutex> lock(s->mutex);
+    addr = s->address;
+    gen = s->genID;
+    lip = s->localIP;
+    lst = s->listener;
+    if (s->tunnelProc) {
+      tunnelAlive = (WaitForSingleObject(s->tunnelProc, 0) == WAIT_TIMEOUT);
+    }
+  }
+  if (addr.empty()) {
+    InterlockedExchange(&gWakeVerifyBusy, 0);
+    return 0;
+  }
+  if (em == MODE_LOCAL) {
+    std::string nowIP = currentLocalIP(true);
+    if (nowIP.empty() || nowIP != lip || lst == INVALID_SOCKET) {
+      needsRestart = true;
+    }
+  } else {
+    if (!tunnelAlive) {
+      needsRestart = true;
+    } else {
+      std::string host;
+      size_t schemePos = addr.find("://");
+      if (schemePos != std::string::npos) {
+        size_t hostStart = schemePos + 3;
+        size_t hostEnd = addr.find_first_of("/?#:", hostStart);
+        host = (hostEnd == std::string::npos) ? addr.substr(hostStart) : addr.substr(hostStart, hostEnd - hostStart);
+      }
+      if (host.empty()) {
+        needsRestart = true;
+      } else {
+        std::string body;
+        int status = 0;
+        std::wstring healthPath = L"/ocp-health/" + fromUtf8(gen);
+        bool ok = winHttpGet(fromUtf8(host), INTERNET_DEFAULT_HTTPS_PORT, true, healthPath, nullptr, 3500, body, status);
+        if (!ok || status != 200 || body != ("OCP ready " + gen)) {
+          needsRestart = true;
+        }
+      }
+    }
+  }
+  if (needsRestart && !s->stopFlag.load() && window && IsWindow(window)) {
+    PostMessageW(window, WM_APP + 27, 1, 0);
+  }
+  InterlockedExchange(&gWakeVerifyBusy, 0);
+  return 0;
+}
+
+static void verifyActiveSessionAfterWake() {
+  if (!gSession) return;
+  if (!gSession->active()) {
+    stop();
+    gNotice = local(L"Phiên đã hết hạn.", L"Session expired.");
+    refreshDialogUI();
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(gSession->mutex);
+    if (gSession->address.empty()) return;
+  }
+  if (InterlockedCompareExchange(&gWakeVerifyBusy, 1, 0) != 0) return;
+  auto* ctx = new std::shared_ptr<Session>(gSession);
+  if (!QueueUserWorkItem(wakeVerifyWorker, ctx, WT_EXECUTELONGFUNCTION)) {
+    delete ctx;
+    InterlockedExchange(&gWakeVerifyBusy, 0);
+  }
+}
+
+static void onPowerResume() {
+  if (!gSession) return;
+  {
+    std::lock_guard<std::mutex> lock(gSession->mutex);
+    pruneConnectedDevicesLocked(*gSession, GetTickCount64());
+  }
+  verifyActiveSessionAfterWake();
+  refreshDialogUI();
+}
+
+static void onWakeRestartRequested() {
+  if (!gSession) return;
+  if (!gSession->active()) {
+    stop();
+    gNotice = local(L"Phiên đã hết hạn.", L"Session expired.");
+    refreshDialogUI();
+    return;
+  }
+  Mode prevMode = gSession->effectiveMode;
+  bool prevFallback = gSession->allowLocalFallback;
+  bool prevDownload = gSession->allowDownload;
+  stop();
+  gSelectedMode = prevMode;
+  gConsent = true;
+  gAllowFallback = prevFallback;
+  startSession(prevDownload);
+  if (gSession) {
+    gNotice = local(L"Đã tự động tạo lại mã QR sau khi máy thức dậy.", L"Automatically refreshed QR code after wake.");
+    refreshDialogUI();
+  }
 }
 
 // ---------- Native Win32 Mac-Parity UI (OCPPhoneManagerView) ----------
@@ -3376,6 +3556,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return (LRESULT)panelBrush;
     }
     case WM_TIMER: {
+      ULONGLONG nowWall = currentWallMs();
+      bool wokeFromGap = (gLastTimerWallMs > 0 && nowWall > gLastTimerWallMs && (nowWall - gLastTimerWallMs) >= 60000ULL);
+      gLastTimerWallMs = nowWall;
       if (gSession && !gSession->active()) {
         stop();
         gNotice = local(L"Phiên đã hết hạn.", L"Session expired.");
@@ -3386,12 +3569,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int devCount = 0;
         {
           std::lock_guard<std::mutex> lock(gSession->mutex);
+          pruneConnectedDevicesLocked(*gSession, GetTickCount64());
           devCount = (int)gSession->connectedDevices.size();
+        }
+        if (wokeFromGap) {
+          verifyActiveSessionAfterWake();
         }
         if (devCount != gLastLayoutDevCount) {
           layoutPhoneDialog(h, true);
         }
-        // Refresh countdown / progress / connected devices smoothly
         InvalidateRect(h, nullptr, FALSE);
       }
       return 0;
@@ -3560,6 +3746,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 static void open() {
+  if (gSession) {
+    {
+      std::lock_guard<std::mutex> lock(gSession->mutex);
+      pruneConnectedDevicesLocked(*gSession, GetTickCount64());
+    }
+    verifyActiveSessionAfterWake();
+  }
   if (gDialog && IsWindow(gDialog)) {
     if (!gSession) rebuildVisibleClips(gDialog);
     layoutPhoneDialog(gDialog, true);
