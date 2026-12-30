@@ -893,7 +893,7 @@ static void buildSettings(HWND h) {
     SetWindowSubclass(lb, privacyListSubclass, 75, 0);
     applyDarkScrollbar(lb);
     refreshPrivacyList(h);
-    label(local(L"Mọi thay đổi đều tự lưu ngay (hoặc bấm Lưu). Dữ liệu riêng tư Windows & trình quản lý mật khẩu luôn được bảo vệ.",
+    label(local(L"Mọi thay đổi đều tự lưu ngay (hoặc bấm Lưu). Dữ liệu riêng tư Windows và trình quản lý mật khẩu luôn được bảo vệ.",
                 L"All changes auto-save immediately (or click Save). Windows privacy markers & password managers are always protected."), 486, 36);
     pair(S_BULK, local(L"Chọn nhiều mục xóa…", L"Bulk delete…"), S_CLEAR, local(L"Xóa lịch sử thường", L"Clear unpinned"), 528);
   } else if (settingsPage == 5) {
@@ -913,7 +913,7 @@ static void buildSettings(HWND h) {
     pair(S_UPDATE_CHECK, local(L"Quét bản Stable mới nhất", L"Scan latest Stable"), S_UPDATE_CHECK_LAB, local(L"Quét bản Lab mới nhất", L"Scan latest Lab"), 178);
     row(S_RELEASES, local(L"Mở trang phát hành GitHub", L"Open GitHub releases"), 222);
     row(S_AUTO_UPDATE, local(L"Tự động kiểm tra khi ứng dụng đang chạy nền", L"Automatically check while in the background"), 264);
-    label(local(L"Cả bản Lab và Stable đều hỗ trợ quét & cài bản Lab mới nhất (install/windows-preview.ps1) hoặc bản Stable mới nhất (install/windows.ps1) kèm xác minh SHA-256.", L"Both Lab and Stable builds can scan and install the latest Lab (install/windows-preview.ps1) or latest Stable (install/windows.ps1) with SHA-256 verification."), 310, 84);
+    label(local(L"Cả bản Lab và Stable đều hỗ trợ quét và cài bản Lab mới nhất (install/windows-preview.ps1) hoặc bản Stable mới nhất (install/windows.ps1) kèm xác minh SHA-256.", L"Both Lab and Stable builds can scan and install the latest Lab (install/windows-preview.ps1) or latest Stable (install/windows.ps1) with SHA-256 verification."), 310, 84);
   } else {
     label(L"Open Clipboard Pro", 108, 26);
     label(L"Trisanghy · MIT · Native Win32 / C++", 138);
