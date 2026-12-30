@@ -644,8 +644,9 @@ static void buttonFace(DRAWITEMSTRUCT* d,const wstring& label,int icon,bool tool
  }else if(active){
   alphaRect(dc,q,accent(),down?72:hover?60:48,10);
  }else{
-  alphaRect(dc,q,panelColor(),disabled?(BYTE)(surfAlpha*6/10):surfAlpha,10);
-  if(hover||down)alphaRect(dc,q,accent(),down?36:18,10);
+  BYTE softA=(useMainBg&&hasWallpaper())?174:210;
+  alphaRect(dc,q,panelColor(),disabled?(BYTE)(softA*6/10):softA,11);
+  if(hover||down)alphaRect(dc,q,accent(),down?56:24,11);
  }
  if(nav&&icon){
   wstring cntStr=badgeCount>=0?to_wstring(badgeCount):L"";
@@ -942,7 +943,6 @@ static void refresh(){
  for(size_t i:order){
   auto& c=history[i];if(favorites&&!c.fav)continue;
   wstring s=displayLabelPreview(c,180);for(auto& x:s)if(x==L'\r'||x==L'\n'||x==L'\t')x=L' ';if(s.size()>180)s.resize(180);
-  if(c.fav)s=L"\u2605 "+s;
   filtered.push_back(i);SendMessageW(listbox,LB_ADDSTRING,0,(LPARAM)s.c_str());
  }
  if(!filtered.empty()&&!explicitlyDeselected)selectOne(listbox,0);
@@ -1416,14 +1416,34 @@ static void paintListboxUnusedBg(HWND h,HDC dc){
  if(count>0){RECT last{};if(SendMessageW(h,LB_GETITEMRECT,count-1,(LPARAM)&last)!=LB_ERR)bottom=max(0,(int)last.bottom);}
  if(bottom<rc.bottom){RECT unused{rc.left,bottom,rc.right,rc.bottom};wallpaperSurface(dc,unused,h);}
 }
+static void stepSmoothListScroll(HWND h,int& pending){
+ if(pending==0){KillTimer(h,91);return;}
+ int count=(int)SendMessageW(h,LB_GETCOUNT,0,0);
+ if(count<=0){pending=0;KillTimer(h,91);return;}
+ int top=(int)SendMessageW(h,LB_GETTOPINDEX,0,0);
+ RECT rc{};GetClientRect(h,&rc);
+ int itemH=max(1,(int)SendMessageW(h,LB_GETITEMHEIGHT,0,0));
+ int visibleRows=max(1,(int)(rc.bottom-rc.top)/itemH);
+ int maxTop=max(0,count-visibleRows);
+ int step=(pending>0)?(pending>4?2:1):(pending<-4?-2:-1);
+ int nextTop=max(0,min(maxTop,top-step));
+ pending-=step;
+ if(nextTop!=top){
+  SendMessageW(h,LB_SETTOPINDEX,nextTop,0);
+  InvalidateRect(h,nullptr,FALSE);
+ }else{
+  pending=0;
+ }
+ if(pending==0)KillTimer(h,91);
+}
 static void handleSmoothListWheel(HWND h,WPARAM w,int& carry){
  int delta=GET_WHEEL_DELTA_WPARAM(w);
  if(!delta)return;
  if((delta>0&&carry<0)||(delta<0&&carry>0))carry=0;
  carry+=delta;
- int steps=carry/WHEEL_DELTA;
+ constexpr int kStepDelta=60;int steps=carry/kStepDelta;
  if(steps==0)return;
- carry-=steps*WHEEL_DELTA;
+ carry-=steps*kStepDelta;
  steps=max(-3,min(3,steps));
  int count=(int)SendMessageW(h,LB_GETCOUNT,0,0);
  if(count<=0)return;
@@ -1435,14 +1455,28 @@ static void handleSmoothListWheel(HWND h,WPARAM w,int& carry){
  int nextTop=max(0,min(maxTop,top-steps));
  if(nextTop!=top){
   SendMessageW(h,LB_SETTOPINDEX,nextTop,0);
-  UpdateWindow(h);
+  InvalidateRect(h,nullptr,FALSE);
  }
+}
+static void handleSmoothListWheel(HWND h,WPARAM w,int& carry,int& pending){
+ int delta=GET_WHEEL_DELTA_WPARAM(w);
+ if(!delta)return;
+ if((delta>0&&carry<0)||(delta<0&&carry>0)){carry=0;pending=0;}
+ carry+=delta;
+ constexpr int kStepDelta=60;
+ int steps=carry/kStepDelta;
+ if(steps==0)return;
+ carry-=steps*kStepDelta;
+ bool wasIdle=(pending==0);
+ pending=max(-12,min(12,pending+steps));
+ if(wasIdle)stepSmoothListScroll(h,pending);
+ if(pending!=0)SetTimer(h,91,16,nullptr);
 }
 static LRESULT CALLBACK listProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
  static bool suppressPasteUp=false,actionPress=false,modifiedClick=false;
- static int wheelCarry=0;
+ static int wheelCarry=0,wheelPending=0;
  if(m==WM_ERASEBKGND){paintListboxUnusedBg(h,(HDC)w);return 1;}
- if(m==WM_MOUSEWHEEL){handleSmoothListWheel(h,w,wheelCarry);return 0;}
+ if(m==WM_MOUSEWHEEL){handleSmoothListWheel(h,w,wheelCarry,wheelPending);return 0;}if(m==WM_TIMER&&w==91){stepSmoothListScroll(h,wheelPending);return 0;}
  if(m==WM_LBUTTONDOWN){explicitlyDeselected=false;suppressPasteUp=false;actionPress=false;modifiedClick=(w&(MK_CONTROL|MK_SHIFT))!=0;}
  if(m==WM_KEYDOWN&&w==VK_RETURN){copySelection(true);return 0;}
  if(m==WM_KEYDOWN&&w=='D'&&(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)){deselectAllRows(h);return 0;}
@@ -1460,17 +1494,17 @@ static LRESULT CALLBACK listProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_
  }
  if(m==WM_LBUTTONUP){if(modifiedClick||(w&(MK_CONTROL|MK_SHIFT))){modifiedClick=false;auto ret=DefSubclassProc(h,m,w,l);details();InvalidateRect(h,nullptr,FALSE);return ret;}if(actionPress){actionPress=false;return 0;}LRESULT hit=SendMessageW(h,LB_ITEMFROMPOINT,0,l);RECT r{};if(!HIWORD(hit)&&LOWORD(hit)<filtered.size()&&SendMessageW(h,LB_GETITEMRECT,LOWORD(hit),(LPARAM)&r)!=LB_ERR&&(short)LOWORD(l)<r.right-rowActionWidth&&IsWindowVisible(window)){auto ret=DefSubclassProc(h,m,w,l);if(singleClickPaste){if(!suppressPasteUp)paste((int)filtered[LOWORD(hit)]);}else if(copyClip((int)filtered[LOWORD(hit)]))SetWindowTextW(status,tr(L"Copied"));return ret;}}
  if(m==WM_RBUTTONUP){LRESULT hit=SendMessageW(h,LB_ITEMFROMPOINT,0,l);if(!HIWORD(hit)&&LOWORD(hit)<filtered.size()){if(SendMessageW(h,LB_GETSEL,LOWORD(hit),0)<=0)selectOne(h,LOWORD(hit));else SendMessageW(h,LB_SETCARETINDEX,LOWORD(hit),FALSE);details();int i=selected();if(i>=0){POINT p;GetCursorPos(&p);HMENU menu=CreatePopupMenu();bool hasText=!clipText(history[i]).empty();AppendMenuW(menu,MF_STRING,COPY,tr(L"Copy"));AppendMenuW(menu,MF_STRING,PASTE,tr(L"Direct paste"));if(hasText)AppendMenuW(menu,MF_STRING,PASTE_PLAIN,local(L"Dán văn bản thuần",L"Paste as plain text"));AppendMenuW(menu,MF_STRING,UI_PREVIEW,tr(L"Preview"));if(hasText){HMENU tf=CreatePopupMenu();AppendMenuW(tf,MF_STRING,COPY_TRIM,local(L"Sao chép đã bỏ khoảng trắng thừa",L"Copy trimmed"));AppendMenuW(tf,MF_STRING,COPY_UPPER,local(L"Sao chép CHỮ HOA",L"Copy UPPERCASE"));AppendMenuW(tf,MF_STRING,COPY_LOWER,local(L"Sao chép chữ thường",L"Copy lowercase"));AppendMenuW(menu,MF_POPUP,(UINT_PTR)tf,local(L"Biến đổi văn bản",L"Transform text"));}AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING|(canEdit(history[i])?0:MF_GRAYED),EDIT_CONTENT,tr(L"Edit content"));AppendMenuW(menu,MF_STRING,UI_RENAME,local(L"Đổi tên gợi nhớ",L"Rename clipping"));AppendMenuW(menu,MF_STRING,PIN,tr(history[i].pin?L"Unpin":L"Pin to top"));AppendMenuW(menu,MF_STRING,FAV,tr(L"Favorite"));AppendMenuW(menu,MF_STRING,FLOAT_NOTE,tr(L"Open floating window"));AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,QUEUE_ADD,tr(L"Add to queue"));AppendMenuW(menu,MF_STRING,QUEUE_VIEW,tr(L"Queue"));AppendMenuW(menu,MF_STRING,QUEUE_NEXT,tr(L"Paste next"));AppendMenuW(menu,MF_STRING,QUEUE_CLEAR,tr(L"Clear queue"));AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,BULK_DELETE,local(L"Chọn nhiều mục để xóa…",L"Select multiple to delete…"));AppendMenuW(menu,MF_STRING,DEL,tr(L"Delete"));UINT cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,window,nullptr);DestroyMenu(menu);if(cmd)SendMessageW(window,WM_COMMAND,cmd,0);}}return 0;}
- if(m==WM_NCDESTROY){wheelCarry=0;RemoveWindowSubclass(h,listProc,1);}
+ if(m==WM_NCDESTROY){KillTimer(h,91);wheelCarry=0;wheelPending=0;RemoveWindowSubclass(h,listProc,1);}
  return DefSubclassProc(h,m,w,l);
 }
 static LRESULT CALLBACK inlineQueueProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
- static int wheelCarry=0;
+ static int wheelCarry=0,wheelPending=0;
  if(m==WM_ERASEBKGND){paintListboxUnusedBg(h,(HDC)w);return 1;}
- if(m==WM_MOUSEWHEEL){handleSmoothListWheel(h,w,wheelCarry);return 0;}
+ if(m==WM_MOUSEWHEEL){handleSmoothListWheel(h,w,wheelCarry,wheelPending);return 0;}if(m==WM_TIMER&&w==91){stepSmoothListScroll(h,wheelPending);return 0;}
  if(m==WM_MOUSEMOVE){TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,h,0};TrackMouseEvent(&t);LRESULT hit=SendMessageW(h,LB_ITEMFROMPOINT,0,l);int row=HIWORD(hit)?-1:LOWORD(hit);if(row!=queueHoverRow){int old=queueHoverRow;queueHoverRow=row;invalidateHoverRow(h,old);invalidateHoverRow(h,row);}}
  if(m==WM_MOUSELEAVE){int old=queueHoverRow;queueHoverRow=-1;invalidateHoverRow(h,old);}
  if(m==WM_LBUTTONDBLCLK){LRESULT i=SendMessageW(h,LB_GETCURSEL,0,0);if(i>=0&&(size_t)i<serialQueue.size())pastePayload(serialQueue[(size_t)i]);return 0;}
- if(m==WM_NCDESTROY){wheelCarry=0;RemoveWindowSubclass(h,inlineQueueProc,2);}
+ if(m==WM_NCDESTROY){KillTimer(h,91);wheelCarry=0;wheelPending=0;RemoveWindowSubclass(h,inlineQueueProc,2);}
  return DefSubclassProc(h,m,w,l);
 }
 static LRESULT CALLBACK statusSubclass(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
@@ -1978,9 +2012,8 @@ static void cleanupOrphanedFiles(){
 static void mainHeader(HDC dc,RECT r){
  wallpaperSurface(dc,r,window);
  // Top header row matching macOS ContentView (app badge + title/version + soft action buttons)
- BYTE cardAlpha=hasWallpaper()?186:255;
+ BYTE cardAlpha=hasWallpaper()?174:255;
  alphaRect(dc,{14,28,56,70},panelColor(),cardAlpha,13);
- strokeRounded(dc,{14,28,56,70},inkColor(),lightTheme()?18:24,1.0f,13);
  glyph(dc,35,49,2,accent(),false,1.02f);
  textAt(dc,{66,28,r.right-136,51},L"Open Clipboard",titleFont,inkColor());
  textAt(dc,{66,51,r.right-136,70},L"v" OCP_VERSION L" · build " OCP_BUILD,smallFont,muted());
@@ -1988,19 +2021,13 @@ static void mainHeader(HDC dc,RECT r){
  int typeW=(int)(INT_PTR)GetPropW(window,L"OCPTypeW");
  if(!queueTab){
   RECT searchCard{13,sy,r.right-13,sy+38};
-  rounded(dc,searchCard,panelColor(),12);
-  strokeRounded(dc,searchCard,inkColor(),lightTheme()?18:24,1.0f,12);
+  alphaRect(dc,searchCard,panelColor(),cardAlpha,13);
   glyph(dc,29,sy+19,16,muted(),false,0.82f);
-  if(typeW>0){int divX=r.right-16-typeW-4;alphaRect(dc,{divX,sy+8,divX+1,sy+30},inkColor(),lightTheme()?26:32,0);}
   RECT filterCard{13,fy,r.right-13,fy+34};
-  rounded(dc,filterCard,panelColor(),10);
-  strokeRounded(dc,filterCard,inkColor(),lightTheme()?16:22,1.0f,10);
-  int fw=max(100,(int)r.right-32);
-  for(int k=1;k<=2;k++){int dx=16+k*fw/3-2;alphaRect(dc,{dx,fy+7,dx+1,fy+27},inkColor(),lightTheme()?22:28,0);}
+  alphaRect(dc,filterCard,panelColor(),hasWallpaper()?174:217,11);
   if(my>0){
    RECT multiCard{13,my,r.right-13,my+36};
    alphaRect(dc,multiCard,accent(),lightTheme()?30:44,10);
-   strokeRounded(dc,multiCard,accent(),84,1.0f,10);
    wstring selTxt=to_wstring(selectedIndices().size())+(vietnamese?L" mục đã chọn":L" items selected");
    textAt(dc,{24,my,r.right-230,my+36},selTxt,uiFont,inkColor());
   }
@@ -2021,21 +2048,18 @@ static void mainHeader(HDC dc,RECT r){
  }
  // Bottom macOS-style footer bar: status dot + text | Sync cloud | Storage drive | shortcut pill | ... button
  int fyBot=r.bottom-36;
- alphaRect(dc,{13,fyBot,r.right-13,fyBot+1},inkColor(),lightTheme()?22:30,0);
  int midY=fyBot+18;
  COLORREF dotCol=paused?RGB(255,159,10):RGB(52,199,89);
  alphaCircle(dc,20,midY,4,dotCol,255);
  wstring st=status?input(status):tr(paused?L"Paused":L"Recording");
  int rightEdge=r.right-44;
- // Shortcut pill
+ // Shortcut label (borderless like macOS footer)
  wstring scTxt=!shortcuts.empty()?shortcutLabel(shortcuts.front()):L"Ctrl+Shift+V";
  if(!scTxt.empty()&&scTxt!=L"—"&&r.right>=480){
   auto pf=SelectObject(dc,smallFont);SIZE ssz{};GetTextExtentPoint32W(dc,scTxt.c_str(),(int)scTxt.size(),&ssz);SelectObject(dc,pf);
-  int pillW=ssz.cx+14;
+  int pillW=ssz.cx+8;
   RECT pill{rightEdge-pillW,midY-10,rightEdge,midY+10};
-  alphaRect(dc,pill,panelColor(),hasWallpaper()?180:255,6);
-  strokeRounded(dc,pill,inkColor(),lightTheme()?24:32,1.0f,6);
-  textAt(dc,pill,scTxt,smallFont,muted(),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+  textAt(dc,pill,scTxt,smallFont,muted(),DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
   rightEdge-=pillW+10;
  }
  // Storage indicator (drive icon + size)
@@ -2387,10 +2411,8 @@ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;RECT r=d->rcItem;
   const auto& c=serialQueue[d->itemID];
   bool chosen=(d->itemState&ODS_SELECTED)!=0,hover=(int)d->itemID==queueHoverRow;
   RECT q=lr;InflateRect(&q,-2,-3);
-  BYTE cardA=hasWallpaper()?(chosen?228:hover?206:182):255;
-  COLORREF cardC=chosen?selectedColor():hover?blendColor(panelColor(),accent(),0.08):panelColor();
-  alphaRect(dc,q,cardC,cardA,12);
-  strokeRounded(dc,q,chosen?accent():inkColor(),chosen?135:(lightTheme()?18:24),chosen?1.4f:1.0f,12);
+  if(chosen)alphaRect(dc,q,accent(),hasWallpaper()?78:56,12);
+  else alphaRect(dc,q,hover?blendColor(panelColor(),accent(),0.08):panelColor(),hover?(hasWallpaper()?196:210):(hasWallpaper()?168:174),12);
   int mid=lr.bottom/2;
   RECT badge{12,mid-14,40,mid+14};
   alphaRect(dc,badge,accent(),chosen?220:54,9);
@@ -2445,13 +2467,11 @@ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;RECT r=d->rcItem;
  if(d->itemID==(UINT)-1||d->itemID>=filtered.size())return TRUE;
  auto& c=history[filtered[d->itemID]];bool chosen=(d->itemState&ODS_SELECTED)!=0,hover=(int)d->itemID==hoverRow;
  RECT q=lr;InflateRect(&q,-2,-3);
- BYTE cardA=hasWallpaper()?(chosen?228:hover?206:182):255;
- COLORREF cardC=chosen?selectedColor():hover?blendColor(panelColor(),accent(),0.08):panelColor();
- alphaRect(dc,q,cardC,cardA,12);
- strokeRounded(dc,q,chosen?accent():inkColor(),chosen?140:(lightTheme()?18:24),chosen?1.4f:1.0f,12);
+ if(chosen)alphaRect(dc,q,accent(),hasWallpaper()?78:56,12);
+ else alphaRect(dc,q,hover?blendColor(panelColor(),accent(),0.08):panelColor(),hover?(hasWallpaper()?196:210):(hasWallpaper()?168:174),12);
  int mid=lr.bottom/2;
  RECT thumb{11,mid-20,51,mid+20};
- alphaRect(dc,thumb,blendColor(panelColor(),accent(),0.10),hasWallpaper()?200:255,10);
+ alphaRect(dc,thumb,inkColor(),lightTheme()?12:16,10);
  bool hasImage=imagePart(c)!=nullptr,hasFile=any_of(c.parts.begin(),c.parts.end(),[](const Part& p){return p.name==L"files";});
  if(hasImage||hasFile){RECT inner=thumb;InflateRect(&inner,-3,-3);if(!drawThumb(dc,inner,c))glyph(dc,31,mid,hasImage?33:35,accent(),false,hasImage?0.92f:0.90f);}
  else glyph(dc,31,mid,34,accent(),false,0.90f);
@@ -2485,7 +2505,7 @@ case WM_MOUSEWHEEL:{HWND targetList=queueTab?inlineQueue:listbox;if(targetList&&
 
 case WM_TIMER:if(w==5){KillTimer(h,5);capture();}else if(w==4){if(automaticUpdates&&!IsWindowVisible(h))requestUpdateCheck(true);}else if(w==3){scheduleStorage();if(soundEnabled&&(soundPaste||soundSelectAll||soundCut)&&InterlockedCompareExchange(&hookRunning,1,1)==0)configurePasteHook();}else if(w==2)pasteKeys();else if(w==1){if(capturePending&&GetTickCount()-lastClipRetryTick>=400)capture();if(creativeDeferPending&&(GetTickCount()-creativeDeferTick>=1800||!isCreativeDelayedRenderApp(source())))capture(true);liveTick();updateStorageFooter();HWND f=GetForegroundWindow();if(externalWindow(f))previous=f;}return 0;
 case WM_HOTKEY:if(w==1){if(IsWindowVisible(window)&&GetForegroundWindow()==window)ShowWindow(window,SW_HIDE);else show();}else if(w==4){sendSystemEditShortcut('C',CueCopy);}else if(w==5){sendSystemEditShortcut('V',CuePaste);}else if(w==6){sendSystemEditShortcut('X',CueCut);}else if(w==7){sendSystemEditShortcut('A',CueSelectAll);}else if(w==2){plain=!plain;writeVisualPrefs();CheckDlgButton(window,PLAIN,plain?BST_CHECKED:BST_UNCHECKED);}else if(w==3){HWND f=GetForegroundWindow();if(externalWindow(f))previous=f;pasteNext();}else{int i=-1;if(w>=10&&w<20)i=(int)w-10;else if(w>=20&&w<30){int n=(int)w-20;for(size_t j=0;j<history.size();j++)if(history[j].fav&&n--==0){i=(int)j;break;}}HWND f=GetForegroundWindow();if(externalWindow(f))previous=f;paste(i);}return 0;
-case WM_COMMAND:{if(ocpDiscoverCommand(h,LOWORD(w)))return 0;int i=selected();switch(LOWORD(w)){case SEARCH:if(HIWORD(w)==EN_CHANGE){explicitlyDeselected=false;refresh();}break;case UI_SEARCH_CLEAR:SetWindowTextW(searchBox,L"");SetFocus(searchBox);break;case UI_BATCH_PASTE:copySelection(true);break;case UI_BATCH_DESELECT:deselectAllRows(listbox);break;case LIST:if(HIWORD(w)==LBN_DBLCLK){if(!singleClickPaste&&GetKeyState(VK_CONTROL)>=0&&GetKeyState(VK_SHIFT)>=0)copySelection(true);}else if(HIWORD(w)==LBN_SELCHANGE){explicitlyDeselected=selectedIndices().empty();details();}break;case QUEUE_VIEW:openQueue();break;case LAN_PAIR:openLAN();break;case BACKUP_EXPORT:backupDialog(true);break;case BACKUP_IMPORT:backupDialog(false);break;case UI_ALL:{bool wasQ=queueTab;queueTab=false;favorites=false;refresh();if(wasQ){RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);}for(int id:{UI_ALL,UI_FAVORITES,UI_QUEUE})InvalidateRect(GetDlgItem(h,id),nullptr,FALSE);break;}case UI_FAVORITES:{bool wasQ=queueTab;queueTab=false;favorites=true;refresh();if(wasQ){RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);}for(int id:{UI_ALL,UI_FAVORITES,UI_QUEUE})InvalidateRect(GetDlgItem(h,id),nullptr,FALSE);break;}case UI_QUEUE:{bool wasQ=queueTab;queueTab=true;refresh();if(!wasQ){RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);}for(int id:{UI_ALL,UI_FAVORITES,UI_QUEUE})InvalidateRect(GetDlgItem(h,id),nullptr,FALSE);break;}case UI_PREVIEW:openNativePreview();break;case TRAY_TOGGLE:setTrayVisibility(!showTrayIcon);break;case TRAY_SETTINGS:traySettings();break;case UI_MENU:openSettings();break;case UI_MORE:footerMenu();break;case UI_LAN:ocpphone::open();break;case UI_TYPE:case UI_SORT:case UI_SOURCE:case UI_DATE:filterMenu(LOWORD(w));break;case UI_QUEUE_UP:case UI_QUEUE_DOWN:case UI_QUEUE_REMOVE:case UI_QUEUE_NEXT:case UI_QUEUE_CLEAR:{inlineQueueCommand(LOWORD(w));RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);break;}case UI_RENAME:renameSelected();break;case UI_CLOSE:ShowWindow(h,SW_HIDE);break;case UI_MINIMIZE:ShowWindow(h,SW_MINIMIZE);break;case NOTES_MENU:openNotesManager();break;case CUSTOM_COLOR:chooseAccent();break;case RESET_COLOR:customAccent=0xFFFFFFFF;writePrefs();applyPrefs();break;case WALLPAPER_CHOOSE:chooseWallpaper();break;case WALLPAPER_REMOVE:removeWallpaper();break;case SOUND_SETTINGS:openSounds();break;case SHORTCUT_SETTINGS:openShortcuts();break;case QUEUE_ADD:{auto ids=selectedIndices();if(queueTab||ids.empty())break;if(serialQueue.size()+ids.size()>200){SetWindowTextW(status,local(L"Hàng đợi đã đầy",L"Queue full"));break;}for(int index:ids)serialQueue.push_back(history[index]);refresh();break;}case QUEUE_NEXT:pasteNext();break;case QUEUE_CLEAR:serialQueue.clear();refresh();break;case PIN:togglePin(i);break;case EDIT_CONTENT:openEditor(i,false);break;case FLOAT_NOTE:openEditor(i,true);break;case COPY:if(copySelection(false))SetWindowTextW(status,tr(L"Copied"));else SetWindowTextW(status,vietnamese?L"Không sao chép được; thử lại":L"Copy failed; retry");break;case PASTE:copySelection(true);break;case PASTE_PLAIN:if(i>=0&&(size_t)i<history.size()){wstring t=clipText(history[i]);if(!t.empty()){Clip c;c.parts={textPart(t)};pastePayload(c,false);}}break;case COPY_TRIM:case COPY_UPPER:case COPY_LOWER:if(i>=0&&(size_t)i<history.size()){wstring t=clipText(history[i]);if(!t.empty()){if(LOWORD(w)==COPY_TRIM){size_t a=t.find_first_not_of(L" \t\r\n"),b=t.find_last_not_of(L" \t\r\n");t=(a==wstring::npos)?L"":t.substr(a,b-a+1);}else if(LOWORD(w)==COPY_UPPER){CharUpperBuffW(t.data(),(DWORD)t.size());}else{CharLowerBuffW(t.data(),(DWORD)t.size());}if(!t.empty()){Clip c;c.parts={textPart(t)};if(copyPayload(c,false))SetWindowTextW(status,tr(L"Copied"));}}}break;case FAV:toggleRowFavorite(i);break;case BULK_DELETE:openBulkDelete();break;case DEL:if(i>=0){history.erase(history.begin()+i);cleanupOrphanedFiles();save();flushPendingSave(true);scheduleStorage();refresh();}break;case FAVS:favorites=IsDlgButtonChecked(h,FAVS)==BST_CHECKED;refresh();break;case PAUSE:paused=!paused;ocp_live_pause(paused?1:0);sequence=GetClipboardSequenceNumber();refresh();InvalidateRect(GetDlgItem(h,PAUSE),nullptr,FALSE);break;case PLAIN:plain=!plain;writeVisualPrefs();break;case SINGLE_CLICK_PASTE:singleClickPaste=!singleClickPaste;writePrefs();break;case CLEAR:if(MessageBoxW(h,tr(L"Clear non-favorite clips?"),L"Open Clipboard Pro",MB_YESNO)==IDYES){history.erase(remove_if(history.begin(),history.end(),[](const Clip& c){return !c.fav&&!c.pin;}),history.end());clearThumbCache();cleanupOrphanedFiles();save();flushPendingSave(true);scheduleStorage();refresh();}break;case LANG_VI:case LANG_EN:case 710:case 711:case 712:case 713:case 714:case 715:uiLanguage=LOWORD(w)==LANG_VI?0:LOWORD(w)==LANG_EN?1:LOWORD(w)-708;vietnamese=uiLanguage==0;writePrefs();applyPrefs();break;case THEME_LIGHT:case THEME_DARK:case THEME_AMOLED:theme=LOWORD(w)-THEME_LIGHT;writePrefs();applyPrefs();break;case QUIT:DestroyWindow(h);break;}return 0;}
+case WM_COMMAND:{if(ocpDiscoverCommand(h,LOWORD(w)))return 0;int i=selected();switch(LOWORD(w)){case SEARCH:if(HIWORD(w)==EN_CHANGE){explicitlyDeselected=false;refresh();}break;case UI_SEARCH_CLEAR:SetWindowTextW(searchBox,L"");SetFocus(searchBox);break;case UI_BATCH_PASTE:copySelection(true);break;case UI_BATCH_DESELECT:deselectAllRows(listbox);break;case LIST:if(HIWORD(w)==LBN_DBLCLK){if(!singleClickPaste&&GetKeyState(VK_CONTROL)>=0&&GetKeyState(VK_SHIFT)>=0)copySelection(true);}else if(HIWORD(w)==LBN_SELCHANGE){explicitlyDeselected=selectedIndices().empty();details();}break;case QUEUE_VIEW:openQueue();break;case LAN_PAIR:openLAN();break;case BACKUP_EXPORT:backupDialog(true);break;case BACKUP_IMPORT:backupDialog(false);break;case UI_ALL:{if(!queueTab&&!favorites)break;bool wasQ=queueTab;SendMessageW(h,WM_SETREDRAW,FALSE,0);queueTab=false;favorites=false;refresh();if(wasQ){RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);}SendMessageW(h,WM_SETREDRAW,TRUE,0);RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);break;}case UI_FAVORITES:{if(!queueTab&&favorites)break;bool wasQ=queueTab;SendMessageW(h,WM_SETREDRAW,FALSE,0);queueTab=false;favorites=true;refresh();if(wasQ){RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);}SendMessageW(h,WM_SETREDRAW,TRUE,0);RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);break;}case UI_QUEUE:{if(queueTab)break;SendMessageW(h,WM_SETREDRAW,FALSE,0);queueTab=true;refresh();{RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);}SendMessageW(h,WM_SETREDRAW,TRUE,0);RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);break;}case UI_PREVIEW:openNativePreview();break;case TRAY_TOGGLE:setTrayVisibility(!showTrayIcon);break;case TRAY_SETTINGS:traySettings();break;case UI_MENU:openSettings();break;case UI_MORE:footerMenu();break;case UI_LAN:ocpphone::open();break;case UI_TYPE:case UI_SORT:case UI_SOURCE:case UI_DATE:filterMenu(LOWORD(w));break;case UI_QUEUE_UP:case UI_QUEUE_DOWN:case UI_QUEUE_REMOVE:case UI_QUEUE_NEXT:case UI_QUEUE_CLEAR:{inlineQueueCommand(LOWORD(w));RECT rc{};GetClientRect(h,&rc);layout(rc.right,rc.bottom);break;}case UI_RENAME:renameSelected();break;case UI_CLOSE:ShowWindow(h,SW_HIDE);break;case UI_MINIMIZE:ShowWindow(h,SW_MINIMIZE);break;case NOTES_MENU:openNotesManager();break;case CUSTOM_COLOR:chooseAccent();break;case RESET_COLOR:customAccent=0xFFFFFFFF;writePrefs();applyPrefs();break;case WALLPAPER_CHOOSE:chooseWallpaper();break;case WALLPAPER_REMOVE:removeWallpaper();break;case SOUND_SETTINGS:openSounds();break;case SHORTCUT_SETTINGS:openShortcuts();break;case QUEUE_ADD:{auto ids=selectedIndices();if(queueTab||ids.empty())break;if(serialQueue.size()+ids.size()>200){SetWindowTextW(status,local(L"Hàng đợi đã đầy",L"Queue full"));break;}for(int index:ids)serialQueue.push_back(history[index]);refresh();break;}case QUEUE_NEXT:pasteNext();break;case QUEUE_CLEAR:serialQueue.clear();refresh();break;case PIN:togglePin(i);break;case EDIT_CONTENT:openEditor(i,false);break;case FLOAT_NOTE:openEditor(i,true);break;case COPY:if(copySelection(false))SetWindowTextW(status,tr(L"Copied"));else SetWindowTextW(status,vietnamese?L"Không sao chép được; thử lại":L"Copy failed; retry");break;case PASTE:copySelection(true);break;case PASTE_PLAIN:if(i>=0&&(size_t)i<history.size()){wstring t=clipText(history[i]);if(!t.empty()){Clip c;c.parts={textPart(t)};pastePayload(c,false);}}break;case COPY_TRIM:case COPY_UPPER:case COPY_LOWER:if(i>=0&&(size_t)i<history.size()){wstring t=clipText(history[i]);if(!t.empty()){if(LOWORD(w)==COPY_TRIM){size_t a=t.find_first_not_of(L" \t\r\n"),b=t.find_last_not_of(L" \t\r\n");t=(a==wstring::npos)?L"":t.substr(a,b-a+1);}else if(LOWORD(w)==COPY_UPPER){CharUpperBuffW(t.data(),(DWORD)t.size());}else{CharLowerBuffW(t.data(),(DWORD)t.size());}if(!t.empty()){Clip c;c.parts={textPart(t)};if(copyPayload(c,false))SetWindowTextW(status,tr(L"Copied"));}}}break;case FAV:toggleRowFavorite(i);break;case BULK_DELETE:openBulkDelete();break;case DEL:if(i>=0){history.erase(history.begin()+i);cleanupOrphanedFiles();save();flushPendingSave(true);scheduleStorage();refresh();}break;case FAVS:favorites=IsDlgButtonChecked(h,FAVS)==BST_CHECKED;refresh();break;case PAUSE:paused=!paused;ocp_live_pause(paused?1:0);sequence=GetClipboardSequenceNumber();refresh();InvalidateRect(GetDlgItem(h,PAUSE),nullptr,FALSE);break;case PLAIN:plain=!plain;writeVisualPrefs();break;case SINGLE_CLICK_PASTE:singleClickPaste=!singleClickPaste;writePrefs();break;case CLEAR:if(MessageBoxW(h,tr(L"Clear non-favorite clips?"),L"Open Clipboard Pro",MB_YESNO)==IDYES){history.erase(remove_if(history.begin(),history.end(),[](const Clip& c){return !c.fav&&!c.pin;}),history.end());clearThumbCache();cleanupOrphanedFiles();save();flushPendingSave(true);scheduleStorage();refresh();}break;case LANG_VI:case LANG_EN:case 710:case 711:case 712:case 713:case 714:case 715:uiLanguage=LOWORD(w)==LANG_VI?0:LOWORD(w)==LANG_EN?1:LOWORD(w)-708;vietnamese=uiLanguage==0;writePrefs();applyPrefs();break;case THEME_LIGHT:case THEME_DARK:case THEME_AMOLED:theme=LOWORD(w)-THEME_LIGHT;writePrefs();applyPrefs();break;case QUIT:DestroyWindow(h);break;}return 0;}
 case WM_APP+9:if(w==CuePaste||w==CueSelectAll||w==CueCut)playCue((int)w);return 0;
 case WM_APP+1:if(l==WM_LBUTTONUP||l==WM_LBUTTONDBLCLK)show();else if(l==WM_RBUTTONUP){POINT p;GetCursorPos(&p);HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,tr(L"Open clipboard"));AppendMenuW(menu,MF_STRING,UI_MENU,tr(L"Settings"));AppendMenuW(menu,MF_STRING,TRAY_TOGGLE,showTrayIcon?(local(L"Ẩn icon khay hệ thống",L"Hide tray icon")):(local(L"Hiện icon khay hệ thống",L"Show tray icon")));AppendMenuW(menu,MF_STRING,TRAY_SETTINGS,vietnamese?L"Cài đặt icon khay hệ thống…":L"Tray icon settings…");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);{HMENU languages=CreatePopupMenu();const wchar_t* names[]={L"Tiếng Việt",L"English",L"简体中文",L"日本語",L"한국어",L"Русский",L"Español",L"Français"};for(int j=0;j<8;j++)AppendMenuW(languages,MF_STRING|(uiLanguage==j?MF_CHECKED:0),j==0?LANG_VI:j==1?LANG_EN:708+j,names[j]);AppendMenuW(menu,MF_POPUP,(UINT_PTR)languages,tr(L"Language"));}AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING|(theme==0?MF_CHECKED:0),THEME_LIGHT,local(L"Sáng",L"Light"));AppendMenuW(menu,MF_STRING|(theme==1?MF_CHECKED:0),THEME_DARK,local(L"Tối",L"Dark"));AppendMenuW(menu,MF_STRING|(theme==2?MF_CHECKED:0),THEME_AMOLED,L"AMOLED");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,SHORTCUT_SETTINGS,tr(L"Shortcuts"));AppendMenuW(menu,MF_STRING|(plain?MF_CHECKED:0),PLAIN,tr(L"Plain text"));AppendMenuW(menu,MF_STRING|(singleClickPaste?MF_CHECKED:0),SINGLE_CLICK_PASTE,local(L"Bấm một lần để dán trực tiếp",L"Single click to paste directly"));AppendMenuW(menu,MF_STRING,BULK_DELETE,local(L"Chọn nhiều mục để xóa…",L"Select multiple to delete…"));AppendMenuW(menu,MF_STRING,CLEAR,tr(L"Clear history"));AppendMenuW(menu,MF_STRING,NOTES_MENU,tr(L"Notes"));AppendMenuW(menu,MF_STRING,QUEUE_VIEW,tr(L"Queue"));AppendMenuW(menu,MF_STRING,QUEUE_NEXT,tr(L"Paste next"));AppendMenuW(menu,MF_STRING,QUEUE_CLEAR,tr(L"Clear queue"));AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,LAN_PAIR,local(L"Ghép đôi Wi-Fi / LAN",L"Pair Wi-Fi / LAN"));AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,BACKUP_EXPORT,tr(L"Export backup"));AppendMenuW(menu,MF_STRING,BACKUP_IMPORT,tr(L"Import backup"));ocpDiscoverMenu(menu);AppendMenuW(menu,MF_STRING,QUIT,tr(L"Quit"));SetForegroundWindow(h);UINT cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,h,nullptr);DestroyMenu(menu);if(cmd==1)show();else if(cmd)SendMessageW(h,WM_COMMAND,cmd,0);}return 0;
 case WM_SETTINGCHANGE:if(theme==3)applyPrefs();return 0;
