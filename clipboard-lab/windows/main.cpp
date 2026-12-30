@@ -1724,6 +1724,12 @@ static LRESULT CALLBACK clipListProc(HWND h,UINT m,WPARAM w,LPARAM l){
  static bool suppressPasteUp=false,actionPress=false,modifiedClick=false;
  switch(m){
  case WM_ERASEBKGND:return 1;
+ case LB_GETCOUNT:return (LRESULT)filtered.size();
+ case LB_GETCURSEL:case LB_GETCARETINDEX:return (LRESULT)listCaret;
+ case LB_SETCARETINDEX:if((int)w>=0&&(size_t)w<filtered.size())listCaret=(int)w;return 0;
+ case LB_GETSEL:return ((int)w>=0&&(size_t)w<listSel.size())?(listSel[w]?1:0):LB_ERR;
+ case LB_GETSELCOUNT:{LRESULT c=0;for(size_t j=0;j<min(listSel.size(),filtered.size());j++)if(listSel[j])c++;return c;}
+ case LB_SETSEL:{if(listSel.size()!=filtered.size())listSel.assign(filtered.size(),0);BYTE v=w?1:0;int idx=(int)l;if(idx==-1){listSel.assign(filtered.size(),v);if(!v){listCaret=-1;listAnchor=-1;}else if(!filtered.empty()){listCaret=0;listAnchor=0;}}else if(idx>=0&&(size_t)idx<listSel.size()){listSel[idx]=v;if(v){listCaret=idx;listAnchor=idx;}}explicitlyDeselected=false;details();InvalidateRect(h,nullptr,FALSE);return 0;}
  case WM_PAINT:paintClipList(h);return 0;
  case WM_SIZE:syncClipListScrollBar(h);InvalidateRect(h,nullptr,FALSE);return 0;
  case WM_MOUSEWHEEL:{
