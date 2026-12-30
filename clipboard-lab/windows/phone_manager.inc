@@ -3014,7 +3014,7 @@ static void paintPhoneDialog(HWND h, HDC screenDC, RECT r) {
 
   // Header
   RECT iconBox{pad, 14, pad + 44, 58};
-  alphaRect(dc, iconBox, accent(), 36, 12);
+  alphaRect(dc, iconBox, panelColor(), 255, 12);
   glyph(dc, pad + 22, 36, 17, accent());
   textAt(dc, {pad + 54, 14, w - 104, 38}, local(L"Quản lý trên điện thoại", L"Manage on phone"), gBoldFont ? gBoldFont : titleFont, inkColor());
   textAt(dc, {pad + 54, 38, w - 104, 56}, L"Open Clipboard Pro", smallFont, muted());
@@ -3308,7 +3308,7 @@ static void drawPhoneButton(DRAWITEMSTRUCT* d) {
     bool checked = (id == ID_CONSENT) ? gConsent : gAllowFallback;
     RECT box{2, 4, 20, 22};
     if (checked) {
-      alphaRect(dc, box, accent(), disabled ? 30 : 62, 5);
+      alphaRect(dc, box, blendColor(panelColor(), inkColor(), lightTheme() ? 0.14 : 0.22), disabled ? 130 : 255, 5);
       glyph(dc, 11, 13, 28, disabled ? muted() : accent(), false, 0.55f);
     } else {
       alphaRect(dc, box, inkColor(), hover ? 34 : 20, 5);
@@ -3342,7 +3342,7 @@ static void drawPhoneButton(DRAWITEMSTRUCT* d) {
   if (id == ID_MODE_AUTO || id == ID_MODE_LOCAL || id == ID_MODE_INTERNET) {
     Mode m = (id == ID_MODE_AUTO) ? MODE_AUTO : (id == ID_MODE_LOCAL) ? MODE_LOCAL : MODE_INTERNET;
     bool active = (gSelectedMode == m);
-    if (active) alphaRect(dc, lr, accent(), pressed ? 62 : 46, 9);
+    if (active) alphaRect(dc, lr, blendColor(panelColor(), inkColor(), lightTheme() ? 0.08 : 0.14), 255, 9);
     else alphaRect(dc, lr, inkColor(), hover ? 26 : 14, 9);
     int icon = (m == MODE_AUTO) ? 21 : (m == MODE_LOCAL) ? 22 : 23;
     std::wstring t = (m == MODE_AUTO) ? local(L"Tự động", L"Auto") : (m == MODE_LOCAL) ? local(L"Nội bộ", L"Local") : L"Internet";
@@ -3390,11 +3390,11 @@ static void drawPhoneButton(DRAWITEMSTRUCT* d) {
   else if (id == ID_RETRY) { icon = 31; labelTxt = local(L"Thử lại", L"Retry"); }
 
   if (primary) {
-    alphaRect(dc, lr, accent(), disabled ? 22 : pressed ? 72 : hover ? 60 : 48, 9);
+    alphaRect(dc, lr, blendColor(panelColor(), inkColor(), lightTheme() ? 0.08 : 0.14), disabled ? 120 : 255, 9);
   } else {
     if (inCard) alphaRect(dc, lr, baseColor(), disabled ? 160 : 255, 9);
     else alphaRect(dc, lr, panelColor(), disabled ? 140 : 255, 9);
-    if (hover || pressed) alphaRect(dc, lr, accent(), pressed ? 36 : 20, 9);
+    if (hover || pressed) alphaRect(dc, lr, inkColor(), pressed ? 28 : 16, 9);
   }
   COLORREF fg = disabled ? muted() : (primary ? accent() : inkColor());
   auto old = SelectObject(dc, uiFont);
@@ -3425,12 +3425,12 @@ static void drawPhoneClipRow(DRAWITEMSTRUCT* d) {
   bool hov = ((int)d->itemID == gHoverRow);
 
   RECT card{0, 2, lr.right - 2, lr.bottom - 3};
-  if (sel) alphaRect(dc, card, accent(), 38, 10);
+  if (sel) alphaRect(dc, card, blendColor(panelColor(), inkColor(), lightTheme() ? 0.08 : 0.12), 255, 10);
   else alphaRect(dc, card, inkColor(), hov ? 22 : 12, 10);
 
   int mid = (card.top + card.bottom) / 2;
   RECT thumb{card.left + 8, mid - 18, card.left + 44, mid + 18};
-  alphaRect(dc, thumb, accent(), 30, 9);
+  alphaRect(dc, thumb, inkColor(), lightTheme() ? 12 : 18, 9);
   int k = kindOf(c);
   if ((k == 3 && imagePart(c)) || k == 4) {
     RECT inner = thumb;
