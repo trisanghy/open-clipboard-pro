@@ -1166,10 +1166,10 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (hover || down) alphaRect(dc, q, accent(), down ? 32 : 16, 9);
         RECT box{q.left + 10, (q.top + q.bottom) / 2 - 9, q.left + 28, (q.top + q.bottom) / 2 + 9};
         if (checked) {
-          alphaRect(dc, box, accent(), 64, 5);
-          glyph(dc, box.left + 9, box.top + 9, 28, accent(), false, 0.56f);
+          alphaRect(dc, box, blendColor(panelColor(), inkColor(), lightTheme() ? 0.14 : 0.22), 255, 5);
+          glyph(dc, box.left + 9, box.top + 9, 28, inkColor(), false, 0.56f);
         } else {
-          alphaRect(dc, box, inkColor(), 24, 5);
+          alphaRect(dc, box, inkColor(), 20, 5);
         }
         RECT trRect{q.left + 36, q.top, q.right - 10, q.bottom};
         textAt(dc, trRect, input(d->hwndItem), uiFont, inkColor(), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1182,23 +1182,25 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                          id == S_OP_MINUS || id == S_OP_PLUS || id == S_VOL_MINUS || id == S_VOL_PLUS ||
                          id == S_PRIV_REFRESH || id == S_EXCLUDED_SAVE || id == S_PRIV_SAVE ||
                          (id >= S_SAMPLE && id < S_SAMPLE + 5));
+      COLORREF elev = blendColor(panelColor(), inkColor(), lightTheme() ? 0.08 : 0.14);
       if (nav) {
-        if (active) alphaRect(dc, q, accent(), 48, 8);
+        if (active) alphaRect(dc, q, elev, 255, 8);
         else if (hover || down) alphaRect(dc, q, inkColor(), down ? 26 : 14, 8);
         static const int navGlyphs[] = {37, 14, 38, 39, 40, 30, 42, 41};
-        COLORREF fg = active ? accent() : inkColor();
-        glyph(dc, 22, (rect.top + rect.bottom) / 2, navGlyphs[id - S_NAV], fg, false, 0.78f);
+        COLORREF fg = inkColor();
+        glyph(dc, 22, (rect.top + rect.bottom) / 2, navGlyphs[id - S_NAV], active ? fg : muted(), false, 0.78f);
         textAt(dc, {42, 0, rect.right - 8, rect.bottom}, input(d->hwndItem), uiFont, fg, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         return TRUE;
       }
 
       if (primary) {
-        alphaRect(dc, q, accent(), down ? 72 : hover ? 60 : 48, 8);
+        alphaRect(dc, q, elev, 255, 8);
+        if (hover || down) alphaRect(dc, q, inkColor(), down ? 28 : 16, 8);
       } else {
         alphaRect(dc, q, panelColor(), 255, 8);
-        if (hover || down) alphaRect(dc, q, accent(), down ? 34 : 18, 8);
+        if (hover || down) alphaRect(dc, q, inkColor(), down ? 26 : 14, 8);
       }
-      COLORREF fg = primary ? accent() : inkColor();
+      COLORREF fg = inkColor();
       wstring t = input(d->hwndItem);
       if (centerText) {
         textAt(dc, q, t, uiFont, fg, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
