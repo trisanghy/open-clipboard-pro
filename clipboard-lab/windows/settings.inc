@@ -1434,16 +1434,14 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (id == S_UPDATE_CHECK_LAB) { settingsNotice = local(L"Đang quét bản Lab mới nhất…", L"Scanning latest Lab…"); requestUpdateCheck(false, true); buildSettings(h); return 0; }
       if (id == S_AUTO_UPDATE) { automaticUpdates = !automaticUpdates; settingsPersist(h, false); return 0; }
       if (id == S_RELEASES || id == S_REPO || id == S_LICENSE) {
-        ShellExecuteW(h, L"open",
-                      id == S_RELEASES ? L"https://github.com/trisanghy/open-clipboard-pro/releases"
+        openExternalUrl(h, id == S_RELEASES ? L"https://github.com/trisanghy/open-clipboard-pro/releases"
                                        : id == S_REPO ? L"https://github.com/trisanghy/open-clipboard-pro"
-                                                      : L"https://github.com/trisanghy/open-clipboard-pro/blob/main/LICENSE",
-                      nullptr, nullptr, SW_SHOWNORMAL);
+                                                      : L"https://github.com/trisanghy/open-clipboard-pro/blob/main/LICENSE");
         return 0;
       }
       if (id >= 2300 && id < 2300 + (int)(sizeof(ocpDiscoverApps) / sizeof(ocpDiscoverApps[0]))) {
         wstring url = wstring(L"https://github.com/trisanghy/") + ocpDiscoverApps[id - 2300].repo;
-        ShellExecuteW(h, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        openExternalUrl(h, url);
         return 0;
       }
       return 0;
