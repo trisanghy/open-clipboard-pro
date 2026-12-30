@@ -1,0 +1,136 @@
+name: Capture Latest macOS Screenshots Only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  capture-macos:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download latest macOS DMG and prepare app
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/cap-dmg"
+          APP_DIR="/tmp/cap-app"
+          rm -rf "$WORK_DIR" "$APP_DIR"
+          mkdir -p "$WORK_DIR" "$APP_DIR"
+
+          DMG_PATH=""
+          # Try GitHub Releases first
+          for tag in $(gh release list --repo trisanghy/open-clipboard-pro --limit 10 --json tagName -q '.[].tagName' 2>/dev/null || true); do
+            if gh release download "$tag" --repo trisanghy/open-clipboard-pro --pattern '*.dmg' --dir "$WORK_DIR" --clobber 2>/dev/null; then
+              DMG_PATH=$(find "$WORK_DIR" -maxdepth 2 -name '*.dmg' | head -n 1 || true)
+              if [ -n "$DMG_PATH" ]; then
+                echo "Downloaded DMG from release: $tag ($DMG_PATH)"
+                break
+              fi
+            fi
+          done
+
+          # Fallback to GitHub Actions artifacts if no release DMG was found
+          if [ -z "$DMG_PATH" ]; then
+            echo "No DMG found in Releases, searching GitHub Actions artifacts..."
+            ARTIFACT_ID=$(gh api repos/trisanghy/open-clipboard-pro/actions/artifacts --paginate \
+              -q '.artifacts[] | select(.expired == false and (.name | test("mac|macos|dmg"; "i"))) | "\(.id) \(.name)"' \
+              | head -n 1 | awk '{print $1}' || true)
+            if [ -n "$ARTIFACT_ID" ]; then
+              echo "Downloading artifact ID: $ARTIFACT_ID"
+              gh api "repos/trisanghy/open-clipboard-pro/actions/artifacts/${ARTIFACT_ID}/zip" > "$WORK_DIR/artifact.zip"
+              unzip -qo "$WORK_DIR/artifact.zip" -d "$WORK_DIR/artifact"
+              DMG_PATH=$(find "$WORK_DIR/artifact" -name '*.dmg' | head -n 1 || true)
+            fi
+          fi
+
+          if [ -z "$DMG_PATH" ] || [ ! -f "$DMG_PATH" ]; then
+            echo "ERROR: Could not find any macOS DMG in Releases or Actions artifacts."
+            exit 1
+          fi
+
+          echo "Mounting $DMG_PATH..."
+          MOUNT_POINT=$(hdiutil attach -nobrowse -readonly "$DMG_PATH" | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -n 1)
+          if [ -z "$MOUNT_POINT" ]; then
+            echo "ERROR: Failed to determine mount point for $DMG_PATH"
+            exit 1
+          fi
+          trap 'hdiutil detach "$MOUNT_POINT" -quiet || hdiutil detach "$MOUNT_POINT" -force -quiet || true' EXIT
+
+          SRC_APP=$(find "$MOUNT_POINT" -maxdepth 2 -name '*.app' | head -n 1 || true)
+          if [ -z "$SRC_APP" ]; then
+            echo "ERROR: No .app bundle found inside $MOUNT_POINT"
+            exit 1
+          fi
+
+          echo "Copying $SRC_APP to $APP_DIR/"
+          cp -R "$SRC_APP" "$APP_DIR/"
+          APP_BUNDLE=$(find "$APP_DIR" -maxdepth 1 -name '*.app' | head -n 1)
+          echo "Removing quarantine attributes from $APP_BUNDLE..."
+          xattr -cr "$APP_BUNDLE"
+          echo "APP_BUNDLE=$APP_BUNDLE" >> "$GITHUB_ENV"
+
+          hdiutil detach "$MOUNT_POINT" -quiet || hdiutil detach "$MOUNT_POINT" -force -quiet || true
+          trap - EXIT
+
+      - name: Launch app and capture screenshot
+        run: |
+          set -euo pipefail
+          mkdir -p ./captures
+          CLEAN_HOME=$(mktemp -d /tmp/clean-home.XXXXXX)
+          export CLEAN_HOME
+
+          echo "Launching $APP_BUNDLE with clean HOME ($CLEAN_HOME)..."
+          env -i \
+            HOME="$CLEAN_HOME" \
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            USER="runner" \
+            LOGNAME="runner" \
+            TMPDIR="$CLEAN_HOME" \
+            open -n "$APP_BUNDLE"
+
+          sleep 6
+
+          APP_NAME=$(basename "$APP_BUNDLE" .app)
+          REGION=""
+          REGION=$(osascript -e "
+            tell application \"System Events\"
+              set targetProcs to (every process whose name contains \"$APP_NAME\" or displayed name contains \"$APP_NAME\")
+              if (count of targetProcs) > 0 then
+                set p to item 1 of targetProcs
+                set frontmost of p to true
+                delay 1
+                if (count of windows of p) > 0 then
+                  set w to window 1 of p
+                  set pos to position of w
+                  set sz to size of w
+                  return (item 1 of pos as text) & \",\" & (item 2 of pos as text) & \",\" & (item 1 of sz as text) & \",\" & (item 2 of sz as text)
+                end if
+              end if
+            end tell
+          " 2>/dev/null || true)
+
+          if [ -n "$REGION" ]; then
+            echo "Capturing window region: $REGION"
+            screencapture -x -o -R"$REGION" ./captures/01-main-macos.png || screencapture -x ./captures/01-main-macos.png
+          else
+            echo "Could not determine window coordinates, capturing full screen..."
+            screencapture -x ./captures/01-main-macos.png
+          fi
+
+          ls -lh ./captures/01-main-macos.png
+
+      - name: Upload screenshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-clipboard-pro-macos-capture-only
+          path: ./captures/
+          retention-days: 14
+          if-no-files-found: error
