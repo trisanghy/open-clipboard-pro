@@ -7,8 +7,7 @@ static void applyBorderless(HWND h) {
   using Fn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
   auto fn = reinterpret_cast<Fn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
   if (fn) {
-    DWORD disabled = 1, border = 0xFFFFFFFE, roundedCorner = 2;
-    fn(h, 2, &disabled, sizeof(disabled));
+    DWORD border = 0xFFFFFFFE, roundedCorner = 2;
     fn(h, 34, &border, sizeof(border));
     fn(h, 33, &roundedCorner, sizeof(roundedCorner));
   }
