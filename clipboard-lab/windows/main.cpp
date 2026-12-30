@@ -947,7 +947,66 @@ static size_t estimatedEncodedSize(const vector<Clip>& h){
 struct Reader{const Bytes& b;size_t i=0;bool ok=true;uint32_t num(){if(i>b.size()||b.size()-i<4){ok=false;return 0;}uint32_t n=0;memcpy(&n,b.data()+i,4);i+=4;return n;}Bytes data(size_t max){size_t n=num();if(!ok||n>max||i>b.size()||n>b.size()-i){ok=false;return {};}Bytes d(b.begin()+i,b.begin()+i+n);i+=n;return d;}wstring text(){return asText(data(65536));}};
 static Bytes encode(const vector<Clip>& h){Bytes b;b.reserve(estimatedEncodedSize(h));put(b,0x3343504f);put(b,(uint32_t)h.size());for(auto& c:h){put(b,c.fav);put(b,c.pin);putText(b,c.source);putText(b,c.title);put(b,(uint32_t)c.captured);put(b,(uint32_t)(c.captured>>32));put(b,(uint32_t)c.parts.size());for(auto& p:c.parts){putText(b,p.name);putBytes(b,p.data);}}return b;}
 static bool decode(const Bytes& b,vector<Clip>& h){Reader r{b};uint32_t magic=r.num();if(magic!=0x3143504f&&magic!=0x3243504f&&magic!=0x3343504f)return false;size_t n=r.num();if(!r.ok||n>10000)return false;vector<Clip> tmp;tmp.reserve(n);for(size_t i=0;i<n;i++){Clip c;c.fav=r.num()!=0;if(magic!=0x3143504f)c.pin=r.num();c.source=r.text();if(magic==0x3343504f){c.title=r.text();uint64_t lo=r.num(),hi=r.num();c.captured=lo|(hi<<32);}c.uid=makeUUID();c.updated=c.captured?c.captured:nowStamp();size_t k=r.num();if(!r.ok||!k||k>formats.size())return false;c.parts.reserve(k);for(size_t j=0;j<k;j++){Part p;p.name=r.text();if(find(formats.begin(),formats.end(),p.name)==formats.end())return false;p.data=r.data(partCap);if(!r.ok||p.data.empty())return false;c.parts.push_back(move(p));}tmp.push_back(move(c));}if(!r.ok||r.i!=b.size())return false;h.swap(tmp);return true;}
-static bool crypt(const Bytes& b,Bytes& out,bool enc){DATA_BLOB a{(DWORD)b.size(),const_cast<BYTE*>(b.data())},z{};BOOL ok=enc?CryptProtectData(&a,L"Open Clipboard Pro",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&z):CryptUnprotectData(&a,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&z);if(!ok)return false;out.assign(z.pbData,z.pbData+z.cbData);LocalFree(z.pbData);return true;}
+static bool dpapiCrypt(const Bytes& b,Bytes& out,bool enc){DATA_BLOB a{(DWORD)b.size(),const_cast<BYTE*>(b.data())},z{};BOOL ok=enc?CryptProtectData(&a,L"Open Clipboard Pro",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&z):CryptUnprotectData(&a,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&z);if(!ok)return false;out.assign(z.pbData,z.pbData+z.cbData);LocalFree(z.pbData);return true;}
+static bool aesGcmCrypt(const BYTE key[32],const BYTE nonce[12],const BYTE* aad,ULONG aadLen,const BYTE* in,ULONG inLen,Bytes& out,BYTE tag[16],bool enc){
+ BCRYPT_ALG_HANDLE alg=nullptr;BCRYPT_KEY_HANDLE hKey=nullptr;DWORD objLen=0,got=0;bool ok=false;
+ if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_AES_ALGORITHM,nullptr,0)>=0){
+  if(BCryptSetProperty(alg,BCRYPT_CHAINING_MODE,(PUCHAR)BCRYPT_CHAIN_MODE_GCM,sizeof(BCRYPT_CHAIN_MODE_GCM),0)>=0&&BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,(PUCHAR)&objLen,sizeof(objLen),&got,0)>=0&&objLen>0&&objLen<1024*1024){
+   Bytes obj(objLen);BYTE kcopy[32];memcpy(kcopy,key,32);
+   if(BCryptGenerateSymmetricKey(alg,&hKey,obj.data(),objLen,kcopy,32,0)>=0){
+    out.resize(inLen);
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;BCRYPT_INIT_AUTH_MODE_INFO(info);
+    info.pbNonce=const_cast<BYTE*>(nonce);info.cbNonce=12;info.pbAuthData=const_cast<BYTE*>(aad);info.cbAuthData=aadLen;info.pbTag=tag;info.cbTag=16;
+    NTSTATUS rc=enc?BCryptEncrypt(hKey,const_cast<BYTE*>(in),inLen,&info,nullptr,0,out.data(),inLen,&got,0):BCryptDecrypt(hKey,const_cast<BYTE*>(in),inLen,&info,nullptr,0,out.data(),inLen,&got,0);
+    ok=(rc>=0&&got==inLen);
+   }
+   SecureZeroMemory(kcopy,sizeof(kcopy));
+  }
+ }
+ if(hKey)BCryptDestroyKey(hKey);
+ if(alg)BCryptCloseAlgorithmProvider(alg,0);
+ if(!ok)out.clear();
+ return ok;
+}
+static bool isFastEnvelope(const BYTE* p,size_t n){return n>=36&&p[0]=='O'&&p[1]=='C'&&p[2]=='P'&&p[3]=='K';}
+static bool crypt(const Bytes& b,Bytes& out,bool enc){
+ static const BYTE magic[4]={'O','C','P','K'};
+ if(enc){
+  BYTE key[32]{},nonce[12]{},tag[16]{};
+  if(BCryptGenRandom(nullptr,key,32,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0||BCryptGenRandom(nullptr,nonce,12,BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return false;
+  Bytes keyVec(key,key+32),wrapped;
+  bool wk=dpapiCrypt(keyVec,wrapped,true);
+  SecureZeroMemory(keyVec.data(),keyVec.size());
+  if(!wk||wrapped.empty()||wrapped.size()>65536){SecureZeroMemory(key,32);return false;}
+  Bytes ct;
+  bool ok=aesGcmCrypt(key,nonce,magic,4,b.data(),(ULONG)b.size(),ct,tag,true);
+  SecureZeroMemory(key,32);
+  if(!ok)return false;
+  uint32_t wl=(uint32_t)wrapped.size();
+  out.clear();out.reserve(8+wl+12+16+ct.size());
+  out.insert(out.end(),magic,magic+4);
+  BYTE lb[4]={(BYTE)wl,(BYTE)(wl>>8),(BYTE)(wl>>16),(BYTE)(wl>>24)};
+  out.insert(out.end(),lb,lb+4);
+  out.insert(out.end(),wrapped.begin(),wrapped.end());
+  out.insert(out.end(),nonce,nonce+12);
+  out.insert(out.end(),tag,tag+16);
+  out.insert(out.end(),ct.begin(),ct.end());
+  return true;
+ }
+ if(isFastEnvelope(b.data(),b.size())){
+  uint32_t wl=(uint32_t)b[4]|((uint32_t)b[5]<<8)|((uint32_t)b[6]<<16)|((uint32_t)b[7]<<24);
+  if(wl==0||wl>65536||8+(size_t)wl+28>b.size())return false;
+  Bytes wrapped(b.begin()+8,b.begin()+8+wl),keyVec;
+  if(!dpapiCrypt(wrapped,keyVec,false)||keyVec.size()!=32){if(!keyVec.empty())SecureZeroMemory(keyVec.data(),keyVec.size());return false;}
+  BYTE nonce[12],tag[16];
+  size_t off=8+wl;memcpy(nonce,b.data()+off,12);memcpy(tag,b.data()+off+12,16);
+  size_t ctOff=off+28,ctLen=b.size()-ctOff;
+  bool ok=aesGcmCrypt(keyVec.data(),nonce,magic,4,b.data()+ctOff,(ULONG)ctLen,out,tag,false);
+  SecureZeroMemory(keyVec.data(),keyVec.size());
+  return ok;
+ }
+ return dpapiCrypt(b,out,false);
+}
 static bool writeEncrypted(const wstring& dest,const Bytes& b){if(dest.empty())return false;Bytes cipher;if(b.size()>cap||!crypt(b,cipher,true))return false;wstring tmp=dest+L".tmp";HANDLE h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE)return false;DWORD n=0;BOOL ok=WriteFile(h,cipher.data(),(DWORD)cipher.size(),&n,nullptr)&&n==cipher.size()&&FlushFileBuffers(h);CloseHandle(h);if(ok)ok=MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);if(!ok)DeleteFileW(tmp.c_str());return ok;}
 static vector<Bytes> liveOutbox;
 static wstring liveOutboxPath(){return path.empty()?L"":path.substr(0,path.find_last_of(L"\\")+1)+L"lan-outbox.dat";}
@@ -1007,7 +1066,7 @@ static bool decodeNotes(const Bytes& b,vector<Note>& out){Reader r{b};if(r.num()
 static bool saveNotes(){if(!notesReadable)return false;bool ok=writeEncrypted(notesPath(),encodeNotes(notes));if(!ok&&status)SetWindowTextW(status,tr(L"Could not save notes"));return ok;}
 static void loadNotes(){auto p=notesPath();if(p.empty())return;HANDLE h=CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE){if(GetLastError()!=ERROR_FILE_NOT_FOUND)notesReadable=false;return;}DWORD n=GetFileSize(h,nullptr);if(!n||n>cap+1024*1024){CloseHandle(h);notesReadable=false;return;}Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);CloseHandle(h);notesReadable=ok&&actual==n&&crypt(b,d,false)&&decodeNotes(d,notes);for(const auto& note:notes)noteCounter=max(noteCounter,note.id);}
 struct HistoryLoadJob{HWND hwnd;wstring path;};
-struct HistoryLoadResult{bool readable=false;vector<Clip> clips;uint32_t maxPin=0;};
+struct HistoryLoadResult{bool readable=false,migratedFromLegacy=false;vector<Clip> clips;uint32_t maxPin=0;};
 static DWORD WINAPI historyLoadWorker(void* p){
  unique_ptr<HistoryLoadJob> job((HistoryLoadJob*)p);
  auto* res=new HistoryLoadResult();
@@ -1017,6 +1076,7 @@ static DWORD WINAPI historyLoadWorker(void* p){
   if(n>0&&n<=cap+1024*1024){
    Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);
    CloseHandle(h);
+   res->migratedFromLegacy=ok&&actual==n&&!isFastEnvelope(b.data(),b.size());
    res->readable=ok&&actual==n&&crypt(b,d,false)&&decode(d,res->clips);
    if(res->readable){for(const auto& c:res->clips)res->maxPin=max(res->maxPin,c.pin);}
   }else CloseHandle(h);
@@ -1035,7 +1095,9 @@ static void load(){
  HANDLE h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
  if(h==INVALID_HANDLE_VALUE){if(GetLastError()!=ERROR_FILE_NOT_FOUND)historyReadable=false;return;}
  DWORD n=GetFileSize(h,nullptr);if(!n||n>cap+1024*1024){CloseHandle(h);historyReadable=false;return;}
- if(n>=4*1024*1024&&window){
+ BYTE hdr[4]{};DWORD hgot=0;bool fastHdr=(ReadFile(h,hdr,4,&hgot,nullptr)&&hgot==4&&hdr[0]=='O'&&hdr[1]=='C'&&hdr[2]=='P'&&hdr[3]=='K');
+ SetFilePointer(h,0,nullptr,FILE_BEGIN);
+ if(!fastHdr&&n>=4*1024*1024&&window){
   CloseHandle(h);
   historyLoading=true;
   auto* job=new HistoryLoadJob{window,path};
@@ -1047,7 +1109,7 @@ static void load(){
  }
  Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);CloseHandle(h);
  historyReadable=ok&&actual==n&&crypt(b,d,false)&&decode(d,history);
- if(historyReadable){for(const auto& c:history)pinCounter=max(pinCounter,c.pin);}
+ if(historyReadable){for(const auto& c:history)pinCounter=max(pinCounter,c.pin);if(!fastHdr&&n>=512*1024)save();}
 }
 static bool equal(const Clip& a,const Clip& b){if(a.parts.size()!=b.parts.size())return false;for(size_t i=0;i<a.parts.size();i++)if(a.parts[i].name!=b.parts[i].name||a.parts[i].data!=b.parts[i].data)return false;return true;}
 static wstring input(HWND h){int n=GetWindowTextLengthW(h);wstring s(n+1,0);GetWindowTextW(h,&s[0],n+1);s.resize(n);return s;}
@@ -1335,7 +1397,7 @@ static void sendSystemEditShortcut(WORD vk,int cue){
  if(!seq.empty())SendInput((UINT)seq.size(),seq.data(),sizeof(INPUT));
  if(cue==CuePaste||cue==CueCut||cue==CueSelectAll)playCue(cue);
 }
-static void show(){HWND h=GetForegroundWindow();if(externalWindow(h))previous=h;ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);SetFocus(searchBox);if(listbox&&filtered.empty()&&!history.empty())refresh();else InvalidateRect(window,nullptr,FALSE);}
+static void show(){HWND h=GetForegroundWindow();if(externalWindow(h))previous=h;ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);SetFocus(searchBox);if(listbox&&filtered.empty()&&!history.empty())refresh();RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);}
 enum{SEARCH=100,LIST,PREVIEW,COPY,PASTE,FAV,DEL,FAVS,PAUSE,PLAIN,CLEAR,PIN,EDIT_CONTENT,FLOAT_NOTE,SHORTCUT_SETTINGS,QUEUE_ADD,QUEUE_NEXT,QUEUE_CLEAR,NOTES_MENU,QUEUE_VIEW,BACKUP_EXPORT,BACKUP_IMPORT,UI_ALL=600,UI_FAVORITES,UI_QUEUE,UI_PREVIEW,UI_MENU,UI_CLOSE,UI_MINIMIZE,SOUND_SETTINGS=650,CUSTOM_COLOR,RESET_COLOR,WALLPAPER_CHOOSE,WALLPAPER_REMOVE,TRAY_TOGGLE,TRAY_SETTINGS,BULK_DELETE,LANG_VI=400,LANG_EN,THEME_LIGHT,THEME_DARK,THEME_AMOLED,SINGLE_CLICK_PASTE,SYNC_KEY,SYNC_SEND,SYNC_RECEIVE,LAN_PAIR,QUIT=500,UI_TYPE=610,UI_SORT,UI_SOURCE,UI_DATE,UI_MORE,UI_LAN,UI_EMPTY,UI_QUEUE_LIST,UI_QUEUE_UP,UI_QUEUE_DOWN,UI_QUEUE_REMOVE,UI_QUEUE_NEXT,UI_QUEUE_CLEAR,UI_RENAME,UI_SEARCH_CLEAR,UI_BATCH_PASTE,UI_BATCH_DESELECT,COPY_TRIM,COPY_UPPER,COPY_LOWER,PASTE_PLAIN};
 static void updateToolbarStates(){
  if(!window)return;
@@ -2592,7 +2654,7 @@ static void layout(int w,int h){
  }
  place(GetDlgItem(window,UI_MORE),w-40,h-32,28,28,true);
  if(dwp)EndDeferWindowPos(dwp);
- InvalidateRect(window,nullptr,FALSE);
+ RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }
 static void applyPrefs(bool doRefresh=true);
 static void chooseAccent(){static COLORREF colors[16]{};CHOOSECOLORW c{};c.lStructSize=sizeof(c);c.hwndOwner=window;c.rgbResult=accent();c.lpCustColors=colors;c.Flags=CC_RGBINIT|CC_FULLOPEN;if(ChooseColorW(&c)){customAccent=c.rgbResult;writePrefs();applyPrefs();}}
@@ -2810,6 +2872,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(taskbarCreated&
 case WM_NCCALCSIZE:return 0;
 case WM_NCPAINT:return 0;
 case WM_NCACTIVATE:return TRUE;
+case WM_ACTIVATE:if(LOWORD(w)!=WA_INACTIVE)RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);return DefWindowProcW(h,m,w,l);
 case WM_NCHITTEST:return borderHit(h,l,33);
 case WM_GESTURE:{
  GESTUREINFO gi{sizeof(gi)};
@@ -2932,7 +2995,7 @@ case WM_APP+20:{auto* result=(UpdateResult*)l;if(result){if(result->lab){if(resu
 case WM_APP+25:{if(l){(*reinterpret_cast<std::function<void()>*>(l))();}return 0;}
 case WM_APP+26:drainReadyThumbs();ocpphone::onThumbReady();return 0;
 case WM_APP+27:ocpphone::onWakeRestartRequested();return 0;
-case WM_APP+28:{auto* res=(HistoryLoadResult*)l;if(res){historyLoading=false;historyReadable=res->readable;if(res->readable){history.swap(res->clips);pinCounter=max(pinCounter,res->maxPin);}delete res;refresh();if(capturePending)capture();}return 0;}
+case WM_APP+28:{auto* res=(HistoryLoadResult*)l;if(res){bool migrate=res->readable&&res->migratedFromLegacy;historyLoading=false;historyReadable=res->readable;if(res->readable){history.swap(res->clips);pinCounter=max(pinCounter,res->maxPin);}delete res;refresh();RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);if(migrate)save();if(capturePending)capture();}return 0;}
 case WM_POWERBROADCAST:if(w==PBT_APMRESUMEAUTOMATIC||w==PBT_APMRESUMESUSPEND){ocpphone::onPowerResume();}return TRUE;
 case WM_MOUSEWHEEL:{HWND targetList=queueTab?inlineQueue:listbox;if(targetList&&IsWindowVisible(targetList)){SendMessageW(targetList,WM_MOUSEWHEEL,w,l);return 0;}return DefWindowProcW(h,m,w,l);}
 
