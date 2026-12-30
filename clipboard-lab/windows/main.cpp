@@ -70,7 +70,7 @@ struct Note{uint32_t id=0;bool floating=true,visible=true;uint32_t color=0;wstri
 static vector<Note> notes;
 static map<uint32_t,HWND> noteWindows;
 static uint32_t noteCounter=0;
-static bool notesReadable=true,historyReadable=true,quitting=false;
+static bool notesReadable=true,historyReadable=true,historyLoading=false,quitting=false;
 static Note* noteById(uint32_t id){for(auto& n:notes)if(n.id==id)return &n;return nullptr;}
 static HWND queueWindow=nullptr,queueList=nullptr;
 static void refreshQueue();
@@ -986,7 +986,7 @@ static void flushPendingSave(bool shutdown=false){
  }
 }
 static bool save(){
- if(!historyReadable||path.empty())return false;
+ if(!historyReadable||historyLoading||path.empty())return false;
  if(estimatedEncodedSize(history)>cap)return false;
  Bytes payload=encode(history);
  if(payload.size()>cap)return false;
@@ -1006,6 +1006,24 @@ static Bytes encodeNotes(const vector<Note>& items){Bytes b;put(b,0x314e434f);pu
 static bool decodeNotes(const Bytes& b,vector<Note>& out){Reader r{b};if(r.num()!=0x314e434f)return false;size_t count=r.num();if(!r.ok||count>200)return false;vector<Note> temp;for(size_t i=0;i<count;i++){Note n;n.id=r.num();n.floating=r.num()!=0;n.visible=r.num()!=0;n.color=r.num();n.rect.left=(LONG)r.num();n.rect.top=(LONG)r.num();n.rect.right=(LONG)r.num();n.rect.bottom=(LONG)r.num();n.title=r.text();auto d=r.data(cap);vector<Clip> v;if(!r.ok||!n.id||n.color>5||any_of(temp.begin(),temp.end(),[&](const Note& old){return old.id==n.id;})||!decode(d,v)||v.size()!=1)return false;n.content=move(v[0]);temp.push_back(move(n));}if(!r.ok||r.i!=b.size())return false;out.swap(temp);return true;}
 static bool saveNotes(){if(!notesReadable)return false;bool ok=writeEncrypted(notesPath(),encodeNotes(notes));if(!ok&&status)SetWindowTextW(status,tr(L"Could not save notes"));return ok;}
 static void loadNotes(){auto p=notesPath();if(p.empty())return;HANDLE h=CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE){if(GetLastError()!=ERROR_FILE_NOT_FOUND)notesReadable=false;return;}DWORD n=GetFileSize(h,nullptr);if(!n||n>cap+1024*1024){CloseHandle(h);notesReadable=false;return;}Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);CloseHandle(h);notesReadable=ok&&actual==n&&crypt(b,d,false)&&decodeNotes(d,notes);for(const auto& note:notes)noteCounter=max(noteCounter,note.id);}
+struct HistoryLoadJob{HWND hwnd;wstring path;};
+struct HistoryLoadResult{bool readable=false;vector<Clip> clips;uint32_t maxPin=0;};
+static DWORD WINAPI historyLoadWorker(void* p){
+ unique_ptr<HistoryLoadJob> job((HistoryLoadJob*)p);
+ auto* res=new HistoryLoadResult();
+ HANDLE h=CreateFileW(job->path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+ if(h!=INVALID_HANDLE_VALUE){
+  DWORD n=GetFileSize(h,nullptr);
+  if(n>0&&n<=cap+1024*1024){
+   Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);
+   CloseHandle(h);
+   res->readable=ok&&actual==n&&crypt(b,d,false)&&decode(d,res->clips);
+   if(res->readable){for(const auto& c:res->clips)res->maxPin=max(res->maxPin,c.pin);}
+  }else CloseHandle(h);
+ }
+ if(!job->hwnd||!PostMessageW(job->hwnd,WM_APP+28,0,(LPARAM)res))delete res;
+ return 0;
+}
 static void load(){
  wchar_t p[MAX_PATH];if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,SHGFP_TYPE_CURRENT,p))){historyReadable=false;return;}
  wstring dir=wstring(p)+L"\\OpenClipboardPro";
@@ -1017,6 +1035,16 @@ static void load(){
  HANDLE h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
  if(h==INVALID_HANDLE_VALUE){if(GetLastError()!=ERROR_FILE_NOT_FOUND)historyReadable=false;return;}
  DWORD n=GetFileSize(h,nullptr);if(!n||n>cap+1024*1024){CloseHandle(h);historyReadable=false;return;}
+ if(n>=4*1024*1024&&window){
+  CloseHandle(h);
+  historyLoading=true;
+  auto* job=new HistoryLoadJob{window,path};
+  if(QueueUserWorkItem(historyLoadWorker,job,WT_EXECUTELONGFUNCTION))return;
+  delete job;
+  historyLoading=false;
+  h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(h==INVALID_HANDLE_VALUE){historyReadable=false;return;}
+ }
  Bytes b(n),d;DWORD actual=0;BOOL ok=ReadFile(h,b.data(),n,&actual,nullptr);CloseHandle(h);
  historyReadable=ok&&actual==n&&crypt(b,d,false)&&decode(d,history);
  if(historyReadable){for(const auto& c:history)pinCounter=max(pinCounter,c.pin);}
@@ -1102,7 +1130,8 @@ static void refresh(){
  syncClipListScrollBar(listbox);
  InvalidateRect(listbox,nullptr,FALSE);
  wstring t=tr(paused?L"Paused":L"Recording");
- if(!historyReadable)t=vietnamese?L"Không đọc được lịch sử; giữ nguyên file gốc":L"History unreadable; original file preserved";
+ if(historyLoading)t=vietnamese?L"Đang tải lịch sử…":L"Loading history…";
+ else if(!historyReadable)t=vietnamese?L"Không đọc được lịch sử; giữ nguyên file gốc":L"History unreadable; original file preserved";
  SetWindowTextW(status,t.c_str());
  details();
  for(int id:{600,601,602})if(auto b=GetDlgItem(window,id))InvalidateRect(b,nullptr,FALSE);
@@ -1159,6 +1188,7 @@ static bool creativeDeferPending=false;
 static DWORD creativeDeferTick=0;
 static DWORD creativeDeferSeq=0;
 static void capture(bool allowDeferredHeavy=false){
+ if(historyLoading){capturePending=true;return;}
  if(!historyReadable)return;
  DWORD seq=GetClipboardSequenceNumber();
  if(paused)return;
@@ -1679,43 +1709,53 @@ static void paintClipList(HWND h){
  PAINTSTRUCT ps;HDC hdc=BeginPaint(h,&ps);
  RECT rc{};GetClientRect(h,&rc);
  if(rc.right<=0||rc.bottom<=0){EndPaint(h,&ps);return;}
- DoubleBuf db(hdc,rc);HDC dc=db.dc();
- wallpaperSurface(dc,rc,h);
- int rh=max(1,rowHeight),sy=(int)round(listScrollY);
- int n=(int)min(filtered.size(),filteredMeta.size());
- if(n>0){
-  int first=max(0,sy/rh);
-  int last=min(n-1,(sy+(int)rc.bottom)/rh+1);
-  bool wp=hasWallpaper(),lt=lightTheme();
-  COLORREF acc=accent(),pan=panelColor(),ink=inkColor(),mut=muted(),hovC=blendColor(pan,acc,0.08);
-  BYTE selA=wp?78:56,hovA=wp?196:210,defA=wp?168:174,thA=lt?12:16;
-  using namespace Gdiplus;
-  Graphics g(dc);
-  g.SetSmoothingMode(SmoothingModeHighQuality);
-  g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-  g.SetCompositingQuality(CompositingQualityHighQuality);
-  for(int idx=first;idx<=last;idx++){
-   int top=idx*rh-sy;
-   RECT q{2,top+3,rc.right-2,top+rh-3};
-   bool chosen=(size_t)idx<listSel.size()&&listSel[idx]!=0;
-   bool hover=(idx==hoverRow);
-   if(chosen)fillRoundedG(g,q,acc,selA,12);
-   else fillRoundedG(g,q,hover?hovC:pan,hover?hovA:defA,12);
-   int mid=top+rh/2;
-   RECT thumb{11,mid-20,51,mid+20};
-   fillRoundedG(g,thumb,ink,thA,10);
-   const auto& c=history[filtered[idx]];
-   const auto& rm=filteredMeta[idx];
-   if(rm.hasImage||rm.hasFile){RECT inner=thumb;InflateRect(&inner,-3,-3);if(!drawThumb(dc,inner,c))glyph(dc,31,mid,rm.hasImage?33:35,acc,false,rm.hasImage?0.92f:0.90f);}
-   else glyph(dc,31,mid,34,acc,false,0.90f);
-   textAt(dc,{60,mid-24,rc.right-138,mid-10},rm.kind,smallFont,mut);
-   wstring age=relativeAge(c);
-   if(!age.empty())textAt(dc,{rc.right-138,mid-24,rc.right-12,mid-10},age,smallFont,mut,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
-   textAt(dc,{60,mid-10,rc.right-68,mid+10},rm.title,rowFont,ink);
-   textAt(dc,{60,mid+10,rc.right-68,mid+24},rm.meta,smallFont,mut);
-   int actY=mid+12;
-   if(c.fav||hover)glyph(dc,rc.right-46,actY,4,c.fav?RGB(255,190,45):mut,c.fav,0.72f);
-   if(c.pin||hover)glyph(dc,rc.right-18,actY,6,c.pin?acc:mut,c.pin!=0,0.72f);
+ {
+  DoubleBuf db(hdc,rc);HDC dc=db.dc();
+  wallpaperSurface(dc,rc,h);
+  int rh=max(1,rowHeight),sy=(int)round(listScrollY);
+  int n=(int)min(filtered.size(),filteredMeta.size());
+  if(n>0){
+   int first=max(0,sy/rh);
+   int last=min(n-1,(sy+(int)rc.bottom)/rh+1);
+   bool wp=hasWallpaper(),lt=lightTheme();
+   COLORREF acc=accent(),pan=panelColor(),ink=inkColor(),mut=muted(),hovC=blendColor(pan,acc,0.08);
+   BYTE selA=wp?78:56,hovA=wp?196:210,defA=wp?168:174,thA=lt?12:16;
+   {
+    using namespace Gdiplus;
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeHighQuality);
+    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+    g.SetCompositingQuality(CompositingQualityHighQuality);
+    for(int idx=first;idx<=last;idx++){
+     int top=idx*rh-sy;
+     RECT q{2,top+3,rc.right-2,top+rh-3};
+     bool chosen=(size_t)idx<listSel.size()&&listSel[idx]!=0;
+     bool hover=(idx==hoverRow);
+     if(chosen)fillRoundedG(g,q,acc,selA,12);
+     else fillRoundedG(g,q,hover?hovC:pan,hover?hovA:defA,12);
+     int mid=top+rh/2;
+     RECT thumb{11,mid-20,51,mid+20};
+     fillRoundedG(g,thumb,ink,thA,10);
+    }
+   }
+   for(int idx=first;idx<=last;idx++){
+    int top=idx*rh-sy;
+    bool hover=(idx==hoverRow);
+    int mid=top+rh/2;
+    RECT thumb{11,mid-20,51,mid+20};
+    const auto& c=history[filtered[idx]];
+    const auto& rm=filteredMeta[idx];
+    if(rm.hasImage||rm.hasFile){RECT inner=thumb;InflateRect(&inner,-3,-3);if(!drawThumb(dc,inner,c))glyph(dc,31,mid,rm.hasImage?33:35,acc,false,rm.hasImage?0.92f:0.90f);}
+    else glyph(dc,31,mid,34,acc,false,0.90f);
+    textAt(dc,{60,mid-24,rc.right-138,mid-10},rm.kind,smallFont,mut);
+    wstring age=relativeAge(c);
+    if(!age.empty())textAt(dc,{rc.right-138,mid-24,rc.right-12,mid-10},age,smallFont,mut,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+    textAt(dc,{60,mid-10,rc.right-68,mid+10},rm.title,rowFont,ink);
+    textAt(dc,{60,mid+10,rc.right-68,mid+24},rm.meta,smallFont,mut);
+    int actY=mid+12;
+    if(c.fav||hover)glyph(dc,rc.right-46,actY,4,c.fav?RGB(255,190,45):mut,c.fav,0.72f);
+    if(c.pin||hover)glyph(dc,rc.right-18,actY,6,c.pin?acc:mut,c.pin!=0,0.72f);
+   }
   }
  }
  EndPaint(h,&ps);
@@ -2416,8 +2456,8 @@ static void mainHeader(HDC dc,RECT r){
   int y=(r.bottom-36+ly)/2-36;
   alphaCircle(dc,r.right/2,y,24,panelColor(),hasWallpaper()?180:255);
   glyph(dc,r.right/2,y,2,muted(),false,1.15f);
-  textAt(dc,{24,y+30,r.right-24,y+56},local(L"Chưa có mục clipboard",L"No clippings"),titleFont,inkColor(),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
-  textAt(dc,{24,y+56,r.right-24,y+78},input(searchBox).empty()&&!typeFilter&&!dateFilter&&sourceFilter.empty()?local(L"Sao chép văn bản, ảnh hoặc tệp để bắt đầu.",L"Copy text, an image or files to get started."):local(L"Thử tìm kiếm hoặc bộ lọc khác.",L"Try another search or filter."),uiFont,muted(),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+  textAt(dc,{24,y+30,r.right-24,y+56},historyLoading?local(L"Đang tải lịch sử…",L"Loading history…"):local(L"Chưa có mục clipboard",L"No clippings"),titleFont,inkColor(),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+  textAt(dc,{24,y+56,r.right-24,y+78},historyLoading?local(L"Đang giải mã dữ liệu nền, app sẽ tự cập nhật.",L"Decrypting history in the background."):(input(searchBox).empty()&&!typeFilter&&!dateFilter&&sourceFilter.empty()?local(L"Sao chép văn bản, ảnh hoặc tệp để bắt đầu.",L"Copy text, an image or files to get started."):local(L"Thử tìm kiếm hoặc bộ lọc khác.",L"Try another search or filter.")),uiFont,muted(),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
  }else if(queueTab&&serialQueue.empty()){
   int qTop=(int)(INT_PTR)GetPropW(window,L"OCPQueueY");
   int y=(r.bottom-80+qTop)/2-34;
@@ -2733,14 +2773,26 @@ static bool fetchLatestLab(wstring& buildLabel,wstring& sha7Out,wstring& error){
  }
  if(conn)WinHttpCloseHandle(conn);WinHttpCloseHandle(session);if(!ok)error=L"Không đọc được bản Lab mới nhất.";return ok;
 }
-static void launchStableUpdater(){
- wstring args=L"-NoProfile -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Start-Sleep -Seconds 2; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1').Content))\"";
- ShellExecuteW(window,L"open",L"powershell.exe",args.c_str(),nullptr,SW_SHOWNORMAL);quitting=true;DestroyWindow(window);
+static void launchSilentUpdater(const wchar_t* scriptUrl){
+ wstring cmd=L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Start-Sleep -Milliseconds 900; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing '";
+ cmd+=scriptUrl;
+ cmd+=L"').Content))\"";
+ STARTUPINFOW si{sizeof(si)};
+ si.dwFlags=STARTF_USESHOWWINDOW;
+ si.wShowWindow=SW_HIDE;
+ PROCESS_INFORMATION pi{};
+ vector<wchar_t> buf(cmd.begin(),cmd.end());buf.push_back(L'\0');
+ if(CreateProcessW(nullptr,buf.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  quitting=true;
+  DestroyWindow(window);
+ }else{
+  MessageBoxW(window,local(L"Không thể khởi chạy trình cập nhật tự động.",L"Could not start automatic updater."),L"Open Clipboard Pro",MB_OK|MB_ICONWARNING);
+ }
 }
-static void launchLabUpdater(){
- wstring args=L"-NoProfile -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Start-Sleep -Seconds 2; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows-preview.ps1').Content))\"";
- ShellExecuteW(window,L"open",L"powershell.exe",args.c_str(),nullptr,SW_SHOWNORMAL);quitting=true;DestroyWindow(window);
-}
+static void launchStableUpdater(){launchSilentUpdater(L"https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows.ps1");}
+static void launchLabUpdater(){launchSilentUpdater(L"https://raw.githubusercontent.com/trisanghy/open-clipboard-pro/main/install/windows-preview.ps1");}
 static DWORD WINAPI updateWorker(void* p){
  INT_PTR flags=(INT_PTR)p;bool silent=(flags&1)!=0,lab=(flags&2)!=0;auto* result=new UpdateResult;result->silent=silent;result->lab=lab;
  if(lab){
@@ -2880,6 +2932,7 @@ case WM_APP+20:{auto* result=(UpdateResult*)l;if(result){if(result->lab){if(resu
 case WM_APP+25:{if(l){(*reinterpret_cast<std::function<void()>*>(l))();}return 0;}
 case WM_APP+26:drainReadyThumbs();ocpphone::onThumbReady();return 0;
 case WM_APP+27:ocpphone::onWakeRestartRequested();return 0;
+case WM_APP+28:{auto* res=(HistoryLoadResult*)l;if(res){historyLoading=false;historyReadable=res->readable;if(res->readable){history.swap(res->clips);pinCounter=max(pinCounter,res->maxPin);}delete res;refresh();if(capturePending)capture();}return 0;}
 case WM_POWERBROADCAST:if(w==PBT_APMRESUMEAUTOMATIC||w==PBT_APMRESUMESUSPEND){ocpphone::onPowerResume();}return TRUE;
 case WM_MOUSEWHEEL:{HWND targetList=queueTab?inlineQueue:listbox;if(targetList&&IsWindowVisible(targetList)){SendMessageW(targetList,WM_MOUSEWHEEL,w,l);return 0;}return DefWindowProcW(h,m,w,l);}
 
