@@ -470,16 +470,16 @@ static void applyWindowChrome(HWND h){
 static COLORREF selectedColor(){return blendColor(panelColor(),accent(),.22);}
 static void wallpaperSurface(HDC,RECT,HWND,int=0,int=0);
 static bool hasWallpaper();
-static void makeFonts(){if(uiFont)return;uiFont=CreateFontW(-14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");smallFont=CreateFontW(-11,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");titleFont=CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");rowFont=CreateFontW(-15,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
-static void solid(HDC dc,RECT r,COLORREF c){HBRUSH b=CreateSolidBrush(c);FillRect(dc,&r,b);DeleteObject(b);}
+static void makeFonts(){if(uiFont)return;uiFont=CreateFontW(-14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");smallFont=CreateFontW(-11,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");titleFont=CreateFontW(-17,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");rowFont=CreateFontW(-15,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
+static void solid(HDC dc,RECT r,COLORREF c){COLORREF old=SetBkColor(dc,c);ExtTextOutW(dc,0,0,ETO_OPAQUE,&r,nullptr,0,nullptr);SetBkColor(dc,old);}
 static void rounded(HDC dc,RECT r,COLORREF c,int rad=12){HBRUSH b=CreateSolidBrush(c);auto ob=SelectObject(dc,b);auto op=SelectObject(dc,GetStockObject(NULL_PEN));RoundRect(dc,r.left,r.top,r.right,r.bottom,rad,rad);SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(b);}
 static void alphaRect(HDC dc,RECT r,COLORREF col,BYTE alpha,int rad=10){
  int w=r.right-r.left,h=r.bottom-r.top;if(w<=0||h<=0)return;
  using namespace Gdiplus;
- Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetPixelOffsetMode(PixelOffsetModeHalf);
- float rf=(float)min(rad,min(w,h)/2),x=(float)r.left,y=(float)r.top,wf=(float)w,hf=(float)h;
+ Graphics g(dc);g.SetSmoothingMode(SmoothingModeHighQuality);g.SetPixelOffsetMode(PixelOffsetModeHighQuality);g.SetCompositingQuality(CompositingQualityHighQuality);
+ float x=(float)r.left,y=(float)r.top,wf=(float)w,hf=(float)h; float rf=min((float)rad,min(wf,hf)*0.5f);
  SolidBrush br(Color(alpha,GetRValue(col),GetGValue(col),GetBValue(col)));
- if(rf<=0.5f){g.FillRectangle(&br,x,y,wf,hf);return;}
+ if(rf<=0.5f){g.FillRectangle(&br,x,y,wf,hf);return;} if(fabsf(wf-hf)<0.5f&&rf*2.f>=wf-0.5f){g.FillEllipse(&br,x,y,wf,hf);return;}
  float d=rf*2.f;GraphicsPath p;
  p.AddArc(x,y,d,d,180,90);p.AddArc(x+wf-d,y,d,d,270,90);p.AddArc(x+wf-d,y+hf-d,d,d,0,90);p.AddArc(x,y+hf-d,d,d,90,90);p.CloseFigure();
  g.FillPath(&br,&p);
@@ -487,9 +487,9 @@ static void alphaRect(HDC dc,RECT r,COLORREF col,BYTE alpha,int rad=10){
 static void strokeRounded(HDC dc,RECT r,COLORREF col,BYTE alpha,float width=1.5f,int rad=10){
  int w=r.right-r.left,h=r.bottom-r.top;if(w<=0||h<=0)return;
  using namespace Gdiplus;
- Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetPixelOffsetMode(PixelOffsetModeHalf);
- float rf=(float)min(rad,min(w,h)/2),x=(float)r.left+0.5f,y=(float)r.top+0.5f,wf=(float)w-1.f,hf=(float)h-1.f;
- Pen pen(Color(alpha,GetRValue(col),GetGValue(col),GetBValue(col)),width);
+ Graphics g(dc);g.SetSmoothingMode(SmoothingModeHighQuality);g.SetPixelOffsetMode(PixelOffsetModeHighQuality);g.SetCompositingQuality(CompositingQualityHighQuality);
+ float x=(float)r.left+0.5f,y=(float)r.top+0.5f,wf=(float)w-1.f,hf=(float)h-1.f; float rf=min((float)rad,min(wf,hf)*0.5f);
+ Pen pen(Color(alpha,GetRValue(col),GetGValue(col),GetBValue(col)),width); if(fabsf(wf-hf)<0.5f&&rf*2.f>=wf-0.5f){g.DrawEllipse(&pen,x,y,wf,hf);return;}
  float d=max(1.f,rf*2.f);GraphicsPath p;
  p.AddArc(x,y,d,d,180,90);p.AddArc(x+wf-d,y,d,d,270,90);p.AddArc(x+wf-d,y+hf-d,d,d,0,90);p.AddArc(x,y+hf-d,d,d,90,90);p.CloseFigure();
  g.DrawPath(&pen,&p);
@@ -497,20 +497,40 @@ static void strokeRounded(HDC dc,RECT r,COLORREF col,BYTE alpha,float width=1.5f
 static void alphaCircle(HDC dc,int cx,int cy,int rad,COLORREF col,BYTE alpha){
  if(rad<=0)return;
  using namespace Gdiplus;
- Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetPixelOffsetMode(PixelOffsetModeHalf);
+ Graphics g(dc);g.SetSmoothingMode(SmoothingModeHighQuality);g.SetPixelOffsetMode(PixelOffsetModeHighQuality);g.SetCompositingQuality(CompositingQualityHighQuality);
  SolidBrush br(Color(alpha,GetRValue(col),GetGValue(col),GetBValue(col)));
  g.FillEllipse(&br,(REAL)(cx-rad),(REAL)(cy-rad),(REAL)(rad*2),(REAL)(rad*2));
 }
 struct DoubleBuf {
- HDC target=nullptr,mem=nullptr; HBITMAP bmp=nullptr,old=nullptr; RECT rc{}; int w=0,h=0;
+ struct Pool { HDC dc=nullptr; HBITMAP bmp=nullptr,old=nullptr; int w=0,h=0; bool busy=false;
+  ~Pool(){if(dc){SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);}} };
+ static Pool& pool(){static thread_local Pool p;return p;}
+ HDC target=nullptr,mem=nullptr; HBITMAP bmp=nullptr,old=nullptr; RECT rc{}; int w=0,h=0; bool pooled=false;
  DoubleBuf(HDC dst,RECT r):target(dst),rc(r),w(r.right-r.left),h(r.bottom-r.top){
-  if(w>0&&h>0&&uint64_t(w)*h<=16000000ULL){
-   mem=CreateCompatibleDC(dst);
-   if(mem){bmp=CreateCompatibleBitmap(dst,w,h);if(bmp)old=(HBITMAP)SelectObject(mem,bmp);else{DeleteDC(mem);mem=nullptr;}}
+  if(w<=0||h<=0||uint64_t(w)*h>16000000ULL)return;
+  auto& p=pool();
+  if(!p.busy){
+   if(!p.dc||w>p.w||h>p.h){
+    int nw=max(w,p.w),nh=max(h,p.h);
+    HDC ndc=CreateCompatibleDC(dst);
+    HBITMAP nbmp=ndc?CreateCompatibleBitmap(dst,nw,nh):nullptr;
+    if(ndc&&nbmp){
+     if(p.dc){SelectObject(p.dc,p.old);DeleteObject(p.bmp);DeleteDC(p.dc);}
+     p.dc=ndc;p.bmp=nbmp;p.old=(HBITMAP)SelectObject(ndc,nbmp);p.w=nw;p.h=nh;
+    }else{if(ndc)DeleteDC(ndc);}
+   }
+   if(p.dc&&w<=p.w&&h<=p.h){p.busy=true;pooled=true;mem=p.dc;return;}
   }
+  mem=CreateCompatibleDC(dst);
+  if(mem){bmp=CreateCompatibleBitmap(dst,w,h);if(bmp)old=(HBITMAP)SelectObject(mem,bmp);else{DeleteDC(mem);mem=nullptr;}}
  }
  HDC dc() const {return mem?mem:target;}
- ~DoubleBuf(){if(mem){BitBlt(target,rc.left,rc.top,w,h,mem,0,0,SRCCOPY);SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);}}
+ ~DoubleBuf(){
+  if(!mem)return;
+  BitBlt(target,rc.left,rc.top,w,h,mem,0,0,SRCCOPY);
+  if(pooled){pool().busy=false;}
+  else{SelectObject(mem,old);DeleteObject(bmp);DeleteDC(mem);}
+ }
 };
 static void applyDarkScrollbar(HWND h){
  if(!h)return;
@@ -525,7 +545,7 @@ static void stroke(HDC dc,int x,int y,int x2,int y2){MoveToEx(dc,x,y,nullptr);Li
 static void glyph(HDC dc,int x,int y,int kind,COLORREF col,bool filled=false,float scale=1.0f){
  // Shared 24x24 vector coordinate system; smooth edges at native display resolution.
  using namespace Gdiplus;
- Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetPixelOffsetMode(PixelOffsetModeHalf);
+ Graphics g(dc);g.SetSmoothingMode(SmoothingModeHighQuality);g.SetPixelOffsetMode(PixelOffsetModeHighQuality);g.SetCompositingQuality(CompositingQualityHighQuality);
  g.TranslateTransform((REAL)x,(REAL)y);
  if(scale!=1.0f)g.ScaleTransform(scale,scale);
  g.TranslateTransform(-12.f,-12.f);
@@ -1186,10 +1206,7 @@ static wstring firstClipFilePath(const Clip& c){
    int len=MultiByteToWideChar(CP_ACP,0,(const char*)p.data.data()+pos,(int)(end-pos),nullptr,0);
    if(len>0){path.resize(len);MultiByteToWideChar(CP_ACP,0,(const char*)p.data.data()+pos,(int)(end-pos),&path[0],len);}
   }
-  if(!path.empty()){
-   DWORD attr=GetFileAttributesW(path.c_str());
-   if(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY))return path;
-  }
+  if(!path.empty())return path;
  }
  return L"";
 }
@@ -1203,6 +1220,8 @@ static Gdiplus::Bitmap* scaleThumbBitmap(Gdiplus::Image& img){
 }
 static Gdiplus::Bitmap* buildFileThumbBitmap(const wstring& path){
  if(path.empty())return nullptr;
+  DWORD attr=GetFileAttributesW(path.c_str());
+  if(attr==INVALID_FILE_ATTRIBUTES||(attr&FILE_ATTRIBUTE_DIRECTORY))return nullptr;
  wstring ext;size_t dot=path.find_last_of(L'.');
  if(dot!=wstring::npos){ext=path.substr(dot);for(auto& ch:ext)ch=(wchar_t)towlower(ch);}
  if(ext==L".png"||ext==L".jpg"||ext==L".jpeg"||ext==L".bmp"||ext==L".gif"||ext==L".tif"||ext==L".tiff"){
@@ -1326,7 +1345,7 @@ static bool drawThumb(HDC dc,RECT rect,const Clip& c){
  int w=rect.right-rect.left,height=rect.bottom-rect.top;if(w<=0||height<=0)return false;
  double scale=min((double)w/bmp->GetWidth(),(double)height/bmp->GetHeight());
  int dw=max(1,(int)(bmp->GetWidth()*scale)),dh=max(1,(int)(bmp->GetHeight()*scale));
- Gdiplus::Graphics g(dc);g.SetInterpolationMode(Gdiplus::InterpolationModeBilinear);
+ Gdiplus::Graphics g(dc);g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
  return g.DrawImage(bmp,rect.left+(w-dw)/2,rect.top+(height-dh)/2,dw,dh)==Gdiplus::Ok;
 }
 static COLORREF noteColor(uint32_t c){const COLORREF colors[]={RGB(255,240,179),RGB(196,239,214),RGB(199,224,255),RGB(255,206,221),RGB(225,206,252),RGB(247,247,247)};return colors[min(c,5u)];}
@@ -1348,7 +1367,7 @@ static LRESULT CALLBACK editProc(HWND h,UINT m,WPARAM w,LPARAM l){
  SendMessageW(e->field,EM_SETLIMITTEXT,(partCap-2)/2,0);SendMessageW(e->field,WM_SETFONT,(WPARAM)uiFont,TRUE);if(e->title)SendMessageW(e->title,WM_SETFONT,(WPARAM)titleFont,TRUE);
  CreateWindowW(L"BUTTON",tr(e->floating?L"Copy":L"Save"),WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,8,180,90,28,h,(HMENU)2,GetModuleHandleW(nullptr),nullptr);
  CreateWindowW(L"BUTTON",tr(e->floating?L"Always on top":L"Cancel"),WS_CHILD|WS_VISIBLE|(e->floating?BS_AUTOCHECKBOX:BS_PUSHBUTTON),106,180,120,28,h,(HMENU)3,GetModuleHandleW(nullptr),nullptr);
- if(n){CreateWindowW(L"BUTTON",L"●",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,232,180,34,28,h,(HMENU)5,GetModuleHandleW(nullptr),nullptr);CreateWindowW(L"BUTTON",L"×",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,270,180,34,28,h,(HMENU)6,GetModuleHandleW(nullptr),nullptr);}
+ if(n){CreateWindowW(L"BUTTON",L"A",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,232,180,34,28,h,(HMENU)5,GetModuleHandleW(nullptr),nullptr);CreateWindowW(L"BUTTON",L"×",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,270,180,34,28,h,(HMENU)6,GetModuleHandleW(nullptr),nullptr);}
  if(n){CreateWindowW(L"BUTTON",L"",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,300,3,28,28,h,(HMENU)7,GetModuleHandleW(nullptr),nullptr);}
  for(int id:{2,3,5,6,7})modernizeButton(GetDlgItem(h,id));
  e->ready=true;return 0;}
@@ -2035,7 +2054,7 @@ static void mainHeader(HDC dc,RECT r){
  // Sync indicator (cloud icon + Sync)
  {
   bool synced=ocp_live_status()==2;
-  wstring syncTxt=synced?L"Sync ✓":L"Sync —";
+  wstring syncTxt=synced?L"Sync":L"Sync —";
   auto pf=SelectObject(dc,smallFont);SIZE sz{};GetTextExtentPoint32W(dc,syncTxt.c_str(),(int)syncTxt.size(),&sz);SelectObject(dc,pf);
   int bx=rightEdge-sz.cx;
   textAt(dc,{bx,fyBot+1,rightEdge,r.bottom},syncTxt,smallFont,synced?accent():muted(),DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
@@ -2056,7 +2075,7 @@ static ULONGLONG folderBytes(const wstring& root){
 struct StorageScan { HWND hwnd;wstring root; };
 static DWORD WINAPI storageWorker(void* p){auto* scan=(StorageScan*)p;ULONGLONG bytes=folderBytes(scan->root);PostMessageW(scan->hwnd,WM_APP+12,(WPARAM)(DWORD)bytes,(LPARAM)(DWORD)(bytes>>32));delete scan;InterlockedExchange(&storageBusy,0);return 0;}
 static void scheduleStorage(){if(path.empty()||InterlockedCompareExchange(&storageBusy,1,0)!=0)return;auto* scan=new StorageScan{window,path.substr(0,path.find_last_of(L"\\"))};if(!QueueUserWorkItem(storageWorker,scan,WT_EXECUTEDEFAULT)){delete scan;InterlockedExchange(&storageBusy,0);}}
-static void updateStorageFooter(){if(!storageStatus)return;wstring label=ocp_live_status()==2?L"Sync ✓  |  ":L"Sync —  |  ";if(storageKnown){const wchar_t* unit=L"KB";double v=storageBytes/1024.;if(v>=1024){v/=1024;unit=L"MB";}if(v>=1024){v/=1024;unit=L"GB";}wchar_t b[80]{};swprintf(b,80,L"%.1f %ls",v,unit);label+=b;}else label+=L"—";if(input(storageStatus)!=label)SetWindowTextW(storageStatus,label.c_str());}
+static void updateStorageFooter(){if(!storageStatus)return;wstring label=ocp_live_status()==2?L"Sync  |  ":L"Sync —  |  ";if(storageKnown){const wchar_t* unit=L"KB";double v=storageBytes/1024.;if(v>=1024){v/=1024;unit=L"MB";}if(v>=1024){v/=1024;unit=L"GB";}wchar_t b[80]{};swprintf(b,80,L"%.1f %ls",v,unit);label+=b;}else label+=L"—";if(input(storageStatus)!=label)SetWindowTextW(storageStatus,label.c_str());}
 static void layout(int w,int h){
  if(!window||w<=0||h<=0)return;
  int width=max(280,w-26);
@@ -2190,7 +2209,7 @@ static void applyPrefs(bool doRefresh){
  if(listbox){SendMessageW(listbox,LB_SETITEMHEIGHT,0,rowHeight);applyDarkScrollbar(listbox);}
  if(inlineQueue)applyDarkScrollbar(inlineQueue);
  if(preview)applyDarkScrollbar(preview);
- HFONT old=rowFont;rowFont=CreateFontW(-textSize,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");if(old)DeleteObject(old);SetWindowPos(window,keepOnTop?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);LONG_PTR ex=GetWindowLongPtrW(window,GWL_EXSTYLE);if(windowOpacity<100){SetWindowLongPtrW(window,GWL_EXSTYLE,ex|WS_EX_LAYERED);SetLayeredWindowAttributes(window,0,(BYTE)(255*windowOpacity/100),LWA_ALPHA);}else SetWindowLongPtrW(window,GWL_EXSTYLE,ex&~WS_EX_LAYERED);InvalidateRect(searchBox,nullptr,TRUE);if(doRefresh)refresh();EnumThreadWindows(GetCurrentThreadId(),repaintOCPWindow,0);
+ HFONT old=rowFont;rowFont=CreateFontW(-textSize,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");if(old)DeleteObject(old);SetWindowPos(window,keepOnTop?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);LONG_PTR ex=GetWindowLongPtrW(window,GWL_EXSTYLE);if(windowOpacity<100){SetWindowLongPtrW(window,GWL_EXSTYLE,ex|WS_EX_LAYERED);SetLayeredWindowAttributes(window,0,(BYTE)(255*windowOpacity/100),LWA_ALPHA);}else SetWindowLongPtrW(window,GWL_EXSTYLE,ex&~WS_EX_LAYERED);InvalidateRect(searchBox,nullptr,TRUE);if(doRefresh)refresh();EnumThreadWindows(GetCurrentThreadId(),repaintOCPWindow,0);
 }
 static NOTIFYICONDATAW tray{};
 static UINT taskbarCreated=0;
