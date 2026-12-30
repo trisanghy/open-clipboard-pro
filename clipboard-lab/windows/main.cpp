@@ -2773,7 +2773,7 @@ static bool openExternalUrl(HWND h,const wstring& url){
  if(url.empty())return false;
  HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
  bool didInit=(hr==S_OK);
- INT_PTR r=(INT_PTR)openExternalUrl(h,url);
+ INT_PTR r=(INT_PTR)ShellExecuteW(h,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
  if(r<=32)r=(INT_PTR)ShellExecuteW(nullptr,nullptr,url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
  if(r<=32&&(url.rfind(L"https://",0)==0||url.rfind(L"http://",0)==0)){
   wstring cmd=L"rundll32.exe url.dll,FileProtocolHandler \""+url+L"\"";
