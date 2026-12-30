@@ -779,8 +779,122 @@ static wstring filesSummaryLabel(const Part& p){
  if(count>1)name+=L" (+"+to_wstring(count-1)+L")";
  return name;
 }
-static wstring label(const Clip& c){for(const auto& p:c.parts)if(p.name==L"text"){auto t=asText(p.data);if(!t.empty())return t;}for(const auto& p:c.parts)if(p.name==L"files")return filesSummaryLabel(p);for(const auto& p:c.parts)if(p.name==L"dib"||p.name==L"dibv5"||p.name==L"PNG")return tr(L"Image");return tr(L"Rich content");}
-static wstring labelPreview(const Clip& c,size_t maxChars=220){for(const auto& p:c.parts)if(p.name==L"text"){auto t=asText(p.data,maxChars);if(!t.empty())return t;}for(const auto& p:c.parts)if(p.name==L"files")return filesSummaryLabel(p);for(const auto& p:c.parts)if(p.name==L"dib"||p.name==L"dibv5"||p.name==L"PNG")return tr(L"Image");return tr(L"Rich content");}
+static wstring trimCollapseWs(const wstring& s,size_t maxChars=220){
+ wstring out;out.reserve(min(s.size(),maxChars));bool sp=false;
+ for(wchar_t ch:s){
+  if(ch==L' '||ch==L'\t'||ch==L'\r'||ch==L'\n'||ch==0x00A0){if(!out.empty())sp=true;continue;}
+  if(sp){if(out.size()>=maxChars)break;out+=L' ';sp=false;}
+  if(out.size()>=maxChars)break;
+  out+=ch;
+ }
+ return out;
+}
+static wstring extractHtmlSummary(const Bytes& data,size_t maxChars=220){
+ if(data.empty())return L"";
+ size_t len=min(data.size(),(size_t)131072);
+ string raw((const char*)data.data(),len);
+ size_t nul=raw.find('\0');if(nul!=string::npos)raw.resize(nul);
+ size_t s0=raw.find("<!--StartFragment-->"),s1=raw.find("<!--EndFragment-->");
+ if(s0!=string::npos){s0+=20;raw=(s1!=string::npos&&s1>s0)?raw.substr(s0,s1-s0):raw.substr(s0);}
+ else{
+  size_t b0=raw.find("<body");if(b0==string::npos)b0=raw.find("<BODY");
+  if(b0!=string::npos){size_t gt=raw.find('>',b0);if(gt!=string::npos)raw=raw.substr(gt+1);}
+ }
+ string txt;txt.reserve(min(raw.size(),maxChars*4));
+ bool inTag=false,skipBlk=false,hasImg=false;
+ string tagName,imgAlt;
+ for(size_t i=0;i<raw.size()&&txt.size()<maxChars*4;i++){
+  char ch=raw[i];
+  if(ch=='<'){
+   inTag=true;tagName.clear();
+   size_t j=i+1;while(j<raw.size()&&tagName.size()<16&&(isalnum((unsigned char)raw[j])||raw[j]=='/'||raw[j]=='!')){tagName+=(char)tolower((unsigned char)raw[j]);j++;}
+   if(tagName=="style"||tagName=="script"||tagName=="head")skipBlk=true;
+   else if(tagName=="/style"||tagName=="/script"||tagName=="/head")skipBlk=false;
+   else if(tagName=="img"){
+    hasImg=true;
+    size_t gt=raw.find('>',i);
+    if(gt!=string::npos&&imgAlt.empty()){
+     string tag=raw.substr(i,gt-i);
+     size_t ap=tag.find("alt=\"");
+     if(ap!=string::npos){size_t ae=tag.find('"',ap+5);if(ae!=string::npos&&ae>ap+5)imgAlt=tag.substr(ap+5,min((size_t)120,ae-ap-5));}
+    }
+   }else if(!skipBlk&&(tagName=="br"||tagName=="p"||tagName=="/p"||tagName=="div"||tagName=="/div"||tagName=="li"||tagName=="/tr"||tagName=="td")){
+    if(!txt.empty()&&txt.back()!=' ')txt+=' ';
+   }
+   continue;
+  }
+  if(inTag){if(ch=='>')inTag=false;continue;}
+  if(skipBlk)continue;
+  if(ch=='&'){
+   size_t semi=raw.find(';',i+1);
+   if(semi!=string::npos&&semi-i<=10){
+    string ent=raw.substr(i+1,semi-i-1);
+    if(ent=="nbsp"){txt+=' ';i=semi;continue;}
+    if(ent=="amp"){txt+='&';i=semi;continue;}
+    if(ent=="lt"){txt+='<';i=semi;continue;}
+    if(ent=="gt"){txt+='>';i=semi;continue;}
+    if(ent=="quot"){txt+='"';i=semi;continue;}
+    if(ent=="apos"||ent=="#39"){txt+='\'';i=semi;continue;}
+   }
+  }
+  txt+=ch;
+ }
+ auto toW=[](const string& u){
+  if(u.empty())return wstring{};
+  int n=MultiByteToWideChar(CP_UTF8,0,u.data(),(int)u.size(),nullptr,0);
+  if(n<=0)return wstring{};
+  wstring w(n,0);MultiByteToWideChar(CP_UTF8,0,u.data(),(int)u.size(),&w[0],n);return w;
+ };
+ wstring clean=trimCollapseWs(toW(txt),maxChars);
+ if(!clean.empty())return clean;
+ if(!imgAlt.empty()){wstring a=trimCollapseWs(toW(imgAlt),maxChars);if(!a.empty())return a;}
+ if(hasImg)return tr(L"Image");
+ return L"";
+}
+static wstring extractRtfSummary(const Bytes& data,size_t maxChars=220){
+ if(data.empty())return L"";
+ size_t len=min(data.size(),(size_t)65536);
+ wstring out;out.reserve(maxChars);
+ int depth=0,skipDepth=0;
+ for(size_t i=0;i<len&&out.size()<maxChars*2;i++){
+  unsigned char ch=data[i];
+  if(!ch)break;
+  if(ch=='{'){depth++;continue;}
+  if(ch=='}'){if(skipDepth&&depth<=skipDepth)skipDepth=0;depth=max(0,depth-1);continue;}
+  if(skipDepth)continue;
+  if(ch=='\\'){
+   if(i+1>=len)break;
+   unsigned char nx=data[++i];
+   if(nx=='\\'||nx=='{'||nx=='}'){out+=(wchar_t)nx;continue;}
+   if(nx=='*'){skipDepth=depth;continue;}
+   if(nx=='\''&&i+2<len){
+    auto hex=[](unsigned char c)->int{if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return 10+c-'a';if(c>='A'&&c<='F')return 10+c-'A';return -1;};
+    int hi=hex(data[i+1]),lo=hex(data[i+2]);
+    if(hi>=0&&lo>=0){unsigned char b=(unsigned char)((hi<<4)|lo);if(b>=32)out+=(wchar_t)b;i+=2;}
+    continue;
+   }
+   string word;while(i<len&&isalpha(data[i])&&word.size()<24){word+=(char)data[i++];}
+   bool neg=false;long num=0;bool hasNum=false;
+   if(i<len&&(data[i]=='-'||isdigit(data[i]))){hasNum=true;if(data[i]=='-'){neg=true;i++;}while(i<len&&isdigit(data[i])){num=num*10+(data[i++]-'0');}if(neg)num=-num;}
+   if(i<len&&data[i]==' ')i++;
+   i--;
+   if(word=="fonttbl"||word=="colortbl"||word=="stylesheet"||word=="info"||word=="pict"||word=="object"||word=="header"||word=="footer"){skipDepth=depth;continue;}
+   if(word=="par"||word=="line"||word=="tab"){out+=L' ';continue;}
+   if(word=="u"&&hasNum){int code=(int)num;if(code<0)code+=65536;if(code>=32&&code<65536)out+=(wchar_t)code;if(i+1<len&&data[i+1]=='?')i++;continue;}
+   continue;
+  }
+  if(ch=='\r'||ch=='\n')continue;
+  if(ch>=32&&ch<127)out+=(wchar_t)ch;
+ }
+ return trimCollapseWs(out,maxChars);
+}
+static wstring extractRichSummary(const Clip& c,size_t maxChars=220){
+ for(const auto& p:c.parts)if(p.name==L"HTML Format"){auto t=extractHtmlSummary(p.data,maxChars);if(!t.empty())return t;}
+ for(const auto& p:c.parts)if(p.name==L"Rich Text Format"){auto t=extractRtfSummary(p.data,maxChars);if(!t.empty())return t;}
+ return L"";
+}
+static wstring label(const Clip& c){for(const auto& p:c.parts)if(p.name==L"text"){auto t=trimCollapseWs(asText(p.data),4096);if(!t.empty())return asText(p.data);}for(const auto& p:c.parts)if(p.name==L"files")return filesSummaryLabel(p);for(const auto& p:c.parts)if(p.name==L"dib"||p.name==L"dibv5"||p.name==L"PNG")return tr(L"Image");auto r=extractRichSummary(c,220);if(!r.empty())return r;return tr(L"Rich content");}
+static wstring labelPreview(const Clip& c,size_t maxChars=220){for(const auto& p:c.parts)if(p.name==L"text"){auto t=trimCollapseWs(asText(p.data,maxChars*2),maxChars);if(!t.empty())return t;}for(const auto& p:c.parts)if(p.name==L"files")return filesSummaryLabel(p);for(const auto& p:c.parts)if(p.name==L"dib"||p.name==L"dibv5"||p.name==L"PNG")return tr(L"Image");auto r=extractRichSummary(c,maxChars);if(!r.empty())return r;return tr(L"Rich content");}
 static wstring displayLabel(const Clip& c){return c.title.empty()?label(c):c.title;}
 static wstring displayLabelPreview(const Clip& c,size_t maxChars=220){return c.title.empty()?labelPreview(c,maxChars):c.title;}
 static int kindOf(const Clip& c){bool text=false,rich=false,image=false,files=false;for(const auto& p:c.parts){text|=p.name==L"text";rich|=p.name==L"HTML Format"||p.name==L"Rich Text Format";image|=p.name==L"PNG"||p.name==L"dib"||p.name==L"dibv5";files|=p.name==L"files";}return files?4:image?3:rich?2:text?1:5;}
@@ -1037,6 +1151,16 @@ static void capture(bool allowDeferredHeavy=false){
  }
  CloseClipboard();
  if(c.parts.empty())return;
+ {
+  bool hasPayload=any_of(c.parts.begin(),c.parts.end(),[](const Part& p){
+   return p.name==L"files"||p.name==L"PNG"||p.name==L"dib"||p.name==L"dibv5"||isCreativeVectorFormat(p.name);
+  });
+  if(!hasPayload){
+   bool hasText=false;
+   for(const auto& p:c.parts)if(p.name==L"text"&&!trimCollapseWs(asText(p.data,256),64).empty()){hasText=true;break;}
+   if(!hasText&&extractRichSummary(c,64).empty())return;
+  }
+ }
  auto it=find_if(history.begin(),history.end(),[&](const Clip& x){return equal(x,c);});
  if(it!=history.end()){c.fav=it->fav;c.pin=it->pin;c.title=it->title;if(!it->uid.empty())c.uid=it->uid;history.erase(it);}
  history.insert(history.begin(),move(c));pruneHistory();
@@ -1164,7 +1288,7 @@ static bool canEdit(const Clip& c){return any_of(c.parts.begin(),c.parts.end(),[
 static Part textPart(const wstring& t){Part p;p.name=L"text";for(auto c:t){p.data.push_back((BYTE)c);p.data.push_back((BYTE)(c>>8));}p.data.push_back(0);p.data.push_back(0);return p;}
 static bool editClip(const Clip& original,const wstring& value){if(!historyReadable||value.empty()||value.size()>(partCap-2)/2)return false;auto it=find_if(history.begin(),history.end(),[&](const Clip& x){return equal(x,original);});if(it==history.end()||!canEdit(*it))return false;for(const auto& p:it->parts)if(p.name==L"text"&&asText(p.data)==value)return true;Clip replacement=*it;replacement.parts={textPart(value)};replacement.updated=nowStamp();for(auto i=history.begin();i!=history.end();++i)if(i!=it&&equal(*i,replacement))return false;Clip before=*it;*it=move(replacement);if(!save()){*it=move(before);return false;}refresh();return true;}
 static void togglePin(int i){if(!historyReadable||i<0||(size_t)i>=history.size())return;uint32_t prev=history[i].pin;history[i].pin=prev?0:++pinCounter;if(!save()){history[i].pin=prev;SetWindowTextW(status,tr(L"Could not save history"));return;}refresh();}
-static wstring clipText(const Clip& c){for(const auto& p:c.parts)if(p.name==L"text")return asText(p.data);for(const auto& p:c.parts)if(p.name==L"files"&&p.data.size()>=sizeof(DROPFILES)){DROPFILES f{};memcpy(&f,p.data.data(),sizeof(f));if(f.pFiles>=p.data.size())continue;wstring out;if(f.fWide){size_t pos=f.pFiles;while(pos+1<p.data.size()){wstring part;while(pos+1<p.data.size()){wchar_t x=(wchar_t)(p.data[pos]|(p.data[pos+1]<<8));pos+=2;if(!x)break;part+=x;}if(part.empty())break;if(!out.empty())out+=L"\r\n";out+=part;}}else{size_t pos=f.pFiles;while(pos<p.data.size()&&p.data[pos]){size_t end=pos;while(end<p.data.size()&&p.data[end])end++;int len=MultiByteToWideChar(CP_ACP,0,(const char*)p.data.data()+pos,(int)(end-pos),nullptr,0);if(len>0){wstring part(len,0);MultiByteToWideChar(CP_ACP,0,(const char*)p.data.data()+pos,(int)(end-pos),&part[0],len);if(!out.empty())out+=L"\r\n";out+=part;}pos=end+1;}}return out;}return L"";}
+static wstring clipText(const Clip& c){for(const auto& p:c.parts)if(p.name==L"text"){auto t=asText(p.data);if(!trimCollapseWs(t,64).empty())return t;}for(const auto& p:c.parts)if(p.name==L"files"&&p.data.size()>=sizeof(DROPFILES)){DROPFILES f{};memcpy(&f,p.data.data(),sizeof(f));if(f.pFiles>=p.data.size())continue;wstring out;if(f.fWide){size_t pos=f.pFiles;while(pos+1<p.data.size()){wstring part;while(pos+1<p.data.size()){wchar_t x=(wchar_t)(p.data[pos]|(p.data[pos+1]<<8));pos+=2;if(!x)break;part+=x;}if(part.empty())break;if(!out.empty())out+=L"\r\n";out+=part;}}else{size_t pos=f.pFiles;while(pos<p.data.size()&&p.data[pos]){size_t end=pos;while(end<p.data.size()&&p.data[end])end++;int len=MultiByteToWideChar(CP_ACP,0,(const char*)p.data.data()+pos,(int)(end-pos),nullptr,0);if(len>0){wstring part(len,0);MultiByteToWideChar(CP_ACP,0,(const char*)p.data.data()+pos,(int)(end-pos),&part[0],len);if(!out.empty())out+=L"\r\n";out+=part;}pos=end+1;}}return out;}return extractRichSummary(c,4096);}
 static const Part* imagePart(const Clip& c){for(const auto& name:{L"PNG",L"dibv5",L"dib"})for(const auto& p:c.parts)if(p.name==name&&p.data.size()<=10*1024*1024)return &p;return nullptr;}
 static bool drawImage(HDC dc,RECT rect,const Part& p){
  Bytes bmp;const Bytes* bytes=&p.data;
