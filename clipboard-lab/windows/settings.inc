@@ -1214,11 +1214,25 @@ static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       int id = LOWORD(w), code = HIWORD(w);
       if (id == S_DONE) { DestroyWindow(h); return 0; }
       if (id >= S_NAV && id < S_NAV + 8) {
+        int nextPage = id - S_NAV;
+        if (nextPage == settingsPage) return 0;
         if (settingsRecordingShortcut) { settingsRecordingShortcut = false; registerShortcuts(); }
-        settingsPage = id - S_NAV;
+        settingsPage = nextPage;
         settingsNotice.clear();
         if (settingsPage == 3 && !shortcuts.empty()) { settingsSC = 0; draftSC = shortcuts[0]; }
-        if (settingsPage == 4) { privacyFilter.clear(); scanPrivacyApps(); }
+        if (settingsPage == 4) {
+          privacyFilter.clear();
+          if (privacyApps.empty()) {
+            scanPrivacyApps();
+          } else {
+            auto ex = parseExcludedList();
+            for (auto& a : privacyApps) {
+              wstring lo = a.exe;
+              for (auto& ch : lo) ch = (wchar_t)towlower(ch);
+              a.excluded = find(ex.begin(), ex.end(), lo) != ex.end();
+            }
+          }
+        }
         buildSettings(h);
         return 0;
       }
