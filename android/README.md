@@ -1,4 +1,4 @@
-# Open Clipboard Pro Keyboard v0.4.2 — experimental
+# Open Clipboard Pro Keyboard v0.4.3 — experimental
 
 Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package ID: io.github.trisanghy.ocp. Do not modify the desktop branch or engine. Original license included.
 
@@ -10,8 +10,9 @@ Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package I
 - Sensitive data: do not favorite or transmit secrets. Existing capture/expiry settings remain. No clipboard/network logs, no automatic backup, manager blocks screenshots. History and media are app-private but not encrypted at rest (trust key is encrypted). LAN protocol is experimental, not independently audited.
 - v0.4.0: authenticated UDP discovery on port 43873 is used when the saved desktop IP is unavailable, followed by the existing encrypted v3 TCP session. Foreground clipboard auto-send is opt-in and only active while the transfer screen is visible; Android does not silently read or transmit clipboard data in the background.
 - v0.4.2: the OCP manager uses the app's generated version name/code, only accepts a newer official GitHub Release, verifies the release SHA-256, package ID and signing certificate before opening the system installer, and rejects same-version or incompatible APKs instead of surfacing Android error -7. Android requires the user to allow installs from this source once.
+- v0.4.3: dark Material theme parity (matching `#15171E` status/nav bars and dialogs), ViewHolder recycling and card spacing in both history and file lists, queue order badges (`#1`, `#2`...), in-menu Share action, persistent `updateDownloadId` across recreation, `SHA256SUMS` fallback hash verification, thread-safe LAN status updates, echo suppression for foreground auto-sync, pre-filled saved desktop IP, and human-readable file sizes (`KB`/`MB`). Centralized `OCP_VERSION` in `ocp-android.yml`.
 
-## v0.4.0 limits
+## v0.4.3 limits
 
 Internet relay, Cloudflare/QR pairing, a persistent background service, automatic media sync, multi-peer connections and physical two-device verification are not included in this build. Android 17 local-network permission is requested only when pairing or reconnecting. Auto-sync is text-only and requires the user to enable it explicitly. Existing installations signed by the old CI debug key may require one manual uninstall before the first stable update; future updates must use the same release signing key.
 

@@ -3,19 +3,20 @@ package app.funput.funput
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.TypedValue
@@ -29,28 +30,32 @@ import app.funput.funput.ime.clipboard.model.ClipboardEntry
 import app.funput.funput.ime.clipboard.model.OcpClipboardSearch
 import app.funput.funput.ime.clipboard.persistence.ClipboardHistoryStore
 import app.funput.funput.ime.settings.ClipboardSettings
-import java.util.UUID
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.flow.first
-import org.json.JSONObject
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 
 /** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
 class OcpClipboardActivity : Activity() {
     companion object {
         private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases/latest"
         private const val APK_MIME = "application/vnd.android.package-archive"
+        private const val BG_COLOR = "#15171E"
+        private const val CARD_COLOR = "#242833"
+        private const val SELECTED_COLOR = "#3B3156"
     }
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var rows: ListView
     private lateinit var search: EditText
     private lateinit var status: TextView
     private lateinit var selectButton: TextView
+    private val historyAdapter = HistoryAdapter()
     private var items = emptyList<ClipboardEntry>()
     private var visible = emptyList<ClipboardEntry>()
     private var filter = 0
@@ -71,25 +76,32 @@ class OcpClipboardActivity : Activity() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != updateDownloadId) return
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            manager.query(DownloadManager.Query().setFilterById(updateDownloadId)).use { cursor ->
-                if (!cursor.moveToFirst()) return
-                val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                if (status != DownloadManager.STATUS_SUCCESSFUL) {
-                    toast("Tải bản cập nhật thất bại")
-                    return
-                }
+            val ok = manager.query(DownloadManager.Query().setFilterById(updateDownloadId)).use { cursor ->
+                if (!cursor.moveToFirst()) return@use false
+                cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+            }
+            updateDownloadId = -1L
+            updatePrefs.edit().remove("download_id").apply()
+            if (!ok) {
+                toast("Tải bản cập nhật thất bại")
+                return
             }
             installDownloadedUpdate()
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        queue.addAll(queuePrefs.getString("ids", "").orEmpty().split(",").mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.distinct().take(50))
+        val bgInt = Color.parseColor(BG_COLOR)
+        window.statusBarColor = bgInt
+        window.navigationBarColor = bgInt
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        updateDownloadId = updatePrefs.getLong("download_id", -1L)
+        queue.addAll(queuePrefs.getString("ids", "").orEmpty().split(",").mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.distinct().take(50))
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#15171E"))
+            setBackgroundColor(bgInt)
             val p = dp(16)
             setPadding(p, p, p, p)
         }
@@ -101,7 +113,7 @@ class OcpClipboardActivity : Activity() {
             gravity = Gravity.CENTER
             minHeight = dp(42)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded("#242833", 12)
+            background = rounded(CARD_COLOR, 12)
             isClickable = true
             setOnClickListener { click() }
         }
@@ -118,7 +130,7 @@ class OcpClipboardActivity : Activity() {
         val appIcon = ImageView(this).apply {
             setImageDrawable(applicationInfo.loadIcon(packageManager))
             setPadding(dp(7), dp(7), dp(7), dp(7))
-            background = rounded("#242833", 14)
+            background = rounded(CARD_COLOR, 14)
             contentDescription = "OCP"
         }
         header.addView(appIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -129,7 +141,7 @@ class OcpClipboardActivity : Activity() {
         header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(44)))
         root.addView(header)
 
-        val intro = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded("#242833", 16); setPadding(dp(16), dp(14), dp(16), dp(14)) }
+        val intro = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(CARD_COLOR, 16); setPadding(dp(16), dp(14), dp(16), dp(14)) }
         intro.addView(TextView(this).apply { text = "Clipboard manager"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); typeface = Typeface.DEFAULT_BOLD })
         intro.addView(TextView(this).apply { text = "Lịch sử cục bộ · tìm kiếm nhanh · không tự gửi dữ liệu"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(0, dp(4), 0, 0) })
         val introLp = LinearLayout.LayoutParams(-1, -2); introLp.topMargin = dp(16); root.addView(intro, introLp)
@@ -140,7 +152,7 @@ class OcpClipboardActivity : Activity() {
             setTextColor(Color.parseColor("#F4F4F7"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             isSingleLine = true
-            background = rounded("#242833", 13)
+            background = rounded(CARD_COLOR, 13)
             setPadding(dp(14), 0, dp(14), 0)
             compoundDrawablePadding = dp(8)
             setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
@@ -169,11 +181,14 @@ class OcpClipboardActivity : Activity() {
         }, button("Đóng") { finish() }))
         status = TextView(this).apply { setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(dp(4), dp(8), dp(4), dp(8)) }
         root.addView(status)
-        rows = ListView(this)
-        rows.setBackgroundColor(Color.TRANSPARENT)
-        rows.divider = null
-        rows.dividerHeight = 0
-        rows.setPadding(0, dp(4), 0, 0)
+        rows = ListView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            divider = ColorDrawable(Color.TRANSPARENT)
+            dividerHeight = dp(8)
+            setPadding(0, dp(4), 0, dp(8))
+            clipToPadding = false
+            adapter = historyAdapter
+        }
         root.addView(rows, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         rows.setOnItemClickListener { _, _, position, _ ->
             val entry = visible.getOrNull(position) ?: return@setOnItemClickListener
@@ -223,55 +238,87 @@ class OcpClipboardActivity : Activity() {
     private fun rounded(color: String, radius: Int): GradientDrawable =
         GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(radius).toFloat() }
 
+    private class RowHolder(
+        val bg: GradientDrawable,
+        val mark: TextView,
+        val title: TextView,
+        val preview: TextView,
+        val meta: TextView,
+    )
+
     private inner class HistoryAdapter : BaseAdapter() {
+        private val colorCard = Color.parseColor(CARD_COLOR)
+        private val colorSelected = Color.parseColor(SELECTED_COLOR)
+        private val colorAccent = Color.parseColor("#BA9CFF")
+        private val colorMuted = Color.parseColor("#7F8798")
+
         override fun getCount() = visible.size
         override fun getItem(position: Int) = visible[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val entry = getItem(position)
-            val row = LinearLayout(this@OcpClipboardActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(11), dp(12), dp(11))
-                background = rounded(if (entry.id in selected) "#3B3156" else "#242833", 13)
-            }
-            val mark = TextView(this@OcpClipboardActivity).apply {
-                text = when {
-                    entry.id in selected -> "✓"
-                    entry.isPinned -> "⌖"
-                    entry.isFavorite -> "★"
-                    else -> "•"
+            val holder: RowHolder
+            val row: LinearLayout
+            if (convertView is LinearLayout && convertView.tag is RowHolder) {
+                row = convertView
+                holder = convertView.tag as RowHolder
+            } else {
+                val bg = rounded(CARD_COLOR, 13)
+                val mark = TextView(this@OcpClipboardActivity).apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    gravity = Gravity.CENTER
                 }
-                setTextColor(Color.parseColor(if (entry.id in selected || entry.isPinned || entry.isFavorite) "#BA9CFF" else "#7F8798"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                gravity = Gravity.CENTER
+                val title = TextView(this@OcpClipboardActivity).apply {
+                    setTextColor(Color.parseColor("#F4F4F7"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                val preview = TextView(this@OcpClipboardActivity).apply {
+                    setTextColor(Color.parseColor("#ADB1BF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(0, dp(3), 0, 0)
+                }
+                val meta = TextView(this@OcpClipboardActivity).apply {
+                    setTextColor(colorMuted)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    setPadding(0, dp(4), 0, 0)
+                }
+                val body = LinearLayout(this@OcpClipboardActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(title)
+                    addView(preview)
+                    addView(meta)
+                }
+                row = LinearLayout(this@OcpClipboardActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(11), dp(12), dp(11))
+                    background = bg
+                    addView(mark, LinearLayout.LayoutParams(dp(30), -1))
+                    addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                holder = RowHolder(bg, mark, title, preview, meta)
+                row.tag = holder
             }
-            row.addView(mark, LinearLayout.LayoutParams(dp(30), -1))
-            val body = LinearLayout(this@OcpClipboardActivity).apply { orientation = LinearLayout.VERTICAL }
+            val isSelected = entry.id in selected
+            holder.bg.setColor(if (isSelected) colorSelected else colorCard)
+            holder.mark.text = when {
+                isSelected -> "✓"
+                entry.isPinned -> "⌖"
+                entry.isFavorite -> "★"
+                else -> "•"
+            }
+            holder.mark.setTextColor(if (isSelected || entry.isPinned || entry.isFavorite) colorAccent else colorMuted)
             val heading = entry.title.ifEmpty { entry.text.lineSequence().firstOrNull().orEmpty() }.ifBlank { "Clipboard item" }
-            body.addView(TextView(this@OcpClipboardActivity).apply {
-                text = heading.take(100)
-                setTextColor(Color.parseColor("#F4F4F7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            body.addView(TextView(this@OcpClipboardActivity).apply {
-                text = entry.text.replace("\n", " ").take(180)
-                setTextColor(Color.parseColor("#ADB1BF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(0, dp(3), 0, 0)
-            })
-            body.addView(TextView(this@OcpClipboardActivity).apply {
-                text = entry.capturedAt.toString().replace("T", " ").take(16) + " UTC"
-                setTextColor(Color.parseColor("#7F8798"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                setPadding(0, dp(4), 0, 0)
-            })
-            row.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+            holder.title.text = heading.take(100)
+            holder.preview.text = entry.text.replace("\n", " ").take(180)
+            val queueIndex = queue.indexOf(entry.id)
+            val queueTag = if (queueIndex >= 0) " · Hàng đợi #${queueIndex + 1}" else ""
+            holder.meta.text = entry.capturedAt.toString().replace("T", " ").take(16) + " UTC" + queueTag
             return row
         }
     }
@@ -284,11 +331,11 @@ class OcpClipboardActivity : Activity() {
         }
         selectButton.text = if (selecting) "Thoát chọn" else "Chọn nhiều"
         status.text = "${visible.size}/${items.size} mục • ${selected.size} đã chọn • ${queue.size} chờ"
-        rows.adapter = HistoryAdapter()
+        historyAdapter.notifyDataSetChanged()
     }
 
     private fun actions(entry: ClipboardEntry) {
-        val labels = arrayOf("Copy", "Xem đầy đủ", "Sửa / đổi tên",
+        val labels = arrayOf("Copy", "Xem đầy đủ", "Chia sẻ", "Sửa / đổi tên",
             if (entry.isPinned) "Bỏ ghim" else "Ghim",
             if (entry.isFavorite) "Bỏ yêu thích" else "Yêu thích", "Xóa")
         AlertDialog.Builder(this).setTitle(entry.title.ifEmpty { "Nội dung clipboard" })
@@ -296,13 +343,23 @@ class OcpClipboardActivity : Activity() {
                 when (which) {
                     0 -> copy(entry.text)
                     1 -> AlertDialog.Builder(this).setMessage(entry.text).setPositiveButton("Đóng", null).show()
-                    2 -> edit(entry)
-                    3 -> load { it.setPinned(!entry.isPinned, entry.id) }
-                    4 -> load { it.updateOcp(entry.id, entry.text, entry.title, !entry.isFavorite) }
-                    5 -> AlertDialog.Builder(this).setMessage("Xóa mục này?").setNegativeButton("Hủy", null)
+                    2 -> shareText(entry.text)
+                    3 -> edit(entry)
+                    4 -> load { it.setPinned(!entry.isPinned, entry.id) }
+                    5 -> load { it.updateOcp(entry.id, entry.text, entry.title, !entry.isFavorite) }
+                    6 -> AlertDialog.Builder(this).setMessage("Xóa mục này?").setNegativeButton("Hủy", null)
                         .setPositiveButton("Xóa") { _, _ -> load { it.remove(entry.id) } }.show()
                 }
             }.show()
+    }
+
+    private fun shareText(text: String) {
+        runCatching {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }, "Chia sẻ"))
+        }.onFailure { toast("Không chia sẻ được") }
     }
 
     private fun edit(entry: ClipboardEntry) {
@@ -351,7 +408,7 @@ class OcpClipboardActivity : Activity() {
     private fun queueMenu() {
         AlertDialog.Builder(this).setTitle("Hàng đợi sao chép · " + queue.size)
             .setItems(arrayOf("Thêm mục đã chọn", "Copy mục tiếp theo", "Xem và đổi thứ tự", "Xóa hàng đợi")) { _, n ->
-                when(n) {
+                when (n) {
                     0 -> {
                         selected.filter { id -> items.any { it.id == id } }.forEach { id ->
                             if (queue.size < 50 && id !in queue) queue.add(id)
@@ -379,9 +436,9 @@ class OcpClipboardActivity : Activity() {
         }
         AlertDialog.Builder(this).setTitle("Thứ tự hàng đợi").setItems(labels.toTypedArray()) { _, i ->
             AlertDialog.Builder(this).setItems(arrayOf("Lên", "Xuống", "Bỏ khỏi hàng đợi")) { _, n ->
-                when(n) {
-                    0 -> if (i > 0) java.util.Collections.swap(queue, i, i-1)
-                    1 -> if (i < queue.lastIndex) java.util.Collections.swap(queue, i, i+1)
+                when (n) {
+                    0 -> if (i > 0) java.util.Collections.swap(queue, i, i - 1)
+                    1 -> if (i < queue.lastIndex) java.util.Collections.swap(queue, i, i + 1)
                     2 -> queue.removeAt(i)
                 }
                 persistQueue()
@@ -434,37 +491,78 @@ class OcpClipboardActivity : Activity() {
             val version = release.optString("tag_name").removePrefix("v").trim()
             if (version.isBlank() || !isNewerVersion(version, installedVersionName)) return null
             val assets = release.optJSONArray("assets") ?: return null
+            var apkName: String? = null
             var apkUrl: String? = null
             var apkSha256: String? = null
+            var fallbackName: String? = null
             var fallbackUrl: String? = null
             var fallbackSha256: String? = null
+            var sumsUrl: String? = null
             for (index in 0 until assets.length()) {
                 val asset = assets.optJSONObject(index) ?: continue
                 val name = asset.optString("name")
-                if (name.endsWith(".apk", ignoreCase = true)) {
+                val url = asset.optString("browser_download_url")
+                if (name.equals("SHA256SUMS", ignoreCase = true) || name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                    if (url.isNotBlank()) sumsUrl = url
+                    continue
+                }
+                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
                     val digest = asset.optString("digest").removePrefix("sha256:").lowercase()
-                    val url = asset.optString("browser_download_url")
-                    if (url.isNotBlank() && digest.matches(Regex("[a-f0-9]{64}"))) {
-                        if (name == "OCP-Android-$version.apk") {
-                            apkUrl = url
-                            apkSha256 = digest
-                            break
-                        }
-                        if (fallbackUrl == null) {
-                            fallbackUrl = url
-                            fallbackSha256 = digest
-                        }
+                    val validDigest = if (digest.matches(Regex("[a-f0-9]{64}"))) digest else null
+                    if (name == "OCP-Android-$version.apk") {
+                        apkName = name
+                        apkUrl = url
+                        apkSha256 = validDigest
+                        break
+                    }
+                    if (fallbackUrl == null) {
+                        fallbackName = name
+                        fallbackUrl = url
+                        fallbackSha256 = validDigest
                     }
                 }
             }
-            val url = requireNotNull(apkUrl ?: fallbackUrl)
-            val sha256 = requireNotNull(apkSha256 ?: fallbackSha256)
+            val chosenName = apkName ?: fallbackName ?: return null
+            val url = apkUrl ?: fallbackUrl ?: return null
+            val sha256 = apkSha256 ?: fallbackSha256 ?: sumsUrl?.let { fetchHashFromSums(it, chosenName) } ?: return null
             val parsed = URL(url)
             require(parsed.protocol == "https")
             require(parsed.host == "github.com" || parsed.host.endsWith(".githubusercontent.com"))
             UpdateInfo(version, url, release.optString("body"), sha256)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    private fun fetchHashFromSums(sumsUrl: String, targetName: String): String? {
+        val parsed = URL(sumsUrl)
+        if (parsed.protocol != "https" || !(parsed.host == "github.com" || parsed.host.endsWith(".githubusercontent.com"))) {
+            return null
+        }
+        val conn = (parsed.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", "Open-Clipboard-Pro-Android")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader().use { reader ->
+                val buf = CharArray(64 * 1024)
+                val count = reader.read(buf)
+                if (count > 0) String(buf, 0, count) else ""
+            }
+            body.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { line -> line.endsWith(targetName) }
+                ?.split(Regex("\\s+"))
+                ?.firstOrNull()
+                ?.lowercase()
+                ?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -486,7 +584,6 @@ class OcpClipboardActivity : Activity() {
         }
         val target = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OCP-Android-update.apk")
         target.delete()
-        updatePrefs.edit().putString("sha256", update.sha256).putString("version", update.version).apply()
         val request = DownloadManager.Request(Uri.parse(update.url))
             .setTitle("OCP Android ${update.version}")
             .setDescription("Đang tải bản cập nhật Open Clipboard Pro")
@@ -494,7 +591,13 @@ class OcpClipboardActivity : Activity() {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setAllowedOverMetered(true)
             .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, target.name)
-        updateDownloadId = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+        val id = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+        updateDownloadId = id
+        updatePrefs.edit()
+            .putString("sha256", update.sha256)
+            .putString("version", update.version)
+            .putLong("download_id", id)
+            .apply()
         toast("Đã bắt đầu tải bản cập nhật")
     }
 
