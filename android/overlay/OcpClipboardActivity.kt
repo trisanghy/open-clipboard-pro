@@ -132,9 +132,32 @@ class OcpClipboardActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgInt)
-            val p = dp(16)
-            setPadding(p, p, p, p)
+            setOnApplyWindowInsetsListener { v, insets ->
+                val top: Int
+                val bottom: Int
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() or
+                            android.view.WindowInsets.Type.displayCutout()
+                    )
+                    top = bars.top
+                    bottom = bars.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    top = insets.systemWindowInsetTop
+                    @Suppress("DEPRECATION")
+                    bottom = insets.systemWindowInsetBottom
+                }
+                v.setPadding(0, top, 0, bottom)
+                insets
+            }
         }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = dp(16)
+            setPadding(p, dp(12), p, dp(6))
+        }
+        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         fun pill(label: String, strokeColor: String = BORDER_COLOR, bgColor: String = CARD_COLOR, textColor: String = "#F3F4F8", click: () -> Unit) = TextView(this).apply {
             text = label
             setTextColor(Color.parseColor(textColor))
@@ -192,7 +215,7 @@ class OcpClipboardActivity : Activity() {
             setOnClickListener { settings() }
         }
         header.addView(settingsBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
-        root.addView(header)
+        content.addView(header)
 
         search = EditText(this).apply {
             hint = "Tìm nội dung clipboard…"
@@ -205,15 +228,10 @@ class OcpClipboardActivity : Activity() {
             compoundDrawablePadding = dp(8)
             setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
         }
-        val searchLp = LinearLayout.LayoutParams(-1, dp(44)); searchLp.bottomMargin = dp(10); root.addView(search, searchLp)
-        root.addView(bar(
-            pill("LAN / Tệp", BORDER_COLOR, CARD_COLOR, "#F3F4F8") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
-            pill("Ghi chú", "#44E2C275", "#1DE2C275", GOLD_COLOR) { addNote() },
-            pill("Hàng đợi", "#44A792FF", "#1DA792FF", VIOLET_COLOR) { queueMenu() }
-        ))
+        val searchLp = LinearLayout.LayoutParams(-1, dp(44)); searchLp.bottomMargin = dp(8); content.addView(search, searchLp)
         val fNames = arrayOf("Tất cả", "Ghim", "Yêu thích", "URL", "Code", "Ghi chú")
         val fScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(4)) }
+        val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
         fNames.forEachIndexed { idx, label ->
             val chip = pill(label) { filter = idx; render() }.apply {
                 minHeight = dp(32)
@@ -226,11 +244,16 @@ class OcpClipboardActivity : Activity() {
             fRow.addView(chip, lp)
         }
         fScroll.addView(fRow)
-        root.addView(fScroll)
+        content.addView(fScroll)
 
         selectButton = pill("Chọn nhiều") {
             selecting = !selecting; selected.clear(); render()
         }.apply {
+            minHeight = dp(30)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        }
+        val addNoteBtn = pill("+ Ghi chú", "#44E2C275", "#1DE2C275", GOLD_COLOR) { addNote() }.apply {
             minHeight = dp(30)
             setPadding(dp(11), dp(5), dp(11), dp(5))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
@@ -245,8 +268,9 @@ class OcpClipboardActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         }
         statusRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        statusRow.addView(addNoteBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         statusRow.addView(selectButton, LinearLayout.LayoutParams(-2, -2))
-        root.addView(statusRow)
+        content.addView(statusRow)
 
         selectActionsBar = bar(
             pill("Chọn hết") { selecting = true; selected.addAll(visible.map { it.id }); render() },
@@ -263,7 +287,7 @@ class OcpClipboardActivity : Activity() {
                     }.show()
             }
         ).apply { visibility = View.GONE }
-        root.addView(selectActionsBar)
+        content.addView(selectActionsBar)
         rows = ListView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             divider = ColorDrawable(Color.TRANSPARENT)
@@ -272,7 +296,44 @@ class OcpClipboardActivity : Activity() {
             clipToPadding = false
             adapter = historyAdapter
         }
-        root.addView(rows, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        content.addView(rows, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Bottom navigation bar matching ocp_ui_demo.html
+        val navDivider = View(this).apply { setBackgroundColor(Color.parseColor(BORDER_COLOR)) }
+        root.addView(navDivider, LinearLayout.LayoutParams(-1, dp(1)))
+        val bottomNav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#141721"))
+            setPadding(dp(6), dp(8), dp(6), dp(10))
+        }
+        fun navTab(icon: IconKind, label: String, active: Boolean, onClick: () -> Unit): LinearLayout {
+            val tint = Color.parseColor(if (active) VIOLET_COLOR else "#687085")
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(4), dp(4), dp(4), dp(2))
+                setOnClickListener { onClick() }
+                addView(ImageView(this@OcpClipboardActivity).apply {
+                    setImageDrawable(OcpIconDrawable(icon, tint))
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                }, LinearLayout.LayoutParams(dp(22), dp(22)))
+                addView(TextView(this@OcpClipboardActivity).apply {
+                    text = label
+                    setTextColor(tint)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setPadding(0, dp(3), 0, 0)
+                    maxLines = 1
+                })
+            }
+        }
+        bottomNav.addView(navTab(IconKind.CLIPBOARD, "Clipboard", true) {}, LinearLayout.LayoutParams(0, -2, 1f))
+        bottomNav.addView(navTab(IconKind.QUEUE, "Hàng đợi", false) { queueMenu() }, LinearLayout.LayoutParams(0, -2, 1f))
+        bottomNav.addView(navTab(IconKind.LAN, "LAN / Tệp", false) { startActivity(Intent(this, OcpTransferActivity::class.java)) }, LinearLayout.LayoutParams(0, -2, 1f))
+        bottomNav.addView(navTab(IconKind.SETTINGS, "Cài đặt", false) { settings() }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(bottomNav, LinearLayout.LayoutParams(-1, -2))
         rows.setOnItemClickListener { _, _, position, _ ->
             val entry = visible.getOrNull(position) ?: return@setOnItemClickListener
             if (selecting) {
@@ -354,7 +415,7 @@ class OcpClipboardActivity : Activity() {
             setStroke(dp(1), Color.parseColor(strokeColor))
         }
 
-    private enum class IconKind { SETTINGS, CHECK, PIN, STAR, DOT }
+    private enum class IconKind { SETTINGS, CHECK, PIN, STAR, DOT, CLIPBOARD, QUEUE, LAN }
 
     private class OcpIconDrawable(
         private val kind: IconKind,
@@ -438,6 +499,29 @@ class OcpClipboardActivity : Activity() {
                 }
                 IconKind.DOT -> {
                     canvas.drawCircle(12f, 12f, 3.2f, fillPaint)
+                }
+                IconKind.CLIPBOARD -> {
+                    canvas.drawRoundRect(9f, 2f, 15f, 6f, 1f, 1f, strokePaint)
+                    val p = Path().apply {
+                        moveTo(9f, 4f); lineTo(6f, 4f)
+                        quadTo(4f, 4f, 4f, 6f); lineTo(4f, 20f)
+                        quadTo(4f, 22f, 6f, 22f); lineTo(18f, 22f)
+                        quadTo(20f, 22f, 20f, 20f); lineTo(20f, 6f)
+                        quadTo(20f, 4f, 18f, 4f); lineTo(15f, 4f)
+                    }
+                    canvas.drawPath(p, strokePaint)
+                }
+                IconKind.QUEUE -> {
+                    for (y in floatArrayOf(6.5f, 12f, 17.5f)) {
+                        canvas.drawLine(8f, y, 20.5f, y, strokePaint)
+                        canvas.drawCircle(4f, y, 1.3f, fillPaint)
+                    }
+                }
+                IconKind.LAN -> {
+                    canvas.drawArc(2f, 6f, 22f, 26f, 225f, 90f, false, strokePaint)
+                    canvas.drawArc(5.5f, 10f, 18.5f, 23f, 225f, 90f, false, strokePaint)
+                    canvas.drawArc(8.5f, 13.5f, 15.5f, 20.5f, 225f, 90f, false, strokePaint)
+                    canvas.drawCircle(12f, 19.5f, 1.3f, fillPaint)
                 }
             }
             canvas.restore()

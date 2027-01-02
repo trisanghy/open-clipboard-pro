@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 414')
-change(gradle, '?: "1.2026.70"', '?: "0.4.14"')
+change(gradle, '?: 27', '?: 415')
+change(gradle, '?: "1.2026.70"', '?: "0.4.15"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -520,4 +520,4 @@ internal class MlKitPreparationClientFactory : PreparationClientFactory {
 }
 ''', encoding="utf-8")
 
-print("OCP v0.4.14 overlays applied")
+print("OCP v0.4.15 overlays applied")
