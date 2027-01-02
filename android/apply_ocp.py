@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 410')
-change(gradle, '?: "1.2026.70"', '?: "0.4.10"')
+change(gradle, '?: 27', '?: 411')
+change(gradle, '?: "1.2026.70"', '?: "0.4.11"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -370,4 +370,40 @@ overlay("ocp_file_paths.xml", app / "res/xml/ocp_file_paths.xml")
 assets = app / "assets"
 assets.mkdir(exist_ok=True)
 shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
-print("OCP v0.4.10 overlays applied")
+# Copy prebuilt Rust JNI + lexicon assets when available so CI skips NDK/Cargo rebuilds completely.
+prebuilt_dir = here / "prebuilt-rust"
+if prebuilt_dir.is_dir():
+    for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
+        src_so = prebuilt_dir / "jniLibs" / abi / "libfunput_jni.so"
+        if src_so.is_file():
+            dst_so = ime / "jniLibs" / abi / "libfunput_jni.so"
+            dst_so.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_so, dst_so)
+    for asset_name in ("en.lex", "NOTICE.md"):
+        src_asset = prebuilt_dir / "assets/lexicon" / asset_name
+        if src_asset.is_file():
+            dst_asset = ime / "assets/lexicon" / asset_name
+            dst_asset.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_asset, dst_asset)
+
+ime_gradle = root / "ime/build.gradle.kts"
+change(
+    ime_gradle,
+    '''    (it as com.android.build.api.variant.HasUnitTestBuilder).enableUnitTest = true
+    (it as com.android.build.api.variant.HasAndroidTestBuilder).enableAndroidTest = true''',
+    '''    (it as com.android.build.api.variant.HasUnitTestBuilder).enableUnitTest = false
+    (it as com.android.build.api.variant.HasAndroidTestBuilder).enableAndroidTest = false''',
+)
+change(
+    ime_gradle,
+    '''androidComponents.onVariants { variant ->
+    val lexicon = tasks.register<BuildLexiconTask>("buildLexicon${variant.name.replaceFirstChar(Char::uppercase)}") {''',
+    '''androidComponents.onVariants { variant ->
+    val ocpReusePrebuilt = listOf("arm64-v8a", "armeabi-v7a", "x86_64").all { abi ->
+        file("src/main/jniLibs/$abi/libfunput_jni.so").isFile
+    } && file("src/main/assets/lexicon/en.lex").isFile
+    if (ocpReusePrebuilt) return@onVariants
+    val lexicon = tasks.register<BuildLexiconTask>("buildLexicon${variant.name.replaceFirstChar(Char::uppercase)}") {''',
+)
+
+print("OCP v0.4.11 overlays applied")

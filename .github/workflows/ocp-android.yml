@@ -12,13 +12,15 @@ concurrency:
   group: ocp-android-${{ github.ref }}
   cancel-in-progress: true
 env:
-  OCP_VERSION: '0.4.10'
-  OCP_BASE_VERSION_CODE: '410'
+  OCP_VERSION: '0.4.11'
+  OCP_BASE_VERSION_CODE: '411'
+  OCP_PREBUILT_RELEASE_TAG: 'android-v0.4.9'
+  OCP_PREBUILT_APK_NAME: 'OCP-Android-0.4.9.apk'
 jobs:
   apk:
     if: github.ref == 'refs/heads/android'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +29,39 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Cache prebuilt Rust engine (.so + lexicon)
+        id: rust-prebuilt-cache
+        uses: actions/cache@v4
+        with:
+          path: android/prebuilt-rust
+          key: prebuilt-rust-${{ hashFiles('android/funput-revision.txt') }}
+      - name: Reuse prebuilt Rust engine from previous release (on cache miss)
+        if: steps.rust-prebuilt-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tmp_apk="$RUNNER_TEMP/prebuilt.apk"
+          if curl -fsSL -o "$tmp_apk" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${OCP_PREBUILT_RELEASE_TAG}/${OCP_PREBUILT_APK_NAME}"; then
+            python3 - <<'PY' "$tmp_apk"
+          import pathlib, sys, zipfile
+          out = pathlib.Path("android/prebuilt-rust")
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
+                  src = f"lib/{abi}/libfunput_jni.so"
+                  dst = out / "jniLibs" / abi / "libfunput_jni.so"
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  dst.write_bytes(zf.read(src))
+              for name in ("en.lex", "NOTICE.md"):
+                  src = f"assets/lexicon/{name}"
+                  dst = out / "assets/lexicon" / name
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  dst.write_bytes(zf.read(src))
+          print("Extracted prebuilt Rust .so + lexicon successfully.")
+          PY
+          else
+            echo "No prebuilt release APK found; will fall back to compiling Rust."
+          fi
       - name: Cache Funput source git repo
         uses: actions/cache@v4
         with:
@@ -34,42 +69,28 @@ jobs:
           key: funput-git-${{ hashFiles('android/funput-revision.txt') }}
       - name: Prepare pinned Funput source and OCP overlays
         run: bash android/prepare.sh
-      - name: Cache Android SDK platform & NDK
+      - name: Cache Android SDK platform
         id: sdk-cache
         uses: actions/cache@v4
         with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-37.2
-            ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
-          key: android-sdk-37.2-ndk-29.0.14206865-${{ runner.os }}
-      - name: Install Android SDK and Rust targets (skip on cache hit)
-        working-directory: android/.work/funput
+          path: ${{ env.ANDROID_HOME }}/platforms/android-37.2
+          key: android-sdk-37.2-${{ runner.os }}
+      - name: Install Android SDK platform (skip NDK/Rust when prebuilt exists)
         run: |
-          set -eu
-          if [ "${{ steps.sdk-cache.outputs.cache-hit }}" != "true" ]; then
-            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-            if [ ! -x "$SDKMANAGER" ]; then
-              SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
-            fi
-            yes | "$SDKMANAGER" --licenses >/dev/null
-            "$SDKMANAGER" "platforms;android-37.2" "ndk;29.0.14206865"
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
           fi
-          installed="$(rustup target list --installed)"
-          for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
-            echo "$installed" | grep -qx "$t" || rustup target add "$t"
-          done
-      - name: Cache Rust/Cargo & native build output
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            android/.work/funput/target
-            android/.work/funput/platforms/android/target
-          key: rust-android-${{ runner.os }}-${{ hashFiles('android/funput-revision.txt') }}
-          restore-keys: |
-            rust-android-${{ runner.os }}-
+          if [ "${{ steps.sdk-cache.outputs.cache-hit }}" != "true" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null
+            "$SDKMANAGER" "platforms;android-37.2"
+          fi
+          if [ ! -f "android/prebuilt-rust/jniLibs/arm64-v8a/libfunput_jni.so" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null
+            "$SDKMANAGER" "ndk;29.0.14206865"
+            rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-home-cache-cleanup: true
@@ -90,7 +111,7 @@ jobs:
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$RUNNER_TEMP/ocp-release.jks" "$OCP_ANDROID_STORE_PASSWORD" "$OCP_ANDROID_KEY_ALIAS" "$OCP_ANDROID_KEY_PASSWORD" > keystore.properties
           echo "OCP_APK_VARIANT=release" >> "$GITHUB_ENV"
-      - name: Build APK (fast path, no redundant tests)
+      - name: Build APK (fast path, prebuilt Rust reused)
         working-directory: android/.work/funput/platforms/android
         run: |
           chmod +x gradlew
