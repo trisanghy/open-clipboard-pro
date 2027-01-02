@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 415')
-change(gradle, '?: "1.2026.70"', '?: "0.4.15"')
+change(gradle, '?: 27', '?: 416')
+change(gradle, '?: "1.2026.70"', '?: "0.4.16"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -290,15 +290,15 @@ change(kb_view, '''    private fun syncSuggestions() {
         val density = context.resources.displayMetrics.density
         ocpMcpButton.text = shortTag
         ocpMcpButton.setTextColor(
-            android.graphics.Color.parseColor(if (enabled) "#15171E" else "#ADB1BF")
+            android.graphics.Color.parseColor(if (enabled) "#E2C275" else "#98A0B3")
         )
         ocpMcpButton.background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = 10 * density
             setColor(
-                android.graphics.Color.parseColor(if (enabled) "#E2C275" else "#2AFFFFFF")
+                android.graphics.Color.parseColor(if (enabled) "#2EFFFFFF" else "#1AFFFFFF")
             )
             if (enabled) {
-                setStroke((1 * density).toInt(), android.graphics.Color.parseColor("#F5DF9A"))
+                setStroke((1 * density).toInt(), android.graphics.Color.parseColor("#80E2C275"))
             }
         }
         val showingSuggestions = activePanel == KeyboardPanel.LETTERS && suggestionBarEnabled && suggestions.isNotEmpty()
@@ -520,4 +520,4 @@ internal class MlKitPreparationClientFactory : PreparationClientFactory {
 }
 ''', encoding="utf-8")
 
-print("OCP v0.4.15 overlays applied")
+print("OCP v0.4.16 overlays applied")
