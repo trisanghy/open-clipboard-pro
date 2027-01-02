@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 413')
-change(gradle, '?: "1.2026.70"', '?: "0.4.13"')
+change(gradle, '?: 27', '?: 414')
+change(gradle, '?: "1.2026.70"', '?: "0.4.14"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -437,4 +437,87 @@ change(
     val lexicon = tasks.register<BuildLexiconTask>("buildLexicon${variant.name.replaceFirstChar(Char::uppercase)}") {''',
 )
 
-print("OCP v0.4.13 overlays applied")
+change(
+    ime_gradle,
+    '    implementation(libs.mlkit.genai.speech)\n',
+    '',
+)
+
+# Remove News tab from the app settings bottom tab bar.
+tab_bar = app / "java/app/funput/funput/ui/navigation/AppTabBar.kt"
+tab_bar.write_text('''package app.funput.funput.ui.navigation
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import app.funput.funput.ui.kit.layout.FunputTab
+import app.funput.funput.ui.kit.layout.FunputTabBar
+
+/** OCP app tab bar without the upstream News tab. */
+@Composable
+internal fun AppTabBar(navigator: AppNavigator, modifier: Modifier = Modifier) {
+    val visibleTabs = TopLevelDestination.entries.filter { it != TopLevelDestination.NEWS }
+    FunputTabBar(
+        tabs = visibleTabs.map { tab ->
+            val ui = tab.ui
+            FunputTab(label = stringResource(ui.label), icon = ui.icon, selectedIcon = ui.selectedIcon)
+        },
+        selectedIndex = visibleTabs.indexOf(navigator.currentTab).coerceAtLeast(0),
+        onSelect = { index -> navigator.selectTab(visibleTabs[index]) },
+        modifier = modifier,
+    )
+}
+''', encoding="utf-8")
+
+# Replace ML Kit GenAI speech backend with no-op stubs so the APK drops mlkit.genai.speech
+# and uses Android's built-in system speech recognizer instead.
+mlkit_dir = ime / "java/app/funput/funput/ime/speech/mlkit"
+(mlkit_dir / "MlKitSpeech.kt").write_text('''package app.funput.funput.ime.speech.mlkit
+
+internal object MlKitSpeech
+''', encoding="utf-8")
+(mlkit_dir / "MlKitDownloadMapper.kt").write_text('''package app.funput.funput.ime.speech.mlkit
+
+internal class MlKitDownloadMapper
+''', encoding="utf-8")
+(mlkit_dir / "MlKitResponseMapper.kt").write_text('''package app.funput.funput.ime.speech.mlkit
+
+internal class MlKitResponseMapper
+''', encoding="utf-8")
+(mlkit_dir / "MlKitSpeechClientFactory.kt").write_text('''package app.funput.funput.ime.speech.mlkit
+
+import android.os.Build
+import app.funput.funput.ime.speech.model.SpeechEvent
+import app.funput.funput.ime.speech.platform.SpeechClient
+import app.funput.funput.ime.speech.platform.SpeechClientFactory
+
+internal class MlKitSpeechClientFactory : SpeechClientFactory {
+    override val apiLevel get() = Build.VERSION.SDK_INT
+    override fun isOnDeviceAvailable() = false
+    override fun create(listener: (SpeechEvent) -> Unit): SpeechClient =
+        throw UnsupportedOperationException("ML Kit speech removed; use system speech.")
+}
+''', encoding="utf-8")
+(mlkit_dir / "MlKitPreparationClientFactory.kt").write_text('''package app.funput.funput.ime.speech.mlkit
+
+import android.os.Build
+import app.funput.funput.ime.speech.platform.SpeechRequest
+import app.funput.funput.ime.speech.preparation.SpeechDownloadEvent
+import app.funput.funput.ime.speech.preparation.platform.PreparationClient
+import app.funput.funput.ime.speech.preparation.platform.PreparationClientFactory
+import app.funput.funput.ime.speech.preparation.platform.SpeechSupportResult
+
+internal class MlKitPreparationClientFactory : PreparationClientFactory {
+    override val apiLevel: Int get() = Build.VERSION.SDK_INT
+    override fun isOnDeviceAvailable(): Boolean = false
+    override fun create(): PreparationClient = object : PreparationClient {
+        override fun check(request: SpeechRequest, listener: (SpeechSupportResult) -> Unit) {
+            listener(SpeechSupportResult.Languages(emptyList(), emptyList(), emptyList()))
+        }
+        override fun trackDownload(request: SpeechRequest, listener: (SpeechDownloadEvent) -> Unit) = Unit
+        override fun close() = Unit
+    }
+}
+''', encoding="utf-8")
+
+print("OCP v0.4.14 overlays applied")
