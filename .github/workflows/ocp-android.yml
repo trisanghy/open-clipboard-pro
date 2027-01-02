@@ -12,8 +12,8 @@ concurrency:
   group: ocp-android-${{ github.ref }}
   cancel-in-progress: true
 env:
-  OCP_VERSION: '0.4.4'
-  OCP_BASE_VERSION_CODE: '404'
+  OCP_VERSION: '0.4.5'
+  OCP_BASE_VERSION_CODE: '405'
 jobs:
   apk:
     if: github.ref == 'refs/heads/android'
@@ -108,13 +108,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "${OCP_APK_VARIANT:-debug}" != release ]]; then
-            echo "Skipping public Android release because no protected keystore is configured."
-            exit 0
-          fi
-          tag="v${OCP_VERSION}"
+          tag="android-v${OCP_VERSION}"
           apk_name="OCP-Android-${OCP_VERSION}.apk"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --title "Open Clipboard Pro Android v${OCP_VERSION}" --notes "Android release with verified in-app update support."
+            if [[ "${OCP_APK_VARIANT:-debug}" == release ]]; then
+              gh release create "$tag" --latest=false --title "Open Clipboard Pro Android v${OCP_VERSION}" --notes "Android release (build #${GITHUB_RUN_NUMBER}) with verified in-app update support."
+            else
+              gh release create "$tag" --prerelease --latest=false --title "Open Clipboard Pro Android v${OCP_VERSION} (CI debug #${GITHUB_RUN_NUMBER})" --notes "CI APK build #${GITHUB_RUN_NUMBER} (debug-signed; configure Android keystore secrets for persistent signing)."
+            fi
           fi
           gh release upload "$tag" "artifacts/$apk_name" artifacts/SHA256SUMS --clobber

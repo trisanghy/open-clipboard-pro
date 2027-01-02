@@ -45,7 +45,7 @@ import org.json.JSONObject
 /** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
 class OcpClipboardActivity : Activity() {
     companion object {
-        private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases/latest"
+        private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases?per_page=20"
         private const val APK_MIME = "application/vnd.android.package-archive"
         private const val BG_COLOR = "#15171E"
         private const val CARD_COLOR = "#242833"
@@ -681,48 +681,56 @@ class OcpClipboardActivity : Activity() {
         }
         return try {
             if (connection.responseCode !in 200..299) return null
-            val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            val version = release.optString("tag_name").removePrefix("v").trim()
-            if (version.isBlank() || !isNewerVersion(version, installedVersionName)) return null
-            val assets = release.optJSONArray("assets") ?: return null
-            var apkName: String? = null
-            var apkUrl: String? = null
-            var apkSha256: String? = null
-            var fallbackName: String? = null
-            var fallbackUrl: String? = null
-            var fallbackSha256: String? = null
-            var sumsUrl: String? = null
-            for (index in 0 until assets.length()) {
-                val asset = assets.optJSONObject(index) ?: continue
-                val name = asset.optString("name")
-                val url = asset.optString("browser_download_url")
-                if (name.equals("SHA256SUMS", ignoreCase = true) || name.equals("SHA256SUMS.txt", ignoreCase = true)) {
-                    if (url.isNotBlank()) sumsUrl = url
-                    continue
-                }
-                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                    val digest = asset.optString("digest").removePrefix("sha256:").lowercase()
-                    val validDigest = if (digest.matches(Regex("[a-f0-9]{64}"))) digest else null
-                    if (name == "OCP-Android-$version.apk") {
-                        apkName = name
-                        apkUrl = url
-                        apkSha256 = validDigest
-                        break
+            val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            var best: UpdateInfo? = null
+            for (r in 0 until releases.length()) {
+                val release = releases.optJSONObject(r) ?: continue
+                if (release.optBoolean("draft", false)) continue
+                val rawTag = release.optString("tag_name").trim()
+                if (!rawTag.startsWith("android-v") && !rawTag.startsWith("v")) continue
+                val version = rawTag.removePrefix("android-v").removePrefix("v").trim()
+                if (version.isBlank() || !isNewerVersion(version, installedVersionName)) continue
+                val assets = release.optJSONArray("assets") ?: continue
+                var apkName: String? = null
+                var apkUrl: String? = null
+                var apkSha256: String? = null
+                var fallbackName: String? = null
+                var fallbackUrl: String? = null
+                var fallbackSha256: String? = null
+                var sumsUrl: String? = null
+                for (index in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(index) ?: continue
+                    val name = asset.optString("name")
+                    val url = asset.optString("browser_download_url")
+                    if (name.equals("SHA256SUMS", ignoreCase = true) || name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                        if (url.isNotBlank()) sumsUrl = url
+                        continue
                     }
-                    if (fallbackUrl == null) {
-                        fallbackName = name
-                        fallbackUrl = url
-                        fallbackSha256 = validDigest
+                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                        val digest = asset.optString("digest").removePrefix("sha256:").lowercase()
+                        val validDigest = if (digest.matches(Regex("[a-f0-9]{64}"))) digest else null
+                        if (name == "OCP-Android-$version.apk") {
+                            apkName = name
+                            apkUrl = url
+                            apkSha256 = validDigest
+                            break
+                        }
+                        if (fallbackUrl == null) {
+                            fallbackName = name
+                            fallbackUrl = url
+                            fallbackSha256 = validDigest
+                        }
                     }
                 }
+                val chosenName = apkName ?: fallbackName ?: continue
+                val url = apkUrl ?: fallbackUrl ?: continue
+                val sha256 = apkSha256 ?: fallbackSha256 ?: sumsUrl?.let { fetchHashFromSums(it, chosenName) } ?: continue
+                val parsed = URL(url)
+                if (parsed.protocol != "https" || !(parsed.host == "github.com" || parsed.host.endsWith(".githubusercontent.com"))) continue
+                val candidate = UpdateInfo(version, url, release.optString("body"), sha256)
+                if (best == null || isNewerVersion(candidate.version, best.version)) best = candidate
             }
-            val chosenName = apkName ?: fallbackName ?: return null
-            val url = apkUrl ?: fallbackUrl ?: return null
-            val sha256 = apkSha256 ?: fallbackSha256 ?: sumsUrl?.let { fetchHashFromSums(it, chosenName) } ?: return null
-            val parsed = URL(url)
-            require(parsed.protocol == "https")
-            require(parsed.host == "github.com" || parsed.host.endsWith(".githubusercontent.com"))
-            UpdateInfo(version, url, release.optString("body"), sha256)
+            best
         } finally {
             connection.disconnect()
         }
