@@ -84,6 +84,8 @@ class OcpClipboardActivity : Activity() {
     private val updatePrefs by lazy { getSharedPreferences("ocp_update", MODE_PRIVATE) }
     private var maxHistoryItems = 200
     private var autoUpdateCheck = true
+    private var autoMcpEnabled = false
+    private var autoMcpTag = "@g"
     private var updateDownloadId = -1L
 
     private val downloadReceiver = object : BroadcastReceiver() {
@@ -114,6 +116,8 @@ class OcpClipboardActivity : Activity() {
         updateDownloadId = updatePrefs.getLong("download_id", -1L)
         maxHistoryItems = settingsPrefs.getInt("max_items", 200)
         autoUpdateCheck = settingsPrefs.getBoolean("auto_update_check", true)
+        autoMcpEnabled = settingsPrefs.getBoolean("auto_mcp_enabled", false)
+        autoMcpTag = settingsPrefs.getString("auto_mcp_tag", "@g").orEmpty().trim().ifEmpty { "@g" }
         queue.addAll(queuePrefs.getString("ids", "").orEmpty().split(",").mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.distinct().take(50))
 
         val root = LinearLayout(this).apply {
@@ -584,7 +588,9 @@ class OcpClipboardActivity : Activity() {
 
     private fun settings() {
         val autoText = if (autoUpdateCheck) "Tự quét cập nhật (24h): BẬT" else "Tự quét cập nhật (24h): TẮT"
+        val mcpText = if (autoMcpEnabled) "Tự gọi MCP khi ấn Enter: BẬT ($autoMcpTag)" else "Tự gọi MCP khi ấn Enter: TẮT"
         val options = arrayOf(
+            mcpText,
             "Số lượng clipboard giữ lại: ${retentionLabel(maxHistoryItems)}",
             autoText,
             "Kiểm tra bản mới ngay",
@@ -594,17 +600,68 @@ class OcpClipboardActivity : Activity() {
             .setTitle("Cài đặt OCP · v$installedVersionName ($installedVersionCode)")
             .setItems(options) { _, idx ->
                 when (idx) {
-                    0 -> chooseRetentionLimit()
-                    1 -> {
+                    0 -> showAutoMcpDialog()
+                    1 -> chooseRetentionLimit()
+                    2 -> {
                         autoUpdateCheck = !autoUpdateCheck
                         settingsPrefs.edit().putBoolean("auto_update_check", autoUpdateCheck).apply()
                         toast(if (autoUpdateCheck) "Đã bật tự quét cập nhật" else "Đã tắt tự quét cập nhật")
                     }
-                    2 -> checkForUpdate(silent = false)
-                    3 -> confirmClearRegular()
+                    3 -> checkForUpdate(silent = false)
+                    4 -> confirmClearRegular()
                 }
             }
             .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showAutoMcpDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = dp(20)
+            setPadding(p, dp(12), p, dp(4))
+        }
+        val toggle = Switch(this).apply {
+            text = "Tự thêm thẻ MCP trước khi gửi"
+            isChecked = autoMcpEnabled
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(0, dp(4), 0, dp(12))
+        }
+        val inputLabel = TextView(this).apply {
+            text = "Thẻ MCP (ví dụ: @g hoặc @G)"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, 0, 0, dp(6))
+        }
+        val input = EditText(this).apply {
+            hint = "@g"
+            isSingleLine = true
+            setText(autoMcpTag)
+            setSelection(text.length)
+        }
+        val note = TextView(this).apply {
+            text = "Khi ấn Enter/Gửi trong ô chat, bàn phím sẽ tự nối thẻ này vào cuối tin nhắn nếu chưa có. Không áp dụng cho mật khẩu, URL, email hoặc ô tìm kiếm."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(8), 0, 0)
+        }
+        container.addView(toggle)
+        container.addView(inputLabel)
+        container.addView(input)
+        container.addView(note)
+        AlertDialog.Builder(this)
+            .setTitle("Tự gọi MCP khi chat")
+            .setView(container)
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Lưu") { _, _ ->
+                val enabled = toggle.isChecked
+                val tag = input.text.toString().trim().take(48).ifEmpty { "@g" }
+                autoMcpEnabled = enabled
+                autoMcpTag = tag
+                settingsPrefs.edit()
+                    .putBoolean("auto_mcp_enabled", enabled)
+                    .putString("auto_mcp_tag", tag)
+                    .apply()
+                toast(if (enabled) "Đã bật tự gọi MCP: $tag" else "Đã tắt tự gọi MCP")
+            }
             .show()
     }
 

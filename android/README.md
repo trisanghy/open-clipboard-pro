@@ -1,4 +1,4 @@
-# Open Clipboard Pro Keyboard v0.4.4 — experimental
+# Open Clipboard Pro Keyboard v0.4.6 — experimental
 
 Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package ID: io.github.trisanghy.ocp. Do not modify the desktop branch or engine. Original license included.
 
@@ -13,8 +13,10 @@ Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package I
 - v0.4.3: dark Material theme parity (matching `#15171E` status/nav bars and dialogs), ViewHolder recycling and card spacing in both history and file lists, queue order badges (`#1`, `#2`...), in-menu Share action, persistent `updateDownloadId` across recreation, `SHA256SUMS` fallback hash verification, thread-safe LAN status updates, echo suppression for foreground auto-sync, pre-filled saved desktop IP, and human-readable file sizes (`KB`/`MB`). Centralized `OCP_VERSION` in `ocp-android.yml`.
 
 - v0.4.4: configurable history retention limit (`50 / 100 / 200 / 500 / 1000 / unlimited`, protecting pinned and favorite items), optional silent auto-check for updates on launch (24h throttle), quick filters (`All / Pinned / Favorite / URL / Code / Notes`) with active highlight, bulk clear non-pinned history, named saved queue sets, sensitive text warning before share/send, last ACK timestamp, and bounded PNG thumbnails in the LAN file list.
+- v0.4.5: CI always publishes `android-v${OCP_VERSION}` GitHub Releases (`--latest=false`) with `OCP-Android-${OCP_VERSION}.apk` and `SHA256SUMS`; the in-app updater scans `/releases?per_page=20` for newer `android-v*` / `v*` APK releases.
+- v0.4.6: added optional auto-MCP Enter suffix setting (`Tự gọi MCP khi chat`) in `Cài đặt OCP` with toggle switch and editable MCP tag input (default `@g`), stored in `ocp_settings` (`auto_mcp_enabled`, `auto_mcp_tag`). Before executing Enter/Send actions (`SEND`, `DONE`, `GO`) in non-password, non-URI/email text fields, the IME appends the configured tag with spacing guard and duplicate-suffix protection.
 
-## v0.4.4 limits
+## v0.4.6 limits
 
 Internet relay, Cloudflare/QR pairing, a persistent background service, automatic media sync, multi-peer connections and physical two-device verification are not included in this build. Android 17 local-network permission is requested only when pairing or reconnecting. Auto-sync is text-only and requires the user to enable it explicitly. Existing installations signed by the old CI debug key may require one manual uninstall before the first stable update; future updates must use the same release signing key.
 

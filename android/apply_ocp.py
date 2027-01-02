@@ -23,8 +23,8 @@ def overlay(src, dst):
 
 gradle = root / "app/build.gradle.kts"
 change(gradle, 'applicationId = "app.funput.funput"', 'applicationId = "io.github.trisanghy.ocp"')
-change(gradle, '?: 27', '?: 405')
-change(gradle, '?: "1.2026.70"', '?: "0.4.5"')
+change(gradle, '?: 27', '?: 406')
+change(gradle, '?: "1.2026.70"', '?: "0.4.6"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -128,6 +128,66 @@ change(bar, '        Row {\n            Action(null,', '''        Row {
                 context.startActivity(intent)
             }
             Action(null,''')
+# Auto-append configured MCP tag (e.g. @g) before Enter/Send in chat fields when enabled in OCP settings.
+typing_handler = root / "ime/src/main/java/app/funput/funput/ime/editing/typing/ImeTypingHandler.kt"
+change(typing_handler, '    private fun execute(command: ImeEditCommand) = editor.execute(connection(), command)', '''    internal var ocpBeforeEnter: ((ImeEditCommand) -> Unit)? = null
+
+    private fun execute(command: ImeEditCommand) = editor.execute(connection(), command)''')
+change(typing_handler, '''            if (usesVietnameseComposition() || usesEnglishShortcuts()) finish()
+            else if (suggestionsAllowed()) suggestions.inputDirect("\\n")
+            execute(command)''', '''            if (usesVietnameseComposition() || usesEnglishShortcuts()) finish()
+            else if (suggestionsAllowed()) suggestions.inputDirect("\\n")
+            ocpBeforeEnter?.invoke(command)
+            execute(command)''')
+key_handler = root / "ime/src/main/java/app/funput/funput/ime/editing/ImeKeyActionHandler.kt"
+change(key_handler, '    fun onEmojiSelected(emoji: String) = typing.commitExternal(emoji)', '''    fun setOcpBeforeEnter(hook: ((ImeEditCommand) -> Unit)?) {
+        typing.ocpBeforeEnter = hook
+    }
+
+    fun onEmojiSelected(emoji: String) = typing.commitExternal(emoji)''')
+editing_session = root / "ime/src/main/java/app/funput/funput/ime/ImeEditingSession.kt"
+change(editing_session, '    /** One key, from the soft keyboard or a hardware one, and everything it updates. */', '''    fun setOcpBeforeEnter(hook: ((app.funput.funput.ime.editing.ImeEditCommand) -> Unit)?) {
+        actionHandler.setOcpBeforeEnter(hook)
+    }
+
+    /** One key, from the soft keyboard or a hardware one, and everything it updates. */''')
+ime_service = root / "ime/src/main/java/app/funput/funput/ime/FunputInputMethodService.kt"
+change(ime_service, '        runtime.observe(this, serviceScope) { speech.setEnabled(it) }\n    }', '''        runtime.observe(this, serviceScope) { speech.setEnabled(it) }
+        session.setOcpBeforeEnter { cmd ->
+            val prefs = getSharedPreferences("ocp_settings", MODE_PRIVATE)
+            if (prefs.getBoolean("auto_mcp_enabled", false) &&
+                cmd is app.funput.funput.ime.editing.ImeEditCommand.PerformEditorAction
+            ) {
+                val tag = prefs.getString("auto_mcp_tag", "@g")?.trim().orEmpty()
+                val info = currentInputEditorInfo
+                val ic = currentInputConnection
+                if (tag.isNotEmpty() && info != null && ic != null) {
+                    val action = cmd.actionId
+                    val isSendAction = action == EditorInfo.IME_ACTION_SEND ||
+                        action == EditorInfo.IME_ACTION_DONE ||
+                        action == EditorInfo.IME_ACTION_GO
+                    val isTextClass = (info.inputType and android.text.InputType.TYPE_MASK_CLASS) ==
+                        android.text.InputType.TYPE_CLASS_TEXT
+                    val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
+                    val isExcluded = variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                        variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                        variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                        variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD ||
+                        variation == android.text.InputType.TYPE_TEXT_VARIATION_URI ||
+                        variation == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                        variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+                    if (isSendAction && isTextClass && !isExcluded) {
+                        val before = ic.getTextBeforeCursor(500, 0)?.toString().orEmpty()
+                        val trimmed = before.trimEnd()
+                        if (trimmed.isNotEmpty() && !trimmed.endsWith(tag, ignoreCase = true)) {
+                            val sep = if (before.lastOrNull()?.isWhitespace() == true) "" else " "
+                            ic.commitText(sep + tag, 1)
+                        }
+                    }
+                }
+            }
+        }
+    }''')
 # Separate activity and pure search helper; original keyboard engine remains untouched.
 overlay("OcpClipboardActivity.kt", app / "java/app/funput/funput/OcpClipboardActivity.kt")
 overlay("OcpClipboardSearch.kt", ime_java / "model/OcpClipboardSearch.kt")
@@ -143,4 +203,4 @@ overlay("ocp_file_paths.xml", app / "res/xml/ocp_file_paths.xml")
 assets = app / "assets"
 assets.mkdir(exist_ok=True)
 shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
-print("OCP v0.4.5 overlays applied")
+print("OCP v0.4.6 overlays applied")
