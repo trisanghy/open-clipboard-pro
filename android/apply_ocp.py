@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 407')
-change(gradle, '?: "1.2026.70"', '?: "0.4.7"')
+change(gradle, '?: 27', '?: 408')
+change(gradle, '?: "1.2026.70"', '?: "0.4.8"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -284,6 +284,77 @@ change(kb_view, '''    private fun syncSuggestions() {
         }.orEmpty()
         refreshOcpMcpButton()
     }''')
+# Rebrand all user-facing logos and Funput text strings to OCP Keyboard (preserving URLs and MIT license file).
+import re
+for res_root in (app / "res", ime / "res"):
+    for xml_path in res_root.rglob("*.xml"):
+        if "values" not in xml_path.parent.name:
+            continue
+        raw = xml_path.read_text(encoding="utf-8")
+        def _rebrand_string(m):
+            prefix, body, suffix = m.group(1), m.group(2), m.group(3)
+            if body.startswith(("http://", "https://", "mailto:")):
+                return m.group(0)
+            updated = re.sub(r"Funput/Funput", "trisanghy/open-clipboard-pro", body)
+            updated = updated.replace("Funput", "OCP Keyboard")
+            return prefix + updated + suffix
+        new_raw = re.sub(r'(<string\b[^>]*>)(.*?)(</string>)', _rebrand_string, raw, flags=re.DOTALL)
+        if new_raw != raw:
+            xml_path.write_text(new_raw, encoding="utf-8")
+
+# Replace launcher icons and monochrome icon with crisp OCP Keyboard clipboard+keycaps vectors.
+(app / "res/drawable/ic_launcher_background.xml").write_text('''<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#11141C" android:pathData="M0,0H108V108H0Z" />
+    <path android:fillColor="#1B2130" android:pathData="M54,10A44,44 0 1,1 53.99,10Z" />
+</vector>
+''', encoding="utf-8")
+
+(app / "res/drawable/ic_launcher_foreground.xml").write_text('''<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clipboard body -->
+    <path
+        android:fillColor="#202636"
+        android:strokeColor="#A792FF"
+        android:strokeWidth="3.2"
+        android:pathData="M34,30H74C78.4,30 82,33.6 82,38V74C82,78.4 78.4,82 74,82H34C29.6,82 26,78.4 26,74V38C26,33.6 29.6,30 34,30Z" />
+    <!-- Top gold clip -->
+    <path
+        android:fillColor="#E2C275"
+        android:pathData="M43,23H65C67.8,23 70,25.2 70,28V31C70,33.8 67.8,36 65,36H43C40.2,36 38,33.8 38,31V28C38,25.2 40.2,23 43,23Z" />
+    <!-- Mini keyboard keycaps -->
+    <path android:fillColor="#F3F4F8" android:pathData="M36,46H44V54H36Z M49,46H59V54H49Z M64,46H72V54H64Z" />
+    <path android:fillColor="#CBD2E6" android:pathData="M36,60H51V68H36Z" />
+    <!-- Gold Enter / MCP key -->
+    <path android:fillColor="#E2C275" android:pathData="M56,60H72V68H56Z" />
+</vector>
+''', encoding="utf-8")
+
+(app / "res/drawable/ic_funput_monochrome.xml").write_text('''<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="6"
+        android:pathData="M34,30H74C78.4,30 82,33.6 82,38V74C82,78.4 78.4,82 74,82H34C29.6,82 26,78.4 26,74V38C26,33.6 29.6,30 34,30Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M42,22H66V34H42Z M36,46H45V55H36Z M49,46H59V55H49Z M63,46H72V55H63Z M36,60H52V69H36Z M56,60H72V69H56Z" />
+</vector>
+''', encoding="utf-8")
+
 # Separate activity and pure search helper; original keyboard engine remains untouched.
 overlay("OcpClipboardActivity.kt", app / "java/app/funput/funput/OcpClipboardActivity.kt")
 overlay("OcpClipboardSearch.kt", ime_java / "model/OcpClipboardSearch.kt")
@@ -299,4 +370,4 @@ overlay("ocp_file_paths.xml", app / "res/xml/ocp_file_paths.xml")
 assets = app / "assets"
 assets.mkdir(exist_ok=True)
 shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
-print("OCP v0.4.7 overlays applied")
+print("OCP v0.4.8 overlays applied")

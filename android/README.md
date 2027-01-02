@@ -1,4 +1,4 @@
-# Open Clipboard Pro Keyboard v0.4.7 — experimental
+# Open Clipboard Pro Keyboard v0.4.8 — experimental
 
 Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package ID: io.github.trisanghy.ocp. Do not modify the desktop branch or engine. Original license included.
 
@@ -18,7 +18,9 @@ Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package I
 
 - v0.4.7: added a quick MCP toggle pill (`@g` / saved tag) directly on the keyboard top toolbar left of the Clipboard icon. Single tap toggles `auto_mcp_enabled` ON/OFF immediately with visual highlight; long press opens `OCP Clipboard` to edit the tag.
 
-## v0.4.7 limits
+- v0.4.8: rebranded all user-facing XML text strings from Funput to **OCP Keyboard** (keeping MIT license attribution intact in `assets/FUNPUT-LICENSE.txt`) and replaced adaptive launcher/monochrome icons with a custom graphite + champagne gold + violet **OCP Keyboard** clipboard-and-keycaps vector logo.
+
+## v0.4.8 limits
 
 Internet relay, Cloudflare/QR pairing, a persistent background service, automatic media sync, multi-peer connections and physical two-device verification are not included in this build. Android 17 local-network permission is requested only when pairing or reconnecting. Auto-sync is text-only and requires the user to enable it explicitly. Existing installations signed by the old CI debug key may require one manual uninstall before the first stable update; future updates must use the same release signing key.
 

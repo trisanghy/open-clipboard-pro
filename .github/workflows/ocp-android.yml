@@ -12,8 +12,8 @@ concurrency:
   group: ocp-android-${{ github.ref }}
   cancel-in-progress: true
 env:
-  OCP_VERSION: '0.4.7'
-  OCP_BASE_VERSION_CODE: '407'
+  OCP_VERSION: '0.4.8'
+  OCP_BASE_VERSION_CODE: '408'
 jobs:
   apk:
     if: github.ref == 'refs/heads/android'
