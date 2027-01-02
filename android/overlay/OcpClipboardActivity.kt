@@ -9,9 +9,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -157,9 +163,19 @@ class OcpClipboardActivity : Activity() {
         header.addView(appIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
         val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
         title.addView(TextView(this).apply { text = "Open Clipboard"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); typeface = Typeface.DEFAULT_BOLD })
-        title.addView(TextView(this).apply { text = "OCP Keyboard  •  $installedVersionName"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
+        title.addView(TextView(this).apply { text = "OCP Keyboard  ·  $installedVersionName"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(42)))
+        val settingsBtn = ImageView(this).apply {
+            setImageDrawable(OcpIconDrawable(IconKind.SETTINGS, Color.parseColor("#F4F4F7")))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            background = rounded(CARD_COLOR, 12)
+            contentDescription = "Cài đặt"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { settings() }
+        }
+        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(42)))
         root.addView(header)
 
         search = EditText(this).apply {
@@ -299,9 +315,112 @@ class OcpClipboardActivity : Activity() {
     private fun rounded(color: String, radius: Int): GradientDrawable =
         GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(radius).toFloat() }
 
+    private enum class IconKind { SETTINGS, CHECK, PIN, STAR, DOT }
+
+    private class OcpIconDrawable(
+        private val kind: IconKind,
+        private val color: Int,
+    ) : Drawable() {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@OcpIconDrawable.color
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@OcpIconDrawable.color
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            val s = minOf(w, h)
+            if (s <= 0f) return
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val scale = s / 24f
+            canvas.save()
+            canvas.translate(cx - 12f * scale, cy - 12f * scale)
+            canvas.scale(scale, scale)
+            strokePaint.strokeWidth = 2.1f
+            when (kind) {
+                IconKind.SETTINGS -> {
+                    canvas.drawCircle(12f, 12f, 3.2f, strokePaint)
+                    canvas.drawCircle(12f, 12f, 6.8f, strokePaint)
+                    for (i in 0 until 8) {
+                        canvas.save()
+                        canvas.rotate(i * 45f, 12f, 12f)
+                        canvas.drawLine(12f, 2.2f, 12f, 5.1f, strokePaint)
+                        canvas.restore()
+                    }
+                }
+                IconKind.CHECK -> {
+                    val p = Path().apply {
+                        moveTo(5f, 12.5f)
+                        lineTo(9.8f, 17.3f)
+                        lineTo(19f, 7.2f)
+                    }
+                    strokePaint.strokeWidth = 2.6f
+                    canvas.drawPath(p, strokePaint)
+                }
+                IconKind.PIN -> {
+                    val p = Path().apply {
+                        moveTo(12f, 3f)
+                        lineTo(15f, 8.5f)
+                        lineTo(18.5f, 10f)
+                        lineTo(18.5f, 12.2f)
+                        lineTo(13.2f, 12.2f)
+                        lineTo(12f, 21f)
+                        lineTo(10.8f, 12.2f)
+                        lineTo(5.5f, 12.2f)
+                        lineTo(5.5f, 10f)
+                        lineTo(9f, 8.5f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillPaint)
+                }
+                IconKind.STAR -> {
+                    val p = Path().apply {
+                        moveTo(12f, 2.6f)
+                        lineTo(14.9f, 8.5f)
+                        lineTo(21.4f, 9.4f)
+                        lineTo(16.7f, 14f)
+                        lineTo(17.8f, 20.5f)
+                        lineTo(12f, 17.4f)
+                        lineTo(6.2f, 20.5f)
+                        lineTo(7.3f, 14f)
+                        lineTo(2.6f, 9.4f)
+                        lineTo(9.1f, 8.5f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillPaint)
+                }
+                IconKind.DOT -> {
+                    canvas.drawCircle(12f, 12f, 3.2f, fillPaint)
+                }
+            }
+            canvas.restore()
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     private class RowHolder(
         val bg: GradientDrawable,
-        val mark: TextView,
+        val mark: ImageView,
         val title: TextView,
         val preview: TextView,
         val meta: TextView,
@@ -325,9 +444,9 @@ class OcpClipboardActivity : Activity() {
                 holder = convertView.tag as RowHolder
             } else {
                 val bg = rounded(CARD_COLOR, 13)
-                val mark = TextView(this@OcpClipboardActivity).apply {
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                    gravity = Gravity.CENTER
+                val mark = ImageView(this@OcpClipboardActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
                 }
                 val title = TextView(this@OcpClipboardActivity).apply {
                     setTextColor(Color.parseColor("#F4F4F7"))
@@ -359,7 +478,7 @@ class OcpClipboardActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(12), dp(11), dp(12), dp(11))
                     background = bg
-                    addView(mark, LinearLayout.LayoutParams(dp(30), -1))
+                    addView(mark, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) })
                     addView(body, LinearLayout.LayoutParams(0, -2, 1f))
                 }
                 holder = RowHolder(bg, mark, title, preview, meta)
@@ -367,13 +486,14 @@ class OcpClipboardActivity : Activity() {
             }
             val isSelected = entry.id in selected
             holder.bg.setColor(if (isSelected) colorSelected else colorCard)
-            holder.mark.text = when {
-                isSelected -> "✓"
-                entry.isPinned -> "⌖"
-                entry.isFavorite -> "★"
-                else -> "•"
+            val iconKind = when {
+                isSelected -> IconKind.CHECK
+                entry.isPinned -> IconKind.PIN
+                entry.isFavorite -> IconKind.STAR
+                else -> IconKind.DOT
             }
-            holder.mark.setTextColor(if (isSelected || entry.isPinned || entry.isFavorite) colorAccent else colorMuted)
+            val iconColor = if (isSelected || entry.isPinned || entry.isFavorite) colorAccent else colorMuted
+            holder.mark.setImageDrawable(OcpIconDrawable(iconKind, iconColor))
             val heading = entry.title.ifEmpty { entry.text.lineSequence().firstOrNull().orEmpty() }.ifBlank { "Clipboard item" }
             holder.title.text = heading.take(100)
             holder.preview.text = entry.text.replace("\n", " ").take(180)
@@ -407,8 +527,8 @@ class OcpClipboardActivity : Activity() {
             matchesFilter && OcpClipboardSearch.matches(it.text, it.title, search.text.toString())
         }
         selectButton.text = if (selecting) "Thoát chọn" else "Chọn nhiều"
-        val limitText = if (maxHistoryItems <= 0) "∞" else "$maxHistoryItems"
-        status.text = "${visible.size}/${items.size} mục (giữ $limitText) • ${selected.size} chọn • ${queue.size} chờ"
+        val limitText = if (maxHistoryItems <= 0) "không giới hạn" else "$maxHistoryItems"
+        status.text = "${visible.size}/${items.size} mục (giữ $limitText) · ${selected.size} chọn · ${queue.size} chờ"
         historyAdapter.notifyDataSetChanged()
     }
 

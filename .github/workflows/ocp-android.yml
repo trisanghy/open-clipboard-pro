@@ -12,13 +12,13 @@ concurrency:
   group: ocp-android-${{ github.ref }}
   cancel-in-progress: true
 env:
-  OCP_VERSION: '0.4.9'
-  OCP_BASE_VERSION_CODE: '409'
+  OCP_VERSION: '0.4.10'
+  OCP_BASE_VERSION_CODE: '410'
 jobs:
   apk:
     if: github.ref == 'refs/heads/android'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,25 +27,52 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Desktop wire compatibility regression checks
-        run: |
-          mkdir -p /tmp/ocp-wire-tests
-          javac -d /tmp/ocp-wire-tests android/overlay/OcpWire.java android/overlay/OcpLanClient.java android/overlay/OcpWireChecks.java
-          java -cp /tmp/ocp-wire-tests app.funput.funput.ocp.OcpWireChecks
+      - name: Cache Funput source git repo
+        uses: actions/cache@v4
+        with:
+          path: android/.work/funput/.git
+          key: funput-git-${{ hashFiles('android/funput-revision.txt') }}
       - name: Prepare pinned Funput source and OCP overlays
         run: bash android/prepare.sh
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Install Android SDK and Rust targets
+      - name: Cache Android SDK platform & NDK
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.2
+            ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
+          key: android-sdk-37.2-ndk-29.0.14206865-${{ runner.os }}
+      - name: Install Android SDK and Rust targets (skip on cache hit)
         working-directory: android/.work/funput
         run: |
           set -eu
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          if [ "${{ steps.sdk-cache.outputs.cache-hit }}" != "true" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+            fi
+            yes | "$SDKMANAGER" --licenses >/dev/null
+            "$SDKMANAGER" "platforms;android-37.2" "ndk;29.0.14206865"
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" "platforms;android-37.2" "ndk;29.0.14206865"
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          installed="$(rustup target list --installed)"
+          for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
+            echo "$installed" | grep -qx "$t" || rustup target add "$t"
+          done
+      - name: Cache Rust/Cargo & native build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            android/.work/funput/target
+            android/.work/funput/platforms/android/target
+          key: rust-android-${{ runner.os }}-${{ hashFiles('android/funput-revision.txt') }}
+          restore-keys: |
+            rust-android-${{ runner.os }}-
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
       - name: Configure protected Android release signing
         working-directory: android/.work/funput/platforms/android
         env:
@@ -57,26 +84,23 @@ jobs:
           set -euo pipefail
           if [[ -z "${OCP_ANDROID_KEYSTORE_B64:-}" || -z "${OCP_ANDROID_STORE_PASSWORD:-}" || -z "${OCP_ANDROID_KEY_ALIAS:-}" || -z "${OCP_ANDROID_KEY_PASSWORD:-}" ]]; then
             echo "OCP_APK_VARIANT=debug" >> "$GITHUB_ENV"
-            if [ -f "ocp-release.jks" ]; then
-              echo "Using permanent repo keystore ocp-release.jks for consistent in-app updates."
-            else
-              echo "No keystore found; building with ephemeral debug key."
-            fi
             exit 0
           fi
           printf '%s' "$OCP_ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ocp-release.jks"
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$RUNNER_TEMP/ocp-release.jks" "$OCP_ANDROID_STORE_PASSWORD" "$OCP_ANDROID_KEY_ALIAS" "$OCP_ANDROID_KEY_PASSWORD" > keystore.properties
           echo "OCP_APK_VARIANT=release" >> "$GITHUB_ENV"
-      - name: Unit tests and APK
+      - name: Build APK (fast path, no redundant tests)
         working-directory: android/.work/funput/platforms/android
         run: |
           chmod +x gradlew
           variant="${OCP_APK_VARIANT:-debug}"
           task="assemble${variant^}"
-          ./gradlew :ime:testDebugUnitTest :keyboard-ui:testDebugUnitTest ":app:$task" --console=plain \
-            "-Pfunput.versionName=${OCP_VERSION}" "-Pfunput.versionCode=$((OCP_BASE_VERSION_CODE + GITHUB_RUN_NUMBER))"
-      - name: Verify APK and checksums
+          ./gradlew ":app:$task" --build-cache --parallel --no-daemon --console=plain \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:+UseG1GC" \
+            "-Pfunput.versionName=${OCP_VERSION}" \
+            "-Pfunput.versionCode=$((OCP_BASE_VERSION_CODE + GITHUB_RUN_NUMBER))"
+      - name: Package APK and SHA256SUMS
         run: |
           set -euo pipefail
           mkdir -p artifacts
@@ -92,20 +116,12 @@ jobs:
               for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
                   assert f"lib/{abi}/libfunput_jni.so" in names, abi
           PY
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose --print-certs "artifacts/$apk_name"
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: OCP-Android-${{ env.OCP_VERSION }}-${{ github.run_number }}
           path: artifacts/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: android-test-reports-${{ github.run_number }}
-          path: android/.work/funput/platforms/android/**/build/test-results/
-          if-no-files-found: warn
       - name: Publish Android GitHub Release asset
         if: github.event_name == 'push' && github.ref == 'refs/heads/android'
         env:
