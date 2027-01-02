@@ -39,8 +39,12 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 416')
-change(gradle, '?: "1.2026.70"', '?: "0.4.16"')
+change(gradle, '?: 27', '?: 417')
+change(gradle, '?: "1.2026.70"', '?: "0.4.17"')
+# Package only arm64-v8a for modern Android phones (much smaller APK & faster CI).
+change(gradle, '            abiFilters += rustAndroidAbis', '            abiFilters += listOf("arm64-v8a")')
+change(gradle, 'resValue("string", "app_name", "Funput Speech Test")', 'resValue("string", "app_name", "OCP Keyboard Test")')
+change(gradle, 'resValue("string", "funput_ime_name", "Funput Speech Test")', 'resValue("string", "funput_ime_name", "OCP Keyboard Test")')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -324,7 +328,13 @@ for res_root in (app / "res", ime / "res"):
         raw = xml_path.read_text(encoding="utf-8")
         def _rebrand_string(m):
             prefix, body, suffix = m.group(1), m.group(2), m.group(3)
-            if body.startswith(("http://", "https://", "mailto:")):
+            if body.startswith("mailto:"):
+                return m.group(0)
+            if body.startswith(("http://", "https://")):
+                if "funput" in body.lower():
+                    if "issues" in body.lower():
+                        return prefix + "https://github.com/trisanghy/open-clipboard-pro/issues" + suffix
+                    return prefix + "https://github.com/trisanghy/open-clipboard-pro" + suffix
                 return m.group(0)
             updated = re.sub(r"Funput/Funput", "trisanghy/open-clipboard-pro", body)
             updated = updated.replace("Funput", "OCP Keyboard")
@@ -404,7 +414,7 @@ shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
 # Copy prebuilt Rust JNI + lexicon assets when available so CI skips NDK/Cargo rebuilds completely.
 prebuilt_dir = here / "prebuilt-rust"
 if prebuilt_dir.is_dir():
-    for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
+    for abi in ("arm64-v8a",):
         src_so = prebuilt_dir / "jniLibs" / abi / "libfunput_jni.so"
         if src_so.is_file():
             dst_so = ime / "jniLibs" / abi / "libfunput_jni.so"
@@ -430,9 +440,8 @@ change(
     '''androidComponents.onVariants { variant ->
     val lexicon = tasks.register<BuildLexiconTask>("buildLexicon${variant.name.replaceFirstChar(Char::uppercase)}") {''',
     '''androidComponents.onVariants { variant ->
-    val ocpReusePrebuilt = listOf("arm64-v8a", "armeabi-v7a", "x86_64").all { abi ->
-        file("src/main/jniLibs/$abi/libfunput_jni.so").isFile
-    } && file("src/main/assets/lexicon/en.lex").isFile
+    val ocpReusePrebuilt = file("src/main/jniLibs/arm64-v8a/libfunput_jni.so").isFile &&
+        file("src/main/assets/lexicon/en.lex").isFile
     if (ocpReusePrebuilt) return@onVariants
     val lexicon = tasks.register<BuildLexiconTask>("buildLexicon${variant.name.replaceFirstChar(Char::uppercase)}") {''',
 )
@@ -520,4 +529,14 @@ internal class MlKitPreparationClientFactory : PreparationClientFactory {
 }
 ''', encoding="utf-8")
 
-print("OCP v0.4.16 overlays applied")
+# Remove ML Kit speech entry from upstream settings search index.
+search_entry = app / "java/app/funput/funput/ui/settings/search/SettingsSearchEntry.kt"
+change(
+    search_entry,
+    '''    entry(R.string.speech_settings_title, FunputIcons.Microphone, SettingsPage.SPEECH,
+        "voice", "micro", "speech", "noi"),
+''',
+    '',
+)
+
+print("OCP v0.4.17 overlays applied")

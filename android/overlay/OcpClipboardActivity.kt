@@ -48,7 +48,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
+/** Local-only manager. Shares the OCP clipboard store, never reads editor keystrokes. */
 class OcpClipboardActivity : Activity() {
     companion object {
         private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases?per_page=20"
