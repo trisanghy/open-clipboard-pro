@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 417')
-change(gradle, '?: "1.2026.70"', '?: "0.4.17"')
+change(gradle, '?: 27', '?: 418')
+change(gradle, '?: "1.2026.70"', '?: "0.4.18"')
 # Package only arm64-v8a for modern Android phones (much smaller APK & faster CI).
 change(gradle, '            abiFilters += rustAndroidAbis', '            abiFilters += listOf("arm64-v8a")')
 change(gradle, 'resValue("string", "app_name", "Funput Speech Test")', 'resValue("string", "app_name", "OCP Keyboard Test")')
@@ -539,4 +539,45 @@ change(
     '',
 )
 
-print("OCP v0.4.17 overlays applied")
+# Stub upstream News fetcher and screen so no Funput blog/news traffic or links ever run.
+news_fetcher = app / "java/app/funput/funput/ui/news/data/NewsFeedFetcher.kt"
+news_fetcher.write_text('''package app.funput.funput.ui.news.data
+
+/** News feed fetching is disabled in OCP Keyboard. */
+internal fun interface NewsFeedFetching {
+    fun fetch(): String
+}
+
+internal class HttpNewsFeedFetcher(private val url: String = FeedUrl) : NewsFeedFetching {
+    override fun fetch(): String = """{"items":[]}"""
+
+    companion object {
+        const val FeedUrl = ""
+    }
+}
+''', encoding="utf-8")
+
+news_screen = app / "java/app/funput/funput/ui/news/NewsScreen.kt"
+news_screen.write_text('''package app.funput.funput.ui.news
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import app.funput.funput.ui.kit.layout.FunputScreen
+import app.funput.funput.ui.news.data.NewsPhase
+import app.funput.funput.ui.news.model.NewsArticle
+
+/** News tab disabled in OCP Keyboard. */
+@Composable
+internal fun NewsScreen(
+    articles: List<NewsArticle>,
+    phase: NewsPhase,
+    onRefresh: () -> Unit,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    tabBar: (@Composable () -> Unit)? = null,
+) {
+    FunputScreen(title = "Tin tức", modifier = modifier, tabBar = tabBar) {}
+}
+''', encoding="utf-8")
+
+print("OCP v0.4.18 overlays applied")
