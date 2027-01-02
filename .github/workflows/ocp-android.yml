@@ -57,7 +57,11 @@ jobs:
           set -euo pipefail
           if [[ -z "${OCP_ANDROID_KEYSTORE_B64:-}" || -z "${OCP_ANDROID_STORE_PASSWORD:-}" || -z "${OCP_ANDROID_KEY_ALIAS:-}" || -z "${OCP_ANDROID_KEY_PASSWORD:-}" ]]; then
             echo "OCP_APK_VARIANT=debug" >> "$GITHUB_ENV"
-            echo "No protected Android keystore configured; building a debug APK without claiming update compatibility."
+            if [ -f "ocp-release.jks" ]; then
+              echo "Using permanent repo keystore ocp-release.jks for consistent in-app updates."
+            else
+              echo "No keystore found; building with ephemeral debug key."
+            fi
             exit 0
           fi
           printf '%s' "$OCP_ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ocp-release.jks"
@@ -89,7 +93,7 @@ jobs:
                   assert f"lib/{abi}/libfunput_jni.so" in names, abi
           PY
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --verbose "artifacts/$apk_name"
+          "$APKSIGNER" verify --verbose --print-certs "artifacts/$apk_name"
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
@@ -111,10 +115,10 @@ jobs:
           tag="android-v${OCP_VERSION}"
           apk_name="OCP-Android-${OCP_VERSION}.apk"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            if [[ "${OCP_APK_VARIANT:-debug}" == release ]]; then
-              gh release create "$tag" --latest=false --title "Open Clipboard Pro Android v${OCP_VERSION}" --notes "Android release (build #${GITHUB_RUN_NUMBER}) with verified in-app update support."
+            if [[ "${OCP_APK_VARIANT:-debug}" == release || -f "android/ocp-release.jks" ]]; then
+              gh release create "$tag" --latest=false --title "Open Clipboard Pro Android v${OCP_VERSION}" --notes "Android release (build #${GITHUB_RUN_NUMBER}) signed with the permanent OCP certificate for seamless in-app updates."
             else
-              gh release create "$tag" --prerelease --latest=false --title "Open Clipboard Pro Android v${OCP_VERSION} (CI debug #${GITHUB_RUN_NUMBER})" --notes "CI APK build #${GITHUB_RUN_NUMBER} (debug-signed; configure Android keystore secrets for persistent signing)."
+              gh release create "$tag" --prerelease --latest=false --title "Open Clipboard Pro Android v${OCP_VERSION} (CI debug #${GITHUB_RUN_NUMBER})" --notes "CI APK build #${GITHUB_RUN_NUMBER}."
             fi
           fi
           gh release upload "$tag" "artifacts/$apk_name" artifacts/SHA256SUMS --clobber

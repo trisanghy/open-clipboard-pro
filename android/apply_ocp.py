@@ -23,6 +23,22 @@ def overlay(src, dst):
 
 gradle = root / "app/build.gradle.kts"
 change(gradle, 'applicationId = "app.funput.funput"', 'applicationId = "io.github.trisanghy.ocp"')
+# Copy permanent OCP signing keystore (matching the E-Ink Nav pattern) so every CI APK shares the same cert.
+if (here / "ocp-release.jks").is_file():
+    shutil.copyfile(here / "ocp-release.jks", root / "ocp-release.jks")
+    change(gradle, '        debug {\n            // Install beside a Play-signed app for device acceptance without replacing its data.', '''        debug {
+            val ocpKey = rootProject.file("ocp-release.jks")
+            if (ocpKey.exists()) {
+                signingConfig = signingConfigs.create("ocpPermanent") {
+                    storeFile = ocpKey
+                    storePassword = System.getenv("OCP_ANDROID_STORE_PASSWORD") ?: "ocp2027"
+                    keyAlias = System.getenv("OCP_ANDROID_KEY_ALIAS") ?: "ocp"
+                    keyPassword = System.getenv("OCP_ANDROID_KEY_PASSWORD") ?: "ocp2027"
+                    enableV1Signing = true
+                    enableV2Signing = true
+                }
+            }
+            // Install beside a Play-signed app for device acceptance without replacing its data.''')
 change(gradle, '?: 27', '?: 406')
 change(gradle, '?: "1.2026.70"', '?: "0.4.6"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
