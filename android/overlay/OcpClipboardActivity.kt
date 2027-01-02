@@ -39,6 +39,7 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Local-only manager. Shares the existing Funput clipboard store, never reads editor keystrokes. */
@@ -49,12 +50,20 @@ class OcpClipboardActivity : Activity() {
         private const val BG_COLOR = "#15171E"
         private const val CARD_COLOR = "#242833"
         private const val SELECTED_COLOR = "#3B3156"
+        private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        private val RETENTION_OPTIONS = intArrayOf(50, 100, 200, 500, 1000, 0)
+        private val SENSITIVE_REGEX = Regex(
+            "(^\\s*\\d{4,8}\\s*$)|(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)"
+        )
+        private val URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     }
+
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var rows: ListView
     private lateinit var search: EditText
     private lateinit var status: TextView
     private lateinit var selectButton: TextView
+    private val filterButtons = mutableListOf<TextView>()
     private val historyAdapter = HistoryAdapter()
     private var items = emptyList<ClipboardEntry>()
     private var visible = emptyList<ClipboardEntry>()
@@ -70,8 +79,13 @@ class OcpClipboardActivity : Activity() {
         if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
     }
     private val queuePrefs by lazy { getSharedPreferences("ocp_queue", MODE_PRIVATE) }
+    private val savedQueuesPrefs by lazy { getSharedPreferences("ocp_queues_saved", MODE_PRIVATE) }
+    private val settingsPrefs by lazy { getSharedPreferences("ocp_settings", MODE_PRIVATE) }
     private val updatePrefs by lazy { getSharedPreferences("ocp_update", MODE_PRIVATE) }
+    private var maxHistoryItems = 200
+    private var autoUpdateCheck = true
     private var updateDownloadId = -1L
+
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != updateDownloadId) return
@@ -98,7 +112,10 @@ class OcpClipboardActivity : Activity() {
         window.navigationBarColor = bgInt
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         updateDownloadId = updatePrefs.getLong("download_id", -1L)
+        maxHistoryItems = settingsPrefs.getInt("max_items", 200)
+        autoUpdateCheck = settingsPrefs.getBoolean("auto_update_check", true)
         queue.addAll(queuePrefs.getString("ids", "").orEmpty().split(",").mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.distinct().take(50))
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgInt)
@@ -108,18 +125,18 @@ class OcpClipboardActivity : Activity() {
         fun button(label: String, click: () -> Unit) = TextView(this).apply {
             text = label
             setTextColor(Color.parseColor("#F4F4F7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create("sans", Typeface.BOLD)
             gravity = Gravity.CENTER
-            minHeight = dp(42)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            minHeight = dp(40)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = rounded(CARD_COLOR, 12)
             isClickable = true
             setOnClickListener { click() }
         }
         fun bar(vararg buttons: TextView) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(3), 0, dp(3))
             buttons.forEachIndexed { index, view ->
                 val lp = LinearLayout.LayoutParams(0, -2, 1f)
                 if (index > 0) lp.marginStart = dp(8)
@@ -138,13 +155,8 @@ class OcpClipboardActivity : Activity() {
         title.addView(TextView(this).apply { text = "Open Clipboard"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); typeface = Typeface.DEFAULT_BOLD })
         title.addView(TextView(this).apply { text = "OCP Keyboard  •  $installedVersionName"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(44)))
+        header.addView(button("⚙") { settings() }, LinearLayout.LayoutParams(dp(48), dp(42)))
         root.addView(header)
-
-        val intro = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(CARD_COLOR, 16); setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        intro.addView(TextView(this).apply { text = "Clipboard manager"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); typeface = Typeface.DEFAULT_BOLD })
-        intro.addView(TextView(this).apply { text = "Lịch sử cục bộ · tìm kiếm nhanh · không tự gửi dữ liệu"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(0, dp(4), 0, 0) })
-        val introLp = LinearLayout.LayoutParams(-1, -2); introLp.topMargin = dp(16); root.addView(intro, introLp)
 
         search = EditText(this).apply {
             hint = "Tìm clipboard…"
@@ -157,11 +169,25 @@ class OcpClipboardActivity : Activity() {
             compoundDrawablePadding = dp(8)
             setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
         }
-        val searchLp = LinearLayout.LayoutParams(-1, dp(48)); searchLp.topMargin = dp(12); root.addView(search, searchLp)
-        root.addView(bar(button("LAN / Tệp") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
-            button("Ghi chú") { addNote() }, button("Hàng đợi") { queueMenu() }))
-        root.addView(bar(button("Tất cả") { filter = 0; render() },
-            button("Ghim") { filter = 1; render() }, button("Yêu thích") { filter = 2; render() }))
+        val searchLp = LinearLayout.LayoutParams(-1, dp(46)); searchLp.topMargin = dp(12); searchLp.bottomMargin = dp(6); root.addView(search, searchLp)
+        root.addView(bar(
+            button("LAN / Tệp") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
+            button("Ghi chú") { addNote() },
+            button("Hàng đợi") { queueMenu() }
+        ))
+        val fNames = arrayOf("Tất cả", "Ghim", "Yêu thích", "URL", "Code", "Ghi chú")
+        val fRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(2)) }
+        val fRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(3)) }
+        fNames.forEachIndexed { idx, label ->
+            val chip = button(label) { filter = idx; render() }
+            filterButtons.add(chip)
+            val lp = LinearLayout.LayoutParams(0, -2, 1f)
+            if (idx % 3 != 0) lp.marginStart = dp(8)
+            if (idx < 3) fRow1.addView(chip, lp) else fRow2.addView(chip, lp)
+        }
+        root.addView(fRow1)
+        root.addView(fRow2)
+
         selectButton = button("Chọn nhiều") {
             selecting = !selecting; selected.clear(); render()
         }
@@ -179,7 +205,12 @@ class OcpClipboardActivity : Activity() {
                     selected.clear(); load { it.removeOcp(ids) }
                 }.show()
         }, button("Đóng") { finish() }))
-        status = TextView(this).apply { setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(dp(4), dp(8), dp(4), dp(8)) }
+
+        status = TextView(this).apply {
+            setTextColor(Color.parseColor("#ADB1BF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
         root.addView(status)
         rows = ListView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -206,6 +237,7 @@ class OcpClipboardActivity : Activity() {
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_NOT_EXPORTED)
         setContentView(root)
         render()
+        maybeAutoCheckUpdate()
     }
 
     override fun onResume() { super.onResume(); load() }
@@ -215,11 +247,23 @@ class OcpClipboardActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun retentionLabel(limit: Int): String = if (limit <= 0) "Không giới hạn" else "$limit mục"
+
+    private fun applyOcpRetention(store: ClipboardHistoryStore, loaded: List<ClipboardEntry>): List<ClipboardEntry> {
+        if (maxHistoryItems <= 0) return loaded
+        val regular = loaded.filterNot { it.isPinned || it.isFavorite }
+            .sortedByDescending { it.capturedAt }
+        if (regular.size <= maxHistoryItems) return loaded
+        val toDrop = regular.drop(maxHistoryItems).map { it.id }.toSet()
+        return if (toDrop.isEmpty()) loaded else store.removeOcp(toDrop)
+    }
+
     private fun load(action: (ClipboardHistoryStore) -> List<ClipboardEntry> = { it.load() }) {
         worker.execute {
             val result = runCatching {
                 val prefs = runBlocking { ClipboardSettings(applicationContext).preferences.first() }
-                action(ClipboardHistoryStore.from(applicationContext, prefs.expiry))
+                val store = ClipboardHistoryStore.from(applicationContext, prefs.expiry)
+                applyOcpRetention(store, action(store))
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -232,6 +276,19 @@ class OcpClipboardActivity : Activity() {
             }
         }
     }
+
+    private fun isUrlEntry(entry: ClipboardEntry): Boolean = URL_REGEX.containsMatchIn(entry.text)
+
+    private fun isCodeEntry(entry: ClipboardEntry): Boolean {
+        val t = entry.text
+        return t.contains("fun ") || t.contains("class ") || t.contains("const ") ||
+            t.contains("import ") || t.contains("def ") || t.contains("SELECT ") ||
+            t.contains("=>") || t.contains("</") || (t.contains("{") && t.contains("}"))
+    }
+
+    private fun isNoteEntry(entry: ClipboardEntry): Boolean = entry.sourceToken.startsWith("ocp-note-")
+
+    private fun isLikelySensitive(text: String): Boolean = SENSITIVE_REGEX.containsMatchIn(text)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
@@ -318,19 +375,36 @@ class OcpClipboardActivity : Activity() {
             holder.preview.text = entry.text.replace("\n", " ").take(180)
             val queueIndex = queue.indexOf(entry.id)
             val queueTag = if (queueIndex >= 0) " · Hàng đợi #${queueIndex + 1}" else ""
-            holder.meta.text = entry.capturedAt.toString().replace("T", " ").take(16) + " UTC" + queueTag
+            val kindTag = when {
+                isNoteEntry(entry) -> " · Ghi chú"
+                isUrlEntry(entry) -> " · URL"
+                isCodeEntry(entry) -> " · Code"
+                else -> ""
+            }
+            holder.meta.text = entry.capturedAt.toString().replace("T", " ").take(16) + " UTC" + kindTag + queueTag
             return row
         }
     }
 
     private fun render() {
         if (!::rows.isInitialized) return
+        filterButtons.forEachIndexed { idx, btn ->
+            btn.background = rounded(if (idx == filter) SELECTED_COLOR else CARD_COLOR, 12)
+        }
         visible = items.filter {
-            (filter == 0 || filter == 1 && it.isPinned || filter == 2 && it.isFavorite) &&
-                OcpClipboardSearch.matches(it.text, it.title, search.text.toString())
+            val matchesFilter = when (filter) {
+                1 -> it.isPinned
+                2 -> it.isFavorite
+                3 -> isUrlEntry(it)
+                4 -> isCodeEntry(it)
+                5 -> isNoteEntry(it)
+                else -> true
+            }
+            matchesFilter && OcpClipboardSearch.matches(it.text, it.title, search.text.toString())
         }
         selectButton.text = if (selecting) "Thoát chọn" else "Chọn nhiều"
-        status.text = "${visible.size}/${items.size} mục • ${selected.size} đã chọn • ${queue.size} chờ"
+        val limitText = if (maxHistoryItems <= 0) "∞" else "$maxHistoryItems"
+        status.text = "${visible.size}/${items.size} mục (giữ $limitText) • ${selected.size} chọn • ${queue.size} chờ"
         historyAdapter.notifyDataSetChanged()
     }
 
@@ -343,7 +417,7 @@ class OcpClipboardActivity : Activity() {
                 when (which) {
                     0 -> copy(entry.text)
                     1 -> AlertDialog.Builder(this).setMessage(entry.text).setPositiveButton("Đóng", null).show()
-                    2 -> shareText(entry.text)
+                    2 -> confirmShareIfSensitive(entry.text)
                     3 -> edit(entry)
                     4 -> load { it.setPinned(!entry.isPinned, entry.id) }
                     5 -> load { it.updateOcp(entry.id, entry.text, entry.title, !entry.isFavorite) }
@@ -351,6 +425,19 @@ class OcpClipboardActivity : Activity() {
                         .setPositiveButton("Xóa") { _, _ -> load { it.remove(entry.id) } }.show()
                 }
             }.show()
+    }
+
+    private fun confirmShareIfSensitive(text: String) {
+        if (!isLikelySensitive(text)) {
+            shareText(text)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Cảnh báo nội dung nhạy cảm")
+            .setMessage("Mục này có vẻ giống mã OTP hoặc khóa API. Chi có chắc muốn chia sẻ không?")
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Vẫn chia sẻ") { _, _ -> shareText(text) }
+            .show()
     }
 
     private fun shareText(text: String) {
@@ -407,7 +494,14 @@ class OcpClipboardActivity : Activity() {
 
     private fun queueMenu() {
         AlertDialog.Builder(this).setTitle("Hàng đợi sao chép · " + queue.size)
-            .setItems(arrayOf("Thêm mục đã chọn", "Copy mục tiếp theo", "Xem và đổi thứ tự", "Xóa hàng đợi")) { _, n ->
+            .setItems(arrayOf(
+                "Thêm mục đã chọn",
+                "Copy mục tiếp theo",
+                "Xem và đổi thứ tự",
+                "Lưu thành bộ có tên",
+                "Mở / xóa bộ đã lưu",
+                "Xóa hàng đợi"
+            )) { _, n ->
                 when (n) {
                     0 -> {
                         selected.filter { id -> items.any { it.id == id } }.forEach { id ->
@@ -423,10 +517,51 @@ class OcpClipboardActivity : Activity() {
                         persistQueue()
                     }
                     2 -> showQueue()
-                    3 -> AlertDialog.Builder(this).setMessage("Xóa hàng đợi, giữ lịch sử?")
+                    3 -> saveCurrentQueueSet()
+                    4 -> manageSavedQueueSets()
+                    5 -> AlertDialog.Builder(this).setMessage("Xóa hàng đợi, giữ lịch sử?")
                         .setNegativeButton("Hủy", null).setPositiveButton("Xóa") { _, _ -> queue.clear(); persistQueue() }.show()
                 }
             }.show()
+    }
+
+    private fun saveCurrentQueueSet() {
+        if (queue.isEmpty()) { toast("Hàng đợi đang trống"); return }
+        val input = EditText(this).apply { hint = "Tên bộ (vd: Mẫu reply)"; isSingleLine = true }
+        AlertDialog.Builder(this).setTitle("Lưu bộ hàng đợi").setView(input)
+            .setNegativeButton("Hủy", null).setPositiveButton("Lưu") { _, _ ->
+                val name = input.text.toString().trim().take(40)
+                if (name.isEmpty()) { toast("Nhập tên bộ hợp lệ"); return@setPositiveButton }
+                val arr = JSONArray(queue.map { it.toString() })
+                savedQueuesPrefs.edit().putString(name, arr.toString()).apply()
+                toast("Đã lưu bộ \"$name\"")
+            }.show()
+    }
+
+    private fun manageSavedQueueSets() {
+        val names = savedQueuesPrefs.all.keys.sorted()
+        if (names.isEmpty()) { toast("Chưa có bộ hàng đợi nào được lưu"); return }
+        AlertDialog.Builder(this).setTitle("Bộ hàng đợi đã lưu")
+            .setItems(names.toTypedArray()) { _, idx ->
+                val name = names[idx]
+                AlertDialog.Builder(this).setTitle(name)
+                    .setItems(arrayOf("Nạp vào hàng đợi hiện tại", "Xóa bộ này")) { _, action ->
+                        if (action == 0) {
+                            val raw = savedQueuesPrefs.getString(name, "[]").orEmpty()
+                            val parsed = runCatching {
+                                val arr = JSONArray(raw)
+                                (0 until arr.length()).mapNotNull { runCatching { UUID.fromString(arr.getString(it)) }.getOrNull() }
+                            }.getOrDefault(emptyList())
+                            queue.clear()
+                            queue.addAll(parsed.distinct().take(50))
+                            persistQueue()
+                            toast("Đã nạp bộ \"$name\"")
+                        } else {
+                            savedQueuesPrefs.edit().remove(name).apply()
+                            toast("Đã xóa bộ \"$name\"")
+                        }
+                    }.show()
+            }.setNegativeButton("Đóng", null).show()
     }
 
     private fun showQueue() {
@@ -448,31 +583,90 @@ class OcpClipboardActivity : Activity() {
     }
 
     private fun settings() {
+        val autoText = if (autoUpdateCheck) "Tự quét cập nhật (24h): BẬT" else "Tự quét cập nhật (24h): TẮT"
+        val options = arrayOf(
+            "Số lượng clipboard giữ lại: ${retentionLabel(maxHistoryItems)}",
+            autoText,
+            "Kiểm tra bản mới ngay",
+            "Xóa tất cả mục không ghim / yêu thích"
+        )
         AlertDialog.Builder(this)
-            .setTitle("Cài đặt OCP")
-            .setMessage("Phiên bản $installedVersionName ($installedVersionCode)\n\nBản cập nhật Android được tải từ GitHub Releases chính thức của Open Clipboard Pro.")
+            .setTitle("Cài đặt OCP · v$installedVersionName ($installedVersionCode)")
+            .setItems(options) { _, idx ->
+                when (idx) {
+                    0 -> chooseRetentionLimit()
+                    1 -> {
+                        autoUpdateCheck = !autoUpdateCheck
+                        settingsPrefs.edit().putBoolean("auto_update_check", autoUpdateCheck).apply()
+                        toast(if (autoUpdateCheck) "Đã bật tự quét cập nhật" else "Đã tắt tự quét cập nhật")
+                    }
+                    2 -> checkForUpdate(silent = false)
+                    3 -> confirmClearRegular()
+                }
+            }
             .setNegativeButton("Đóng", null)
-            .setPositiveButton("Kiểm tra bản mới") { _, _ -> checkForUpdate() }
             .show()
+    }
+
+    private fun chooseRetentionLimit() {
+        val labels = RETENTION_OPTIONS.map { retentionLabel(it) }.toTypedArray()
+        val checked = RETENTION_OPTIONS.indexOf(maxHistoryItems).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Số lượng clipboard giữ lại")
+            .setSingleChoiceItems(labels, checked) { dialog, idx ->
+                maxHistoryItems = RETENTION_OPTIONS[idx]
+                settingsPrefs.edit().putInt("max_items", maxHistoryItems).apply()
+                dialog.dismiss()
+                toast("Đã đặt giữ tối đa: ${retentionLabel(maxHistoryItems)}")
+                load()
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun confirmClearRegular() {
+        val regularIds = items.filterNot { it.isPinned || it.isFavorite }.map { it.id }.toSet()
+        if (regularIds.isEmpty()) { toast("Không có mục thường nào để xóa"); return }
+        AlertDialog.Builder(this)
+            .setTitle("Xóa lịch sử thường?")
+            .setMessage("Sẽ xóa ${regularIds.size} mục và giữ nguyên toàn bộ mục Ghim / Yêu thích.")
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Xóa") { _, _ ->
+                selected.removeAll(regularIds)
+                load { it.removeOcp(regularIds) }
+            }.show()
     }
 
     private data class UpdateInfo(val version: String, val url: String, val notes: String, val sha256: String)
 
-    private fun checkForUpdate() {
-        toast("Đang kiểm tra bản cập nhật…")
+    private fun maybeAutoCheckUpdate() {
+        if (!autoUpdateCheck) return
+        val lastCheck = updatePrefs.getLong("last_auto_check_ms", 0L)
+        if (System.currentTimeMillis() - lastCheck < AUTO_UPDATE_INTERVAL_MS) return
+        updatePrefs.edit().putLong("last_auto_check_ms", System.currentTimeMillis()).apply()
+        checkForUpdate(silent = true)
+    }
+
+    private fun checkForUpdate(silent: Boolean) {
+        if (!silent) toast("Đang kiểm tra bản cập nhật…")
         worker.execute {
             val result = runCatching { fetchLatestUpdate() }
             runOnUiThread {
-                result.onFailure { toast("Không kiểm tra được bản cập nhật") }
-                    .onSuccess { update ->
-                        if (update == null) toast("Bạn đang dùng bản mới nhất")
-                        else AlertDialog.Builder(this)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onFailure {
+                    if (!silent) toast("Không kiểm tra được bản cập nhật")
+                }.onSuccess { update ->
+                    if (update == null) {
+                        if (!silent) toast("Đang dùng bản mới nhất")
+                    } else {
+                        AlertDialog.Builder(this)
                             .setTitle("Có bản OCP mới: ${update.version}")
                             .setMessage(update.notes.ifBlank { "Bản cập nhật mới đã sẵn sàng." })
                             .setNegativeButton("Để sau", null)
                             .setPositiveButton("Tải và cài đặt") { _, _ -> downloadUpdate(update) }
                             .show()
                     }
+                }
             }
         }
     }

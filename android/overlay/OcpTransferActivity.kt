@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -16,8 +17,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.text.InputType
+import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.*
 import androidx.core.content.FileProvider
@@ -26,6 +30,8 @@ import app.funput.funput.ime.clipboard.persistence.ClipboardHistoryStore
 import app.funput.funput.ime.settings.ClipboardSettings
 import app.funput.funput.ocp.*
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -40,9 +46,15 @@ class OcpTransferActivity : Activity() {
     companion object {
         private const val BG_COLOR = "#15171E"
         private const val CARD_COLOR = "#242833"
+        private val SENSITIVE_REGEX = Regex(
+            "(^\\s*\\d{4,8}\\s*$)|(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)"
+        )
     }
+
     private val network = Executors.newSingleThreadExecutor()
     private val io = Executors.newSingleThreadExecutor()
+    private val thumbCache = LruCache<String, Bitmap>(16)
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     private lateinit var trust: OcpTrust
     private lateinit var media: OcpMediaStore
     private lateinit var ip: EditText
@@ -137,14 +149,15 @@ class OcpTransferActivity : Activity() {
 
     override fun onStart() { super.onStart(); started = true; (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipboardListener); refresh() }
     override fun onStop() { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipboardListener); started = false; pendingAction = null; stopLink("Đã dừng"); super.onStop() }
-    override fun onDestroy() { network.shutdownNow(); io.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { network.shutdownNow(); io.shutdownNow(); thumbCache.evictAll(); super.onDestroy() }
 
     private fun notice(text: String) {
         if (isFinishing || isDestroyed) return
+        val formatted = if (text.contains("ACK")) "$text · ${timeFmt.format(Date())}" else text
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            if (started) status.text = text
+            if (started) status.text = formatted
         } else {
-            runOnUiThread { if (started && !isFinishing && !isDestroyed) status.text = text }
+            runOnUiThread { if (started && !isFinishing && !isDestroyed) status.text = formatted }
         }
     }
 
@@ -201,7 +214,7 @@ class OcpTransferActivity : Activity() {
             val field = EditText(this).apply {
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                 filters = arrayOf(android.text.InputFilter.LengthFilter(6)); isSingleLine = true
-                importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             }
             pinDialog = AlertDialog.Builder(this).setTitle("PIN trên máy tính · còn " + attempts + " lượt")
                 .setView(field).setNegativeButton("Hủy") { _, _ -> future.complete(null) }
@@ -270,9 +283,13 @@ class OcpTransferActivity : Activity() {
                 if (items.isEmpty()) { notice("Không có lịch sử chữ hoặc lịch sử bị tắt."); return@runOnUiThread }
                 AlertDialog.Builder(this).setTitle("Chọn văn bản để gửi")
                     .setItems(items.map { it.title.ifEmpty { it.text }.take(100) }.toTypedArray()) { _, index ->
-                        AlertDialog.Builder(this).setMessage("Gửi nội dung này đến máy tính đã ghép?")
+                        val payload = items[index].text
+                        val warn = if (SENSITIVE_REGEX.containsMatchIn(payload)) {
+                            "Cảnh báo: nội dung giống mã OTP hoặc khóa API. Vẫn gửi đến máy tính đã ghép?"
+                        } else "Gửi nội dung này đến máy tính đã ghép?"
+                        AlertDialog.Builder(this).setMessage(warn)
                             .setNegativeButton("Hủy", null).setPositiveButton("Gửi") { _, _ ->
-                                val ok = runCatching { c.offer(OcpWire.encodeText(items[index].text)) }.getOrDefault(false)
+                                val ok = runCatching { c.offer(OcpWire.encodeText(payload)) }.getOrDefault(false)
                                 notice(if (ok) "Đã xếp hàng gửi" else "Không thể xếp hàng gửi")
                             }.show()
                     }.show()
@@ -319,22 +336,78 @@ class OcpTransferActivity : Activity() {
         else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 
+    private class FileRowHolder(val thumb: ImageView, val label: TextView)
+
     private inner class FilesAdapter : BaseAdapter() {
         override fun getCount() = files.size
         override fun getItem(position: Int) = files[position]
         override fun getItemId(position: Int) = position.toLong()
-        override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup?): android.view.View {
-            val view = if (convertView is TextView) convertView else TextView(this@OcpTransferActivity).apply {
-                setTextColor(Color.parseColor("#F4F4F7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = rounded(CARD_COLOR, 13)
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val holder: FileRowHolder
+            val row: LinearLayout
+            if (convertView is LinearLayout && convertView.tag is FileRowHolder) {
+                row = convertView
+                holder = convertView.tag as FileRowHolder
+            } else {
+                val thumb = ImageView(this@OcpTransferActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = rounded(BG_COLOR, 8)
+                }
+                val label = TextView(this@OcpTransferActivity).apply {
+                    setTextColor(Color.parseColor("#F4F4F7"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(10), 0, 0, 0)
+                }
+                row = LinearLayout(this@OcpTransferActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(CARD_COLOR, 13)
+                    addView(thumb, LinearLayout.LayoutParams(dp(40), dp(40)))
+                    addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                holder = FileRowHolder(thumb, label)
+                row.tag = holder
             }
             val file = files[position]
-            view.text = "▧  ${file.name}\n    ${formatSize(file.length())}"
-            return view
+            holder.label.text = "${file.name}\n${formatSize(file.length())}"
+            val key = file.absolutePath
+            holder.thumb.tag = key
+            if (mime(file).startsWith("image/")) {
+                val cached = thumbCache.get(key)
+                if (cached != null) {
+                    holder.thumb.setImageBitmap(cached)
+                    holder.thumb.visibility = View.VISIBLE
+                } else {
+                    holder.thumb.setImageDrawable(null)
+                    holder.thumb.visibility = View.VISIBLE
+                    io.execute {
+                        val bmp = decodeThumb(file)
+                        if (bmp != null) {
+                            thumbCache.put(key, bmp)
+                            runOnUiThread {
+                                if (!isDestroyed && holder.thumb.tag == key) holder.thumb.setImageBitmap(bmp)
+                            }
+                        }
+                    }
+                }
+            } else {
+                holder.thumb.setImageDrawable(null)
+                holder.thumb.visibility = View.GONE
+            }
+            return row
         }
     }
+
+    private fun decodeThumb(file: File): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth !in 1..8192 || bounds.outHeight !in 1..8192) return@runCatching null
+        if (bounds.outWidth.toLong() * bounds.outHeight > 16_000_000L) return@runCatching null
+        var sample = 1
+        while (bounds.outWidth / sample > 160 || bounds.outHeight / sample > 160) sample *= 2
+        BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
 
     private fun refresh() {
         if (!started) return
@@ -356,6 +429,7 @@ class OcpTransferActivity : Activity() {
                 3 -> sendFile(file)
                 4 -> AlertDialog.Builder(this).setMessage("Xóa tệp đã lưu?").setNegativeButton("Hủy", null)
                     .setPositiveButton("Xóa") { _, _ ->
+                        thumbCache.remove(file.absolutePath)
                         runCatching { revokeUriPermission(uri(file), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                         io.execute { val ok = media.remove(file); runOnUiThread { notice(if (ok) "Đã xóa" else "Không xóa được"); refresh() } }
                     }.show()
