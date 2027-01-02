@@ -1,4 +1,4 @@
-# Open Clipboard Pro Keyboard v0.4.18
+# Open Clipboard Pro Keyboard v0.4.19
 
 Android keyboard and clipboard manager for Open Clipboard Pro (`io.github.trisanghy.ocp`). Based on a pinned MIT upstream base (see `assets/FUNPUT-LICENSE.txt` and `funput-revision.txt`).
 

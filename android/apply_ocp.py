@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 418')
-change(gradle, '?: "1.2026.70"', '?: "0.4.18"')
+change(gradle, '?: 27', '?: 419')
+change(gradle, '?: "1.2026.70"', '?: "0.4.19"')
 # Package only arm64-v8a for modern Android phones (much smaller APK & faster CI).
 change(gradle, '            abiFilters += rustAndroidAbis', '            abiFilters += listOf("arm64-v8a")')
 change(gradle, 'resValue("string", "app_name", "Funput Speech Test")', 'resValue("string", "app_name", "OCP Keyboard Test")')
@@ -539,7 +539,7 @@ change(
     '',
 )
 
-# Stub upstream News fetcher and screen so no Funput blog/news traffic or links ever run.
+# Stub upstream News fetcher, guide URLs, model, and screen so no Funput blog/news traffic or links ever run.
 news_fetcher = app / "java/app/funput/funput/ui/news/data/NewsFeedFetcher.kt"
 news_fetcher.write_text('''package app.funput.funput.ui.news.data
 
@@ -553,6 +553,69 @@ internal class HttpNewsFeedFetcher(private val url: String = FeedUrl) : NewsFeed
 
     companion object {
         const val FeedUrl = ""
+    }
+}
+''', encoding="utf-8")
+
+news_guide = app / "java/app/funput/funput/ui/news/model/NewsGuide.kt"
+news_guide.write_text('''package app.funput.funput.ui.news.model
+
+import androidx.annotation.StringRes
+import app.funput.funput.R
+
+/** Upstream guide URLs cleared in OCP Keyboard. */
+internal enum class NewsGuide(
+    @param:StringRes val title: Int,
+    @param:StringRes val summary: Int,
+    val url: String,
+) {
+    SETUP(
+        R.string.news_guide_setup_title,
+        R.string.news_guide_setup_summary,
+        "https://github.com/trisanghy/open-clipboard-pro",
+    ),
+    TYPING(
+        R.string.news_guide_typing_title,
+        R.string.news_guide_typing_summary,
+        "https://github.com/trisanghy/open-clipboard-pro",
+    ),
+}
+''', encoding="utf-8")
+
+news_model = app / "java/app/funput/funput/ui/news/data/NewsModel.kt"
+news_model.write_text('''package app.funput.funput.ui.news.data
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.funput.funput.ui.news.model.NewsArticle
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+
+internal enum class NewsPhase { IDLE, LOADING, LOADED, FAILED }
+
+/** No-op NewsModel: upstream news cache and network sync are disabled in OCP Keyboard. */
+internal class NewsModel(
+    private val fetcher: NewsFeedFetching,
+    private val cache: NewsFeedCache,
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val freshForMillis: Long = SixHoursMillis,
+) {
+    var articles by mutableStateOf<List<NewsArticle>>(emptyList())
+        private set
+    var phase by mutableStateOf(NewsPhase.IDLE)
+        private set
+    var updatedAtMillis by mutableStateOf<Long?>(null)
+        private set
+
+    fun loadIfNeeded() = Unit
+    fun refresh() = Unit
+
+    companion object {
+        const val SixHoursMillis: Long = 6 * 60 * 60 * 1000L
     }
 }
 ''', encoding="utf-8")
@@ -580,4 +643,4 @@ internal fun NewsScreen(
 }
 ''', encoding="utf-8")
 
-print("OCP v0.4.18 overlays applied")
+print("OCP v0.4.19 overlays applied")
