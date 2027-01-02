@@ -1,4 +1,4 @@
-# Open Clipboard Pro Keyboard v0.4.6 — experimental
+# Open Clipboard Pro Keyboard v0.4.7 — experimental
 
 Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package ID: io.github.trisanghy.ocp. Do not modify the desktop branch or engine. Original license included.
 
@@ -16,7 +16,9 @@ Based on the pinned MIT Funput revision (see funput-revision.txt). OCP package I
 - v0.4.5: CI always publishes `android-v${OCP_VERSION}` GitHub Releases (`--latest=false`) with `OCP-Android-${OCP_VERSION}.apk` and `SHA256SUMS`; the in-app updater scans `/releases?per_page=20` for newer `android-v*` / `v*` APK releases.
 - v0.4.6: added optional auto-MCP Enter suffix setting (`Tự gọi MCP khi chat`) in `Cài đặt OCP` with toggle switch and editable MCP tag input (default `@g`), stored in `ocp_settings` (`auto_mcp_enabled`, `auto_mcp_tag`). Before executing Enter/Send actions (`SEND`, `DONE`, `GO`) in non-password, non-URI/email text fields, the IME appends the configured tag with spacing guard and duplicate-suffix protection. Switched CI signing to a permanent fixed keystore (`android/ocp-release.jks`, SHA-256 `22:F9:79:BA:AD:4F:00:0C:DA:AF:4E:43:09:8B:FB:55:7C:7A:CC:FE:EE:F3:87:23:30:B7:3A:0A:B4:F8:6A:94`, valid until 2054) matching the E-Ink Nav pattern so every future APK update installs cleanly without error `-7`. (Note: GitHub Secrets remain preferable for production release signing.)
 
-## v0.4.6 limits
+- v0.4.7: added a quick MCP toggle pill (`@g` / saved tag) directly on the keyboard top toolbar left of the Clipboard icon. Single tap toggles `auto_mcp_enabled` ON/OFF immediately with visual highlight; long press opens `OCP Clipboard` to edit the tag.
+
+## v0.4.7 limits
 
 Internet relay, Cloudflare/QR pairing, a persistent background service, automatic media sync, multi-peer connections and physical two-device verification are not included in this build. Android 17 local-network permission is requested only when pairing or reconnecting. Auto-sync is text-only and requires the user to enable it explicitly. Existing installations signed by the old CI debug key may require one manual uninstall before the first stable update; future updates must use the same release signing key.
 

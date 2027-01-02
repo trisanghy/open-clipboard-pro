@@ -39,8 +39,8 @@ if (here / "ocp-release.jks").is_file():
                 }
             }
             // Install beside a Play-signed app for device acceptance without replacing its data.''')
-change(gradle, '?: 27', '?: 406')
-change(gradle, '?: "1.2026.70"', '?: "0.4.6"')
+change(gradle, '?: 27', '?: 407')
+change(gradle, '?: "1.2026.70"', '?: "0.4.7"')
 change(gradle, '"app.funput.funput${applicationIdSuffix.orEmpty()}"', '"io.github.trisanghy.ocp${applicationIdSuffix.orEmpty()}"')
 change(app / "res/values/strings.xml", '<string name="app_name">Funput</string>', '<string name="app_name">OCP Keyboard</string>')
 change(ime / "res/values/strings.xml", '<string name="funput_ime_name" translatable="false">Funput</string>', '<string name="funput_ime_name" translatable="false">OCP Keyboard</string>')
@@ -204,6 +204,86 @@ change(ime_service, '        runtime.observe(this, serviceScope) { speech.setEna
             }
         }
     }''')
+# Quick MCP toggle pill on the keyboard top toolbar (left of the Clipboard icon).
+kb_view = ui / "java/app/funput/funput/keyboard/ui/FunputKeyboardView.kt"
+change(kb_view, '    var placementPreferences: KeyboardPlacementPreferences by placement::preferences', '''    var placementPreferences: KeyboardPlacementPreferences by placement::preferences
+    private val ocpMcpButton = android.widget.TextView(context).apply {
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        gravity = android.view.Gravity.CENTER
+        minWidth = dp(40)
+        setPadding(dp(8), dp(2), dp(8), dp(2))
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        isClickable = true
+        isFocusable = false
+        contentDescription = "Bật/tắt tự gọi MCP khi ấn Enter"
+        setOnClickListener {
+            val prefs = context.getSharedPreferences("ocp_settings", android.content.Context.MODE_PRIVATE)
+            val next = !prefs.getBoolean("auto_mcp_enabled", false)
+            val tag = prefs.getString("auto_mcp_tag", "@g")?.trim().orEmpty().ifEmpty { "@g" }
+            prefs.edit().putBoolean("auto_mcp_enabled", next).apply()
+            refreshOcpMcpButton()
+            android.widget.Toast.makeText(
+                context,
+                if (next) "MCP $tag: BẬT" else "MCP $tag: TẮT",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+        setOnLongClickListener {
+            val intent = android.content.Intent().setClassName(
+                context.packageName, "app.funput.funput.OcpClipboardActivity"
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }
+            true
+        }
+    }''')
+change(kb_view, '        safeArea.install()\n    }', '''        safeArea.install()
+        val mcpDensity = context.resources.displayMetrics.density
+        val mcpLp = LayoutParams(LayoutParams.WRAP_CONTENT, (32 * mcpDensity).toInt()).apply {
+            gravity = android.view.Gravity.TOP or android.view.Gravity.END
+            topMargin = (7 * mcpDensity).toInt()
+            marginEnd = (102 * mcpDensity).toInt()
+        }
+        addView(ocpMcpButton, mcpLp)
+        refreshOcpMcpButton()
+    }''')
+change(kb_view, '''    private fun syncSuggestions() {
+        keyboardSurface.suggestions = suggestions.takeIf {
+            activePanel == KeyboardPanel.LETTERS && suggestionBarEnabled
+        }.orEmpty()
+    }''', '''    private fun refreshOcpMcpButton() {
+        val prefs = context.getSharedPreferences("ocp_settings", android.content.Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean("auto_mcp_enabled", false)
+        val tag = prefs.getString("auto_mcp_tag", "@g")?.trim().orEmpty().ifEmpty { "@g" }
+        val shortTag = if (tag.length > 6) tag.take(5) + "…" else tag
+        val density = context.resources.displayMetrics.density
+        ocpMcpButton.text = shortTag
+        ocpMcpButton.setTextColor(
+            android.graphics.Color.parseColor(if (enabled) "#15171E" else "#ADB1BF")
+        )
+        ocpMcpButton.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 10 * density
+            setColor(
+                android.graphics.Color.parseColor(if (enabled) "#E2C275" else "#2AFFFFFF")
+            )
+            if (enabled) {
+                setStroke((1 * density).toInt(), android.graphics.Color.parseColor("#F5DF9A"))
+            }
+        }
+        ocpMcpButton.visibility = if (activePanel == KeyboardPanel.LETTERS && !editorMode.isPassword) {
+            android.view.View.VISIBLE
+        } else {
+            android.view.View.GONE
+        }
+    }
+
+    private fun syncSuggestions() {
+        keyboardSurface.suggestions = suggestions.takeIf {
+            activePanel == KeyboardPanel.LETTERS && suggestionBarEnabled
+        }.orEmpty()
+        refreshOcpMcpButton()
+    }''')
 # Separate activity and pure search helper; original keyboard engine remains untouched.
 overlay("OcpClipboardActivity.kt", app / "java/app/funput/funput/OcpClipboardActivity.kt")
 overlay("OcpClipboardSearch.kt", ime_java / "model/OcpClipboardSearch.kt")
@@ -219,4 +299,4 @@ overlay("ocp_file_paths.xml", app / "res/xml/ocp_file_paths.xml")
 assets = app / "assets"
 assets.mkdir(exist_ok=True)
 shutil.copyfile(root.parents[1] / "LICENSE", assets / "FUNPUT-LICENSE.txt")
-print("OCP v0.4.6 overlays applied")
+print("OCP v0.4.7 overlays applied")
