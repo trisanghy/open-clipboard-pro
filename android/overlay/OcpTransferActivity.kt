@@ -91,7 +91,6 @@ class OcpTransferActivity : Activity() {
         val bgInt = Color.parseColor(BG_COLOR)
         window.statusBarColor = bgInt
         window.navigationBarColor = bgInt
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         trust = OcpTrust(this); media = OcpMediaStore(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

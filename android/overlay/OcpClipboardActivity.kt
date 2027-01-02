@@ -55,7 +55,10 @@ class OcpClipboardActivity : Activity() {
         private const val APK_MIME = "application/vnd.android.package-archive"
         private const val BG_COLOR = "#11141C"
         private const val CARD_COLOR = "#181C26"
+        private const val BORDER_COLOR = "#2A3142"
         private const val SELECTED_COLOR = "#2D2842"
+        private const val GOLD_COLOR = "#E2C275"
+        private const val VIOLET_COLOR = "#A792FF"
         private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private val RETENTION_OPTIONS = intArrayOf(50, 100, 200, 500, 1000, 0)
         private val SENSITIVE_REGEX = Regex(
@@ -69,6 +72,7 @@ class OcpClipboardActivity : Activity() {
     private lateinit var search: EditText
     private lateinit var status: TextView
     private lateinit var selectButton: TextView
+    private lateinit var selectActionsBar: LinearLayout
     private val filterButtons = mutableListOf<TextView>()
     private val historyAdapter = HistoryAdapter()
     private var items = emptyList<ClipboardEntry>()
@@ -118,7 +122,6 @@ class OcpClipboardActivity : Activity() {
         val bgInt = Color.parseColor(BG_COLOR)
         window.statusBarColor = bgInt
         window.navigationBarColor = bgInt
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         updateDownloadId = updatePrefs.getLong("download_id", -1L)
         maxHistoryItems = settingsPrefs.getInt("max_items", 200)
         autoUpdateCheck = settingsPrefs.getBoolean("auto_update_check", true)
@@ -132,19 +135,19 @@ class OcpClipboardActivity : Activity() {
             val p = dp(16)
             setPadding(p, p, p, p)
         }
-        fun button(label: String, click: () -> Unit) = TextView(this).apply {
+        fun pill(label: String, strokeColor: String = BORDER_COLOR, bgColor: String = CARD_COLOR, textColor: String = "#F3F4F8", click: () -> Unit) = TextView(this).apply {
             text = label
-            setTextColor(Color.parseColor("#F4F4F7"))
+            setTextColor(Color.parseColor(textColor))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create("sans", Typeface.BOLD)
             gravity = Gravity.CENTER
-            minHeight = dp(40)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = rounded(CARD_COLOR, 12)
+            minHeight = dp(38)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = cardDrawable(bgColor, 12, strokeColor)
             isClickable = true
             setOnClickListener { click() }
         }
-        fun bar(vararg buttons: TextView) = LinearLayout(this).apply {
+        fun bar(vararg buttons: View) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(3), 0, dp(3))
             buttons.forEachIndexed { index, view ->
@@ -153,85 +156,114 @@ class OcpClipboardActivity : Activity() {
                 addView(view, lp)
             }
         }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
         val appIcon = ImageView(this).apply {
             setImageDrawable(applicationInfo.loadIcon(packageManager))
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            background = rounded(CARD_COLOR, 14)
-            contentDescription = "OCP"
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = cardDrawable(CARD_COLOR, 14, BORDER_COLOR)
+            contentDescription = "OCP Keyboard"
         }
-        header.addView(appIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(appIcon, LinearLayout.LayoutParams(dp(44), dp(44)))
         val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
-        title.addView(TextView(this).apply { text = "Open Clipboard"; setTextColor(Color.parseColor("#F4F4F7")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); typeface = Typeface.DEFAULT_BOLD })
-        title.addView(TextView(this).apply { text = "OCP Keyboard  ·  $installedVersionName"; setTextColor(Color.parseColor("#ADB1BF")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f) })
+        title.addView(TextView(this).apply { text = "OCP Keyboard"; setTextColor(Color.parseColor("#F3F4F8")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); typeface = Typeface.DEFAULT_BOLD })
+        title.addView(TextView(this).apply { text = "Quản lý clipboard  ·  v$installedVersionName"; setTextColor(Color.parseColor("#98A0B3")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f) })
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        val verBadge = TextView(this).apply {
+            text = "v$installedVersionName"
+            setTextColor(Color.parseColor(GOLD_COLOR))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = rounded("#24E2C275", 99)
+        }
+        header.addView(verBadge, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         val settingsBtn = ImageView(this).apply {
-            setImageDrawable(OcpIconDrawable(IconKind.SETTINGS, Color.parseColor("#F4F4F7")))
+            setImageDrawable(OcpIconDrawable(IconKind.SETTINGS, Color.parseColor("#F3F4F8")))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(11), dp(9), dp(11), dp(9))
-            background = rounded(CARD_COLOR, 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = cardDrawable(CARD_COLOR, 12, BORDER_COLOR)
             contentDescription = "Cài đặt"
             isClickable = true
             isFocusable = true
             setOnClickListener { settings() }
         }
-        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(42)))
+        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
         root.addView(header)
 
         search = EditText(this).apply {
-            hint = "Tìm clipboard…"
-            setHintTextColor(Color.parseColor("#7F8798"))
-            setTextColor(Color.parseColor("#F4F4F7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            hint = "Tìm nội dung clipboard…"
+            setHintTextColor(Color.parseColor("#687085"))
+            setTextColor(Color.parseColor("#F3F4F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             isSingleLine = true
-            background = rounded(CARD_COLOR, 13)
+            background = cardDrawable(CARD_COLOR, 14, BORDER_COLOR)
             setPadding(dp(14), 0, dp(14), 0)
             compoundDrawablePadding = dp(8)
             setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
         }
-        val searchLp = LinearLayout.LayoutParams(-1, dp(46)); searchLp.topMargin = dp(12); searchLp.bottomMargin = dp(6); root.addView(search, searchLp)
+        val searchLp = LinearLayout.LayoutParams(-1, dp(44)); searchLp.bottomMargin = dp(10); root.addView(search, searchLp)
         root.addView(bar(
-            button("LAN / Tệp") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
-            button("Ghi chú") { addNote() },
-            button("Hàng đợi") { queueMenu() }
+            pill("LAN / Tệp", BORDER_COLOR, CARD_COLOR, "#F3F4F8") { startActivity(Intent(this, OcpTransferActivity::class.java)) },
+            pill("Ghi chú", "#44E2C275", "#1DE2C275", GOLD_COLOR) { addNote() },
+            pill("Hàng đợi", "#44A792FF", "#1DA792FF", VIOLET_COLOR) { queueMenu() }
         ))
         val fNames = arrayOf("Tất cả", "Ghim", "Yêu thích", "URL", "Code", "Ghi chú")
-        val fRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(2)) }
-        val fRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(3)) }
+        val fScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(4)) }
         fNames.forEachIndexed { idx, label ->
-            val chip = button(label) { filter = idx; render() }
+            val chip = pill(label) { filter = idx; render() }.apply {
+                minHeight = dp(32)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            }
             filterButtons.add(chip)
-            val lp = LinearLayout.LayoutParams(0, -2, 1f)
-            if (idx % 3 != 0) lp.marginStart = dp(8)
-            if (idx < 3) fRow1.addView(chip, lp) else fRow2.addView(chip, lp)
+            val lp = LinearLayout.LayoutParams(-2, -2)
+            if (idx > 0) lp.marginStart = dp(7)
+            fRow.addView(chip, lp)
         }
-        root.addView(fRow1)
-        root.addView(fRow2)
+        fScroll.addView(fRow)
+        root.addView(fScroll)
 
-        selectButton = button("Chọn nhiều") {
+        selectButton = pill("Chọn nhiều") {
             selecting = !selecting; selected.clear(); render()
+        }.apply {
+            minHeight = dp(30)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         }
-        root.addView(bar(selectButton, button("Chọn hết") {
-            selecting = true; selected.addAll(visible.map { it.id }); render()
-        }, button("Bỏ chọn") { selected.clear(); render() }))
-        root.addView(bar(button("Copy gộp") {
-            val text = items.filter { it.id in selected }.joinToString("\n") { it.text }
-            if (text.isNotEmpty() && text.length <= 100_000) copy(text)
-            else toast("Chọn nội dung (tối đa 100.000 ký tự)")
-        }, button("Xóa chọn") {
-            val ids = selected.toSet()
-            if (ids.isNotEmpty()) AlertDialog.Builder(this).setMessage("Xóa ${ids.size} mục đã chọn?")
-                .setNegativeButton("Hủy", null).setPositiveButton("Xóa") { _, _ ->
-                    selected.clear(); load { it.removeOcp(ids) }
-                }.show()
-        }, button("Đóng") { finish() }))
-
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(6), dp(2), dp(4))
+        }
         status = TextView(this).apply {
-            setTextColor(Color.parseColor("#ADB1BF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setTextColor(Color.parseColor("#98A0B3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         }
-        root.addView(status)
+        statusRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        statusRow.addView(selectButton, LinearLayout.LayoutParams(-2, -2))
+        root.addView(statusRow)
+
+        selectActionsBar = bar(
+            pill("Chọn hết") { selecting = true; selected.addAll(visible.map { it.id }); render() },
+            pill("Copy gộp", "#44A792FF", "#1DA792FF", VIOLET_COLOR) {
+                val text = items.filter { it.id in selected }.joinToString("\n") { it.text }
+                if (text.isNotEmpty() && text.length <= 100_000) copy(text)
+                else toast("Chọn nội dung (tối đa 100.000 ký tự)")
+            },
+            pill("Xóa chọn", "#44F87171", "#1DF87171", "#F87171") {
+                val ids = selected.toSet()
+                if (ids.isNotEmpty()) AlertDialog.Builder(this).setMessage("Xóa ${ids.size} mục đã chọn?")
+                    .setNegativeButton("Hủy", null).setPositiveButton("Xóa") { _, _ ->
+                        selected.clear(); load { it.removeOcp(ids) }
+                    }.show()
+            }
+        ).apply { visibility = View.GONE }
+        root.addView(selectActionsBar)
         rows = ListView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             divider = ColorDrawable(Color.TRANSPARENT)
@@ -314,6 +346,13 @@ class OcpClipboardActivity : Activity() {
 
     private fun rounded(color: String, radius: Int): GradientDrawable =
         GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(radius).toFloat() }
+
+    private fun cardDrawable(fillColor: String, radius: Int, strokeColor: String): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.parseColor(fillColor))
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1), Color.parseColor(strokeColor))
+        }
 
     private enum class IconKind { SETTINGS, CHECK, PIN, STAR, DOT }
 
@@ -443,7 +482,7 @@ class OcpClipboardActivity : Activity() {
                 row = convertView
                 holder = convertView.tag as RowHolder
             } else {
-                val bg = rounded(CARD_COLOR, 13)
+                val bg = cardDrawable(CARD_COLOR, 16, BORDER_COLOR)
                 val mark = ImageView(this@OcpClipboardActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_INSIDE
                     setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -486,6 +525,7 @@ class OcpClipboardActivity : Activity() {
             }
             val isSelected = entry.id in selected
             holder.bg.setColor(if (isSelected) colorSelected else colorCard)
+            holder.bg.setStroke(dp(1), Color.parseColor(if (isSelected) VIOLET_COLOR else BORDER_COLOR))
             val iconKind = when {
                 isSelected -> IconKind.CHECK
                 entry.isPinned -> IconKind.PIN
@@ -513,8 +553,13 @@ class OcpClipboardActivity : Activity() {
     private fun render() {
         if (!::rows.isInitialized) return
         filterButtons.forEachIndexed { idx, btn ->
-            btn.background = rounded(if (idx == filter) SELECTED_COLOR else CARD_COLOR, 12)
+            val active = idx == filter
+            btn.background = cardDrawable(if (active) SELECTED_COLOR else CARD_COLOR, 99, if (active) VIOLET_COLOR else BORDER_COLOR)
+            btn.setTextColor(Color.parseColor(if (active) VIOLET_COLOR else "#98A0B3"))
         }
+        selectActionsBar.visibility = if (selecting) View.VISIBLE else View.GONE
+        selectButton.background = cardDrawable(if (selecting) SELECTED_COLOR else CARD_COLOR, 99, if (selecting) VIOLET_COLOR else BORDER_COLOR)
+        selectButton.setTextColor(Color.parseColor(if (selecting) VIOLET_COLOR else "#F3F4F8"))
         visible = items.filter {
             val matchesFilter = when (filter) {
                 1 -> it.isPinned

@@ -12,8 +12,8 @@ concurrency:
   group: ocp-android-${{ github.ref }}
   cancel-in-progress: true
 env:
-  OCP_VERSION: '0.4.12'
-  OCP_BASE_VERSION_CODE: '412'
+  OCP_VERSION: '0.4.13'
+  OCP_BASE_VERSION_CODE: '413'
   OCP_PREBUILT_RELEASE_TAG: 'android-v0.4.9'
   OCP_PREBUILT_APK_NAME: 'OCP-Android-0.4.9.apk'
 jobs:

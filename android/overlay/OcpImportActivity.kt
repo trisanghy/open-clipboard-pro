@@ -20,7 +20,6 @@ class OcpImportActivity: Activity(){
     private val worker=Executors.newSingleThreadExecutor()
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if(intent.action!=Intent.ACTION_SEND){finish();return}
         if(intent.clipData?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE")==true){finish();return}
         @Suppress("DEPRECATION")
