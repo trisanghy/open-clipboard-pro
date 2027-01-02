@@ -77,17 +77,17 @@ jobs:
           key: android-sdk-37.2-${{ runner.os }}
       - name: Install Android SDK platform (skip NDK/Rust when prebuilt exists)
         run: |
-          set -euo pipefail
+          set -eu
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
           fi
           if [ "${{ steps.sdk-cache.outputs.cache-hit }}" != "true" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
             "$SDKMANAGER" "platforms;android-37.2"
           fi
           if [ ! -f "android/prebuilt-rust/jniLibs/arm64-v8a/libfunput_jni.so" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
             "$SDKMANAGER" "ndk;29.0.14206865"
             rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           fi
