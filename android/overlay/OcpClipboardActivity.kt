@@ -47,9 +47,9 @@ class OcpClipboardActivity : Activity() {
     companion object {
         private const val RELEASE_API = "https://api.github.com/repos/trisanghy/open-clipboard-pro/releases?per_page=20"
         private const val APK_MIME = "application/vnd.android.package-archive"
-        private const val BG_COLOR = "#15171E"
-        private const val CARD_COLOR = "#242833"
-        private const val SELECTED_COLOR = "#3B3156"
+        private const val BG_COLOR = "#11141C"
+        private const val CARD_COLOR = "#181C26"
+        private const val SELECTED_COLOR = "#2D2842"
         private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private val RETENTION_OPTIONS = intArrayOf(50, 100, 200, 500, 1000, 0)
         private val SENSITIVE_REGEX = Regex(
@@ -587,32 +587,246 @@ class OcpClipboardActivity : Activity() {
     }
 
     private fun settings() {
-        val autoText = if (autoUpdateCheck) "Tự quét cập nhật (24h): BẬT" else "Tự quét cập nhật (24h): TẮT"
-        val mcpText = if (autoMcpEnabled) "Tự gọi MCP khi ấn Enter: BẬT ($autoMcpTag)" else "Tự gọi MCP khi ấn Enter: TẮT"
-        val options = arrayOf(
-            mcpText,
-            "Số lượng clipboard giữ lại: ${retentionLabel(maxHistoryItems)}",
-            autoText,
-            "Kiểm tra bản mới ngay",
-            "Xóa tất cả mục không ghim / yêu thích"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Cài đặt OCP · v$installedVersionName ($installedVersionCode)")
-            .setItems(options) { _, idx ->
-                when (idx) {
-                    0 -> showAutoMcpDialog()
-                    1 -> chooseRetentionLimit()
-                    2 -> {
-                        autoUpdateCheck = !autoUpdateCheck
-                        settingsPrefs.edit().putBoolean("auto_update_check", autoUpdateCheck).apply()
-                        toast(if (autoUpdateCheck) "Đã bật tự quét cập nhật" else "Đã tắt tự quét cập nhật")
-                    }
-                    3 -> checkForUpdate(silent = false)
-                    4 -> confirmClearRegular()
-                }
+        val dialogRef = arrayOfNulls<AlertDialog>(1)
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor(BG_COLOR))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = dp(18)
+            setPadding(p, dp(16), p, dp(16))
+        }
+        fun sectionLabel(text: String) = TextView(this).apply {
+            this.text = text.uppercase()
+            setTextColor(Color.parseColor("#687085"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), dp(12), 0, dp(6))
+        }
+        fun card() = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(CARD_COLOR))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#2A3142"))
             }
-            .setNegativeButton("Đóng", null)
-            .show()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        fun divider() = View(this).apply {
+            setBackgroundColor(Color.parseColor("#2A3142"))
+            layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(10)
+            }
+        }
+        fun rowText(title: String, sub: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@OcpClipboardActivity).apply {
+                text = title
+                setTextColor(Color.parseColor("#F3F4F8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(this@OcpClipboardActivity).apply {
+                text = sub
+                setTextColor(Color.parseColor("#98A0B3"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+
+        // Header
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        hdr.addView(TextView(this).apply {
+            text = "Cài đặt OCP Keyboard"
+            setTextColor(Color.parseColor("#F3F4F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        hdr.addView(TextView(this).apply {
+            text = "v$installedVersionName"
+            setTextColor(Color.parseColor("#E2C275"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#29E2C275"))
+                cornerRadius = dp(99).toFloat()
+            }
+        })
+        root.addView(hdr)
+
+        // MCP Card
+        root.addView(sectionLabel("Trợ lý & MCP"))
+        val mcpCard = card()
+        val mcpRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val mcpToggle = Switch(this).apply { isChecked = autoMcpEnabled }
+        mcpRow.addView(rowText("Tự gọi MCP khi ấn Enter", "Nối thẻ vào cuối tin nhắn trước khi gửi"), LinearLayout.LayoutParams(0, -2, 1f))
+        mcpRow.addView(mcpToggle)
+        mcpCard.addView(mcpRow)
+        mcpCard.addView(divider())
+        mcpCard.addView(rowText("Thẻ MCP lưu mặc định", "Bỏ qua mật khẩu, URL, email và ô tìm kiếm"))
+        val mcpInput = EditText(this).apply {
+            hint = "@g"
+            isSingleLine = true
+            setText(autoMcpTag)
+            setTextColor(Color.parseColor("#F3F4F8"))
+            setHintTextColor(Color.parseColor("#687085"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#11141C"))
+                cornerRadius = dp(11).toFloat()
+                setStroke(dp(1), Color.parseColor("#2A3142"))
+            }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        mcpCard.addView(mcpInput)
+        val presets = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        listOf("@g", "@G", "@ocp").forEachIndexed { idx, preset ->
+            val chip = TextView(this).apply {
+                text = preset
+                setTextColor(Color.parseColor("#E2C275"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#24E2C275"))
+                    cornerRadius = dp(99).toFloat()
+                    setStroke(dp(1), Color.parseColor("#66E2C275"))
+                }
+                setOnClickListener { mcpInput.setText(preset); mcpInput.setSelection(preset.length) }
+            }
+            val lp = LinearLayout.LayoutParams(-2, -2)
+            if (idx > 0) lp.marginStart = dp(8)
+            presets.addView(chip, lp)
+        }
+        mcpCard.addView(presets)
+        root.addView(mcpCard)
+
+        // History & Update Card
+        root.addView(sectionLabel("Lịch sử & Cập nhật"))
+        val histCard = card()
+        val retRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setOnClickListener { dialogRef[0]?.dismiss(); chooseRetentionLimit() }
+        }
+        retRow.addView(rowText("Giới hạn lưu trữ", "Luôn bảo vệ mục Ghim & Yêu thích"), LinearLayout.LayoutParams(0, -2, 1f))
+        retRow.addView(TextView(this).apply {
+            text = retentionLabel(maxHistoryItems)
+            setTextColor(Color.parseColor("#A792FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        histCard.addView(retRow)
+        histCard.addView(divider())
+        val updRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val updToggle = Switch(this).apply { isChecked = autoUpdateCheck }
+        updRow.addView(rowText("Tự kiểm tra cập nhật (24h)", "Chứng chỉ ký cố định đến năm 2054"), LinearLayout.LayoutParams(0, -2, 1f))
+        updRow.addView(updToggle)
+        histCard.addView(updRow)
+        histCard.addView(divider())
+        val checkBtn = TextView(this).apply {
+            text = "Kiểm tra bản mới ngay"
+            setTextColor(Color.parseColor("#11141C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E2C275"))
+                cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener { dialogRef[0]?.dismiss(); checkForUpdate(silent = false) }
+        }
+        histCard.addView(checkBtn)
+        val clearBtn = TextView(this).apply {
+            text = "Xóa tất cả mục không ghim / yêu thích"
+            setTextColor(Color.parseColor("#F87171"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#24F87171"))
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+            setOnClickListener { dialogRef[0]?.dismiss(); confirmClearRegular() }
+        }
+        histCard.addView(clearBtn)
+        root.addView(histCard)
+
+        // Actions
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+        }
+        val cancelBtn = TextView(this).apply {
+            text = "Đóng"
+            setTextColor(Color.parseColor("#F3F4F8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#202533"))
+                cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener { dialogRef[0]?.dismiss() }
+        }
+        val saveBtn = TextView(this).apply {
+            text = "Lưu cài đặt"
+            setTextColor(Color.parseColor("#11141C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#A792FF"))
+                cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener {
+                val enabled = mcpToggle.isChecked
+                val tag = mcpInput.text.toString().trim().take(48).ifEmpty { "@g" }
+                autoMcpEnabled = enabled
+                autoMcpTag = tag
+                autoUpdateCheck = updToggle.isChecked
+                settingsPrefs.edit()
+                    .putBoolean("auto_mcp_enabled", enabled)
+                    .putString("auto_mcp_tag", tag)
+                    .putBoolean("auto_update_check", autoUpdateCheck)
+                    .apply()
+                toast(if (enabled) "Đã lưu MCP: $tag (BẬT)" else "Đã lưu cài đặt (MCP TẮT)")
+                dialogRef[0]?.dismiss()
+            }
+        }
+        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        btnRow.addView(saveBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+        root.addView(btnRow)
+        scroll.addView(root)
+
+        dialogRef[0] = AlertDialog.Builder(this)
+            .setView(scroll)
+            .create().apply {
+                window?.setBackgroundDrawable(ColorDrawable(Color.parseColor(BG_COLOR)))
+                show()
+            }
     }
 
     private fun showAutoMcpDialog() {
